@@ -305,3 +305,49 @@ def test_quoted_fp_text_reference_conflict_exits_2_end_to_end(tmp_path):
     pcb = tmp_path / "b.kicad_pcb"
     pcb.write_text('(kicad_pcb (footprint "L:F" (property "Reference" "R1") (fp_text "reference" "BAD" (at 0 0)) (pad "1" smd rect (net "A"))))')
     assert main(["check", str(spec), str(net), "--pcb", str(pcb)]) == 2
+
+
+# ---- Review 3: incomplete and malformed pad records
+
+@pytest.mark.parametrize("pad_expr", [
+    '(pad)',
+    '(pad "2")',
+    '(pad "2" smd)',
+    '(pad "2" (net "A"))',
+    '(pad "2" smd (net "A"))',
+    '(pad "2" "smd" rect)',
+    '(pad "2" smd "rect")',
+    '(pad "2" bogus rect)',
+    '(pad "2" smd bogus)',
+    '(pad "2" smd rect (net))',
+    '(pad "2" smd rect net "A")',
+    '(pad "2" smd rect ())',
+    '(pad "2" smd rect ("net" "A"))',
+])
+def test_incomplete_or_malformed_pad_records_rejected(pad_expr):
+    txt = f'(kicad_pcb (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net "A")) {pad_expr}))'
+    with pytest.raises(LoadError):
+        parse_pcb(txt)
+
+
+def test_incomplete_pad_exits_2_end_to_end(tmp_path, capsys):
+    """Codex review 3: adding (pad "2") with pin 2 unspecified must exit 2, never PASS."""
+    from circuitverify.cli import main
+    from helpers import make_net
+    spec = tmp_path / "s.yaml"; spec.write_text("nets:\n  A: [R1.1]\n")
+    net = tmp_path / "n.net"; net.write_text(make_net({"R1": ("1k", "L:F")}, {"A": [("R1", "1")]}))
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net "A")) (pad "2")))')
+    assert main(["check", str(spec), str(net), "--pcb", str(pcb)]) == 2
+    assert "error:" in capsys.readouterr().err
+
+
+def test_valid_pad_types_shapes_and_legacy_locked_accepted():
+    txt = (
+        '(kicad_pcb (footprint "L:F" (property "Reference" "U1") '
+        '(pad "1" thru_hole circle locked (at 0 0) (net "A")) '
+        '(pad "2" smd roundrect (at 1 0) (net "B")) '
+        '(pad "" np_thru_hole oval (at 2 0))))'
+    )
+    b = parse_pcb(txt)
+    assert b.pads == {("U1", "1"): ["A"], ("U1", "2"): ["B"]}

@@ -52,7 +52,15 @@ class Spec:
 
 
 class _StrictLoader(yaml.SafeLoader):
-    """SafeLoader that rejects duplicate mapping keys, merge keys, oversized numerals and non-finite floats."""
+    """SafeLoader that rejects explicit tags, duplicate mapping keys, merge keys, oversized numerals and non-finite floats."""
+
+    def compose_node(self, parent, index):
+        event = self.peek_event()
+        tag = getattr(event, "tag", None)
+        if tag is not None:
+            raise yaml.composer.ComposerError(
+                None, None, f"explicit YAML tag {tag!r} is not allowed in specifications", event.start_mark)
+        return super().compose_node(parent, index)
 
     def construct_mapping(self, node, deep=False):
         if isinstance(node, yaml.MappingNode):
@@ -74,12 +82,15 @@ class _StrictLoader(yaml.SafeLoader):
 
     def construct_yaml_int(self, node):
         raw = self.construct_scalar(node).replace("_", "")
+        if not raw:
+            raise yaml.constructor.ConstructorError(
+                None, None, "empty integer literal", node.start_mark)
         if len(raw) > 64:
             raise yaml.constructor.ConstructorError(
                 None, None, f"oversized integer literal ({len(raw)} characters); put non-numeric text in quotes", node.start_mark)
         try:
             val = super().construct_yaml_int(node)
-        except ValueError as e:
+        except (ValueError, IndexError) as e:
             raise yaml.constructor.ConstructorError(None, None, f"invalid integer literal: {e}", node.start_mark) from e
         if not isinstance(val, int) or val.bit_length() > 60 or abs(val) > _MAX_INT:
             raise yaml.constructor.ConstructorError(
