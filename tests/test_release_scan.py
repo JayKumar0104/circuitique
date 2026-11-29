@@ -281,3 +281,87 @@ def test_renamed_directory_and_duplicate_blob_paths_are_scanned(tmp_path):
     code2, out2 = scan(r2, "--term", "Zebrafish")
     assert code2 == 1 and "local identifiers: 0" in out2.split("== history")[0]
     assert "local identifiers: 1" in out2.split("== history")[1]
+
+
+# ---- Review 4 Class 7: tag-only trees, tag-only blobs, lightweight tags to trees/blobs
+
+def _git_out(repo, *args, input_bytes=None):
+    e = dict(os.environ, GIT_AUTHOR_NAME="T", GIT_AUTHOR_EMAIL="1+handle@" + "users.noreply." + "github.com",
+             GIT_COMMITTER_NAME="T", GIT_COMMITTER_EMAIL="1+handle@" + "users.noreply." + "github.com")
+    r = subprocess.run(["git", *args], cwd=repo, input=input_bytes, capture_output=True, check=True, env=e)
+    return r.stdout.decode("utf-8").strip()
+
+
+def _make_tag_only_tree(repo, blob_bytes=b"identical content\n"):
+    blob_sha = _git_out(repo, "hash-object", "-w", "--stdin", input_bytes=blob_bytes)
+    tree_input = f"100644 blob {blob_sha}\tclean.txt\n100644 blob {blob_sha}\tz-Zebrafish.txt\n".encode("utf-8")
+    tree_sha = _git_out(repo, "mktree", input_bytes=tree_input)
+    return blob_sha, tree_sha
+
+
+def test_review4_annotated_tag_pointing_to_tree_scans_all_paths(tmp_path):
+    """Codex review 4: annotated tag -> tree (absent from commits) with one blob under clean.txt & z-Zebrafish.txt."""
+    r = tmp_path / "tagtree"; r.mkdir()
+    make_repo(r, {"a.txt": "clean\n"}, f"Init\n\n{GOOD_GEMINI}")
+    _, tree_sha = _make_tag_only_tree(r)
+    tag_obj = (
+        f"object {tree_sha}\ntype tree\ntag tree-tag\n"
+        f"tagger T <1+handle@users.noreply.github.com> 1700000000 +0000\n\nClean tag annotation\n"
+    ).encode("utf-8")
+    tag_sha = _git_out(r, "mktag", input_bytes=tag_obj)
+    run_git(r, "update-ref", "refs/tags/tree-tag", tag_sha)
+
+    assert scan(r)[0] == 0
+    code, out = scan(r, "--term", "Zebrafish")
+    tree_out, hist_out = out.split("== history")
+    assert code == 1
+    assert "local identifiers: 0" in tree_out
+    assert "local identifiers: 1" in hist_out
+
+
+def test_review4_lightweight_tag_to_tree_and_nested_tag_to_tree_are_scanned(tmp_path):
+    # Lightweight tag pointing directly to a tree
+    r1 = tmp_path / "lw_tree"; r1.mkdir()
+    make_repo(r1, {"a.txt": "clean\n"}, f"Init\n\n{GOOD_GEMINI}")
+    _, tree_sha = _make_tag_only_tree(r1)
+    run_git(r1, "update-ref", "refs/tags/lw-tree", tree_sha)
+    code1, out1 = scan(r1, "--term", "Zebrafish")
+    assert code1 == 1 and "local identifiers: 1" in out1.split("== history")[1]
+
+    # Nested annotated tag -> inner annotated tag -> tree
+    r2 = tmp_path / "nested_tree"; r2.mkdir()
+    make_repo(r2, {"a.txt": "clean\n"}, f"Init\n\n{GOOD_GEMINI}")
+    _, tree_sha2 = _make_tag_only_tree(r2)
+    inner_tag = _git_out(r2, "mktag", input_bytes=(
+        f"object {tree_sha2}\ntype tree\ntag inner\n"
+        f"tagger T <1+handle@users.noreply.github.com> 1700000000 +0000\n\nInner\n"
+    ).encode("utf-8"))
+    outer_tag = _git_out(r2, "mktag", input_bytes=(
+        f"object {inner_tag}\ntype tag\ntag outer\n"
+        f"tagger T <1+handle@users.noreply.github.com> 1700000000 +0000\n\nOuter\n"
+    ).encode("utf-8"))
+    run_git(r2, "update-ref", "refs/tags/outer", outer_tag)
+    code2, out2 = scan(r2, "--term", "Zebrafish")
+    assert code2 == 1 and "local identifiers: 1" in out2.split("== history")[1]
+
+
+def test_review4_annotated_and_lightweight_tags_pointing_to_blob_are_scanned(tmp_path):
+    # Annotated tag -> blob
+    r1 = tmp_path / "ann_blob"; r1.mkdir()
+    make_repo(r1, {"a.txt": "clean\n"}, f"Init\n\n{GOOD_GEMINI}")
+    blob1 = _git_out(r1, "hash-object", "-w", "--stdin", input_bytes=b"secret Zebrafish blob\n")
+    tag1 = _git_out(r1, "mktag", input_bytes=(
+        f"object {blob1}\ntype blob\ntag blob-tag\n"
+        f"tagger T <1+handle@users.noreply.github.com> 1700000000 +0000\n\nClean\n"
+    ).encode("utf-8"))
+    run_git(r1, "update-ref", "refs/tags/blob-tag", tag1)
+    code1, out1 = scan(r1, "--term", "Zebrafish")
+    assert code1 == 1 and "local identifiers: 1" in out1.split("== history")[1]
+
+    # Lightweight tag -> blob
+    r2 = tmp_path / "lw_blob"; r2.mkdir()
+    make_repo(r2, {"a.txt": "clean\n"}, f"Init\n\n{GOOD_GEMINI}")
+    blob2 = _git_out(r2, "hash-object", "-w", "--stdin", input_bytes=b"secret Zebrafish lw blob\n")
+    run_git(r2, "update-ref", "refs/tags/lw-blob", blob2)
+    code2, out2 = scan(r2, "--term", "Zebrafish")
+    assert code2 == 1 and "local identifiers: 1" in out2.split("== history")[1]

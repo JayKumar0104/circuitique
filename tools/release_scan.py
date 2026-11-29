@@ -14,9 +14,10 @@ addresses given with --allow-email. Attribution trailer exemptions are exact lin
 other text.
 
 Objects are read directly from Git via ``git cat-file --batch`` (no printable in-band record delimiters), so text
-inside commit messages such as ``@@DIFF`` or ``@@MSG`` can never evade scanning. Every commit's tree is traversed with
-``git ls-tree -r -t -z`` so every historical path name a blob or directory ever had is scanned, even when a blob was
-renamed or duplicated across paths with the same object ID.
+inside commit messages such as ``@@DIFF`` or ``@@MSG`` can never evade scanning. Every reachable tree (from commits,
+lightweight or annotated tags, nested tags, notes, or unreachable trees) is traversed with ``git ls-tree -r -t -z`` so
+every path name under which a blob or directory appears is scanned, even when a blob was renamed, duplicated across
+paths with the same object ID, or referenced only through a tag-only tree.
 
 Output: per scope and group, the number of hits and the distinct (location, pattern) pairs. Text of a hit is printed only
 with --show-text (so the output can be pasted into a report without reproducing private content). Exit code 1 if any hit
@@ -165,6 +166,8 @@ def scan_history(sc):
     scanned_shas = set()
     seen_paths = set()
     seen_trees = set()
+    obj_paths = {}
+    pending_blobs = []
 
     def scan_tree_paths(tree_sha):
         if not tree_sha or tree_sha in seen_trees:
@@ -174,7 +177,7 @@ def scan_history(sc):
         for rec in raw.split(b"\x00"):
             if b"\t" not in rec:
                 continue
-            _, path_bytes = rec.split(b"\t", 1)
+            meta_bytes, path_bytes = rec.split(b"\t", 1)
             try:
                 path = path_bytes.decode("utf-8")
             except UnicodeDecodeError:
@@ -183,10 +186,19 @@ def scan_history(sc):
             if path and path not in seen_paths:
                 seen_paths.add(path)
                 sc.text(scope, f"history path {path}", path)
+            meta_parts = meta_bytes.decode("ascii", errors="replace").split()
+            if len(meta_parts) == 3 and meta_parts[1] == "blob":
+                bsha = meta_parts[2]
+                if path and bsha not in obj_paths:
+                    obj_paths[bsha] = path
+                if bsha not in scanned_shas:
+                    pending_blobs.append(bsha)
 
-    # 1. All ref names and annotated tag objects (including nested annotated tags)
+    # 1. All ref names and direct targets (branches, lightweight/annotated/nested tags, notes, etc.)
     tag_labels = {}   # tag sha -> label
     tag_queue = []
+    tree_queue = []
+    extra_shas = []
     for line in git("for-each-ref", "--format=%(objecttype) %(objectname) %(refname)").splitlines():
         parts = line.split(" ", 2)
         if len(parts) != 3:
@@ -196,6 +208,29 @@ def scan_history(sc):
         if kind == "tag":
             tag_labels[sha] = f"annotated {ref.replace('refs/', '', 1)}"
             tag_queue.append(sha)
+        elif kind == "tree":
+            tree_queue.append(sha)
+        elif kind in ("commit", "blob"):
+            extra_shas.append(sha)
+
+    def _follow_tag_payload(payload):
+        text = payload.decode("utf-8", errors="replace")
+        hdr, _, _ = text.partition("\n\n")
+        target_sha, target_type = None, None
+        for hline in hdr.splitlines():
+            if hline.startswith("object "):
+                target_sha = hline.split(" ", 1)[1].strip()
+            elif hline.startswith("type "):
+                target_type = hline.split(" ", 1)[1].strip()
+        if not target_sha:
+            return
+        if target_type == "tag" and target_sha not in scanned_shas:
+            tag_labels.setdefault(target_sha, f"nested tag {target_sha[:7]}")
+            tag_queue.append(target_sha)
+        elif target_type == "tree":
+            tree_queue.append(target_sha)
+        elif target_type in ("commit", "blob") and target_sha not in scanned_shas:
+            extra_shas.append(target_sha)
 
     while tag_queue:
         batch = [s for s in tag_queue if s not in scanned_shas]
@@ -205,24 +240,14 @@ def scan_history(sc):
             if kind == "tag":
                 label = tag_labels.get(sha, f"annotated tag {sha[:7]}")
                 sc.payload(scope, label, payload)
-                # Follow nested tag -> tag chains if present
-                text = payload.decode("utf-8", errors="replace")
-                hdr, _, _ = text.partition("\n\n")
-                target_sha, target_type = None, None
-                for hline in hdr.splitlines():
-                    if hline.startswith("object "):
-                        target_sha = hline.split(" ", 1)[1].strip()
-                    elif hline.startswith("type "):
-                        target_type = hline.split(" ", 1)[1].strip()
-                if target_type == "tag" and target_sha and target_sha not in scanned_shas:
-                    tag_labels.setdefault(target_sha, f"nested tag {target_sha[:7]}")
-                    tag_queue.append(target_sha)
+                _follow_tag_payload(payload)
 
-    # 2. All objects (commits, blobs, tags) reachable from EVERY ref (branches, tags, notes, etc.)
-    # and every historical path name from every commit's tree.
-    obj_shas = []
-    obj_paths = {}
-    for line in git("rev-list", "--all", "--objects").splitlines():
+    # 2. All objects (commits, trees, blobs, tags) reachable from EVERY ref (and HEAD if detached)
+    rev_args = ["rev-list", "--all", "--objects"]
+    if git("rev-parse", "--verify", "--quiet", "HEAD", check=False).strip():
+        rev_args.append("HEAD")
+    obj_shas = list(extra_shas)
+    for line in git(*rev_args).splitlines():
         if not line:
             continue
         sha, _, path = line.partition(" ")
@@ -234,18 +259,36 @@ def scan_history(sc):
             if path and sha not in obj_paths:
                 obj_paths[sha] = path
 
-    for sha, kind, payload in cat_objects(obj_shas):
+    for sha, kind, payload in cat_objects([s for s in obj_shas if s not in scanned_shas]):
         scanned_shas.add(sha)
         short = sha[:7]
         if kind == "commit":
             tree_sha = _scan_commit_bytes(sc, scope, f"commit {short}", payload)
-            scan_tree_paths(tree_sha)
+            if tree_sha:
+                tree_queue.append(tree_sha)
+        elif kind == "tree":
+            tree_queue.append(sha)
         elif kind == "blob":
             path = obj_paths.get(sha, "")
             loc = f"blob {short} ({path})" if path else f"blob {short}"
             sc.payload(scope, loc, payload)
         elif kind == "tag":
             sc.payload(scope, f"annotated tag {short}", payload)
+            _follow_tag_payload(payload)
+
+    # Traverse every reachable tree (from commits, lightweight/annotated/nested tags, and rev-list)
+    for tree_sha in tree_queue:
+        scan_tree_paths(tree_sha)
+
+    # Scan any blob discovered via tree traversal that wasn't already scanned
+    for sha, kind, payload in cat_objects([s for s in pending_blobs if s not in scanned_shas]):
+        scanned_shas.add(sha)
+        if kind == "blob":
+            short = sha[:7]
+            path = obj_paths.get(sha, "")
+            loc = f"blob {short} ({path})" if path else f"blob {short}"
+            sc.payload(scope, loc, payload)
+    pending_blobs.clear()
 
     # 3. All unreachable objects (blobs, commits, tags, trees)
     unreach = []
@@ -267,6 +310,10 @@ def scan_history(sc):
             sc.payload(scope, f"unreachable {kind} {short}", payload)
     for tree_sha in unreach_trees:
         scan_tree_paths(tree_sha)
+    for sha, kind, payload in cat_objects([s for s in pending_blobs if s not in scanned_shas]):
+        scanned_shas.add(sha)
+        if kind == "blob":
+            sc.payload(scope, f"unreachable blob {sha[:7]}", payload)
 
 
 def main(argv=None):
