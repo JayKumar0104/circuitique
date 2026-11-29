@@ -285,7 +285,7 @@ def test_skipped_pads_are_reported():
     assert r["skipped_pads"] == ["R1.1 (2 physical pads share the number)"]
 
 
-# ---- Review A9 and maintainer requirement: genuine / equivalent / invalid classification and the meaningful score
+# ---- Review A9: genuine / equivalent / invalid classification and the meaningful score
 
 def _cls(design, board, op, pred):
     ms = [m for m in generate(design, board, seed=0, cap=1000) if m.operator == op and pred(m)]
