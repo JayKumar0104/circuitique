@@ -1,6 +1,6 @@
 # Release checks (pre-publication, run locally)
 
-Run at commit `4153762` (2026-11-28, local time). Nothing has been published, tagged, pushed or uploaded. Re-run before any publication.
+Run on 2026-11-28 (local time) on the tree as of the commit that last changed this file; the first section was re-run after the final edits. Nothing has been published, tagged, pushed or uploaded. Re-run before any publication.
 
 ## Privacy and licensing scan
 
@@ -26,7 +26,7 @@ History was not rewritten. The first commit of the example's KiCad files (`Add o
 
 ### Other checks of the tree
 
-- No KiCad library files (`.kicad_sym`, `.kicad_mod`, `.pretty`), datasheet documents, SPICE libraries or archives are tracked. The example schematic and board embed only symbol / footprint data that KiCad itself writes into project files; `NOTICE` states this.
+- No KiCad library files (`.kicad_sym`, `.kicad_mod`, `.pretty`), datasheet documents (PDF files), SPICE libraries or archives are tracked. The example schematic and board embed only symbol / footprint data that KiCad itself writes into project files; `NOTICE` states this.
 - Largest tracked files: the example schematic (46 kB), board (40 kB) and netlist (17 kB).
 - Example files contain no absolute paths (also enforced by `tests/test_example.py`; the netlist export's source path and date fields are normalised by `regenerate.sh`).
 - Licence: MIT (`LICENSE`, copyright line `Copyright (c) 2026 Jay Kumar`), `pyproject.toml` declares MIT, `NOTICE` carries the attribution text. The only runtime dependency is PyYAML (MIT licence; not bundled).
