@@ -291,7 +291,7 @@ def test_fragment_of_a_split_that_joins_a_larger_net_is_reported_as_moved_pins_a
 
 
 def test_board_pad_names_are_normalised_like_netlist_names():
-    fp = {"R1": (R, {"1": "A", "2": "GND"}), "R2": (R, {"1": "/A", "2": "GND"})}
+    fp = {"R1": (R, {"1": "/A", "2": "GND"}), "R2": (R, {"1": "/A", "2": "GND"})}   # board "/A", netlist "A" in the spec
     nets = {"/A": [("R1", "1"), ("R2", "1")], "GND": [("R1", "2"), ("R2", "2")]}
     d = parse_netlist(make_net({"R1": ("1k", R), "R2": ("1k", R)}, nets))
     assert check_board(_spec({"A": ["R1.1", "R2.1"], "GND": ["R1.2", "R2.2"]}), d, parse_pcb(make_pcb(fp))) == []
