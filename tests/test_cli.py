@@ -306,3 +306,52 @@ def test_hash_output_may_not_overwrite_an_input(tmp_path, capsys):
     f.write_text("data")
     assert main(["hash", str(f), "-o", str(f)]) == 2
     assert f.read_text() == "data"
+
+
+# ---- Class 7: single read on mutate & all inputs, symlinked-dir output aliasing, version fields
+
+def test_mutate_reads_each_input_once_and_hashes_parsed_bytes(tmp_path, monkeypatch, capsys):
+    import hashlib
+    from circuitverify import cli
+    spec = tmp_path / "s.yaml"; shutil.copy(SPEC, spec)
+    net = tmp_path / "n.net"; shutil.copy(NET, net)
+    pcb = tmp_path / "b.kicad_pcb"; shutil.copy(PCB, pcb)
+    orig = {str(p): p.read_bytes() for p in (spec, net, pcb)}
+    real = cli.read_input
+    calls = []
+
+    def racing_read(path):
+        data = real(path)
+        calls.append(path)
+        with open(path, "wb") as fh:
+            fh.write(b"CORRUPTED AFTER READ")
+        return data
+
+    monkeypatch.setattr(cli, "read_input", racing_read)
+    out = tmp_path / "m.json"
+    assert main(["mutate", str(spec), str(net), "--pcb", str(pcb), "--max-per-operator", "2", "--json", str(out)]) == 0
+    rep = json.loads(out.read_text())
+    assert rep["tool_version"] == rep["identity"]["tool_version"]
+    assert rep["identity"]["python_version"] == __import__("platform").python_version()
+    for p in (spec, net, pcb):
+        assert calls.count(str(p)) == 1
+        entry = next(f for f in rep["identity"]["files"] if f["path"] == str(p))
+        assert entry["sha256"] == hashlib.sha256(orig[str(p)]).hexdigest()
+        assert entry["bytes"] == len(orig[str(p)])
+
+
+def test_output_alias_through_symlinked_dir_and_relative_cwd_refused(tmp_path, monkeypatch, capsys):
+    spec = tmp_path / "spec.yaml"; shutil.copy(SPEC, spec)
+    before = spec.read_bytes()
+    sub = tmp_path / "sub"; sub.mkdir()
+    dirlink = tmp_path / "dirlink"
+    dirlink.symlink_to(tmp_path)
+    sublink = tmp_path / "sublink"
+    sublink.symlink_to(sub)
+    assert main(["check", str(spec), NET, "--json", str(dirlink / "spec.yaml")]) == 2
+    assert main(["hash", str(spec), "-o", str(dirlink / "spec.yaml")]) == 2
+    monkeypatch.chdir(tmp_path)
+    assert main(["check", "spec.yaml", NET, "--json", "./spec.yaml"]) == 2
+    assert main(["mutate", "spec.yaml", NET, "--json", "./sublink/../spec.yaml"]) == 2
+    assert main(["hash", "spec.yaml", "-o", "./dirlink/spec.yaml"]) == 2
+    assert spec.read_bytes() == before

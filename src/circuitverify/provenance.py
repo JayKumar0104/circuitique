@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -56,10 +57,12 @@ _MAX_EPOCH = 253402300799   # 9999-12-31T23:59:59Z
 def make_manifest(paths, roles=None, contents=None) -> dict:
     """Manifest for ``paths`` (a list). ``roles`` optionally maps path -> role label (spec, netlist, board).
     ``contents`` optionally maps path -> the bytes already read; a path not in it is read here, once."""
+    cache = dict(contents) if contents else {}
     files = []
     for p in paths:
-        data = contents[p] if contents and p in contents else read_input(p)
-        digest, size = sha256_bytes(data)
+        if p not in cache:
+            cache[p] = read_input(p)
+        digest, size = sha256_bytes(cache[p])
         entry = {"path": p, "sha256": digest, "bytes": size}
         if roles and p in roles:
             entry["role"] = roles[p]
@@ -67,6 +70,7 @@ def make_manifest(paths, roles=None, contents=None) -> dict:
     return {
         "tool": "circuitverify",
         "tool_version": __version__,
+        "python_version": platform.python_version(),
         "kicad_cli_version": kicad_cli_version(),
         "created_utc": utc_now(),
         "files": files,

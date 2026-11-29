@@ -21,9 +21,29 @@ def test_manifest_fields(tmp_path, monkeypatch):
     monkeypatch.setenv("SOURCE_DATE_EPOCH", "0")
     m = make_manifest([str(p)], {str(p): "spec"})
     assert m["tool"] == "circuitverify" and m["tool_version"] == __version__
+    assert m["python_version"] == __import__("platform").python_version()
     assert m["created_utc"] == "1970-01-01T00:00:00Z"
     assert m["files"][0]["role"] == "spec" and m["files"][0]["bytes"] == 3
     assert "kicad_cli_version" in m
+
+
+def test_make_manifest_reads_duplicate_path_once(tmp_path, monkeypatch):
+    from circuitverify import provenance
+    p = tmp_path / "a.txt"
+    p.write_bytes(b"first")
+    real = provenance.read_input
+    calls = []
+
+    def racing(path):
+        data = real(path)
+        calls.append(path)
+        p.write_bytes(b"second-different")
+        return data
+
+    monkeypatch.setattr(provenance, "read_input", racing)
+    m = make_manifest([str(p), str(p)])
+    assert len(calls) == 1
+    assert m["files"][0]["sha256"] == m["files"][1]["sha256"] == hashlib.sha256(b"first").hexdigest()
 
 
 def test_missing_file(tmp_path):
