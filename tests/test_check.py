@@ -295,3 +295,33 @@ def test_board_pad_names_are_normalised_like_netlist_names():
     nets = {"/A": [("R1", "1"), ("R2", "1")], "GND": [("R1", "2"), ("R2", "2")]}
     d = parse_netlist(make_net({"R1": ("1k", R), "R2": ("1k", R)}, nets))
     assert check_board(_spec({"A": ["R1.1", "R2.1"], "GND": ["R1.2", "R2.2"]}), d, parse_pcb(make_pcb(fp))) == []
+
+
+# ---- Review A4: the board footprint / ignore_parts exemptions are stated and tested
+
+def _board_case(footprints, parts=None, spec=None):
+    parts = parts or {"R1": ("10k", R), "U1": ("x", "L:F")}
+    nets = {"A": [("R1", "1"), ("U1", "1")]}
+    d = parse_netlist(make_net(parts, nets))
+    return check_board(parse_spec(spec or {"nets": {"A": ["R1.1", "U1.1"]}}), d, parse_pcb(make_pcb(footprints)))
+
+
+def test_board_footprint_is_not_compared_when_the_netlist_has_none():
+    fps = {"R1": (R, {"1": "A"}), "U1": ("Anything:Else", {"1": "A"})}
+    assert _board_case(fps, parts={"R1": ("10k", R), "U1": ("x", "")}) == []        # netlist footprint empty: not compared
+    assert kinds(_board_case(fps)) == ["board_footprint_mismatch"]                    # netlist has one: compared
+
+
+def test_ignore_parts_does_not_hide_an_explicitly_specified_part_missing_from_the_board():
+    spec = {"parts": {"U1": {}}, "nets": {"A": ["R1.1", "U1.1"]}, "options": {"ignore_parts": ["U*"]}}
+    assert kinds(_board_case({"R1": (R, {"1": "A"})}, spec=spec)) == ["board_missing_part"]
+    # ... but an ignored part that the spec does not name may be absent from the board
+    spec2 = {"nets": {"A": ["R1.1"]}, "options": {"ignore_parts": ["U*"]}}
+    d = parse_netlist(make_net({"R1": ("10k", R), "U1": ("x", "")}, {"A": [("R1", "1")]}))
+    assert check_board(parse_spec(spec2), d, parse_pcb(make_pcb({"R1": (R, {"1": "A"})}))) == []
+
+
+def test_board_only_footprint_without_connected_pads_is_omitted_but_with_connected_pads_is_reported():
+    fps = {"R1": (R, {"1": "A"}), "U1": ("L:F", {"1": "A"})}
+    assert _board_case(dict(fps, H1=("MountingHole:H", {"": None, "1": None}))) == []
+    assert kinds(_board_case(dict(fps, H2=("Misc:X", {"1": "A"})))) == ["board_extra_part"]

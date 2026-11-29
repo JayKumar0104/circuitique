@@ -39,6 +39,11 @@ def _ignored(globs, s):
     return any(fnmatchcase(s, g) for g in globs)
 
 
+def _exempt(spec, ref):
+    """``ignore_parts`` exempts a part from the board comparison, except a part the spec itself names."""
+    return ref not in spec.parts and _ignored(spec.ignore_parts, ref)
+
+
 def _fp_equal(spec_fp: str, actual_fp: str) -> bool:
     if spec_fp == actual_fp:
         return True
@@ -146,25 +151,29 @@ def check_design(spec: Spec, design: Design, compare_net_names: bool | None = No
 
 
 def check_board(spec: Spec, design: Design, board: Board) -> list:
-    """Netlist versus board: every numbered pad's net, plus parts and footprints."""
+    """Netlist versus board: every numbered pad's net, plus parts and footprints.
+
+    Stated exemptions: a part matched by ``ignore_parts`` and not named in the spec is skipped; a netlist part with an
+    empty footprint field has no board footprint comparison; a board-only footprint is reported only if some pad
+    carries a net (mounting holes and fiducials have none); pads without a number are skipped.
+    """
     out: list = []
-    ign = spec.ignore_parts
     for r in sorted(design.parts):
-        if _ignored(ign, r):
+        if _exempt(spec, r):
             continue
         if r not in board.footprints:
             out.append(Finding("board_missing_part", f"part {r} is in the netlist but has no footprint on the board", [r]))
     for r in sorted(board.footprints):
-        if r in design.parts or _ignored(ign, r):
+        if r in design.parts or _exempt(spec, r):
             continue
         if any(n is not None for (rr, _), nets in board.pads.items() if rr == r for n in nets):
             out.append(Finding("board_extra_part", f"footprint {r} on the board has connected pads but is not in the netlist", [r]))
     for r, dp in sorted(design.parts.items()):
         bf = board.footprints.get(r)
-        if bf is not None and dp.footprint and bf != dp.footprint and not _ignored(ign, r):
+        if bf is not None and dp.footprint and bf != dp.footprint and not _exempt(spec, r):
             out.append(Finding("board_footprint_mismatch", f"{r} footprint: netlist {dp.footprint!r}, board {bf!r}", [r]))
     for (r, num), nets in sorted(board.pads.items()):
-        if r not in design.parts or _ignored(ign, r) or _ignored(spec.ignore_pins, f"{r}.{num}"):
+        if r not in design.parts or _exempt(spec, r) or _ignored(spec.ignore_pins, f"{r}.{num}"):
             continue
         want = norm_net(design.pins.get((r, num)))
         for n in nets:
@@ -174,7 +183,7 @@ def check_board(spec: Spec, design: Design, board: Board) -> list:
                 break
     for (r, num), n in sorted(design.pins.items()):
         if r in board.footprints and (r, num) not in board.pads and norm_net(n) is not None \
-                and not _ignored(ign, r) and not _ignored(spec.ignore_pins, f"{r}.{num}"):
+                and not _exempt(spec, r) and not _ignored(spec.ignore_pins, f"{r}.{num}"):
             out.append(Finding("pad_missing", f"pin {r}.{num} is on net {norm_net(n)} in the netlist but the footprint has no such pad", [f"{r}.{num}"]))
     return out
 
