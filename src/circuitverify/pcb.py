@@ -28,12 +28,16 @@ _INT = re.compile(r"-?[0-9]+\Z")
 def _footprint_ref(fp, where):
     refs = []
     for p in find(fp, "property"):
-        if len(p) > 1 and isinstance(p[1], str) and uq(p[1]) == "Reference":
+        if len(p) < 2 or not isinstance(p[1], str):
+            raise LoadError(f"{where}: malformed (property ...): the property name must be a text token")
+        if uq(p[1]) == "Reference":
             if len(p) < 3 or not isinstance(p[2], str):
                 raise LoadError(f"{where}: malformed (property \"Reference\" ...)")
             refs.append(uq(p[2]))
     for t in find(fp, "fp_text"):
-        if len(t) > 1 and t[1] == "reference":
+        if len(t) < 2 or not isinstance(t[1], str):
+            raise LoadError(f"{where}: malformed (fp_text ...): the text kind must be a text token")
+        if t[1] == "reference":
             if len(t) < 3 or not isinstance(t[2], str):
                 raise LoadError(f"{where}: malformed (fp_text reference ...)")
             refs.append(uq(t[2]))

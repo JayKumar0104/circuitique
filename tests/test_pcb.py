@@ -134,3 +134,16 @@ def test_end_to_end_disagreeing_legacy_board_is_exit_2(tmp_path, capsys):
     pcb.write_text('(kicad_pcb (net 0 "") (net 1 "B") (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net 1 "A"))) '
                    '(footprint "L:F" (property "Reference" "R2") (pad "1" smd rect (net 1 "A"))))')
     assert main(["check", str(spec), str(net), "--pcb", str(pcb)]) == 2
+
+
+# ---- Re-review A1: a malformed property record may not hide beside a valid reference
+
+@pytest.mark.parametrize("txt", [
+    '(kicad_pcb (footprint "L:F" (property (Reference) "bad") (fp_text reference "U1" (at 0 0)) (pad "1" smd rect)))',
+    '(kicad_pcb (footprint "L:F" (property (x) "bad") (property "Reference" "U1") (pad "1" smd rect)))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "U1") (fp_text reference "U2" (at 0 0)) (pad "1" smd rect)))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "U1") (fp_text reference (x) (at 0 0)) (pad "1" smd rect)))',
+])
+def test_malformed_or_disagreeing_reference_sources_raise_loaderror(txt):
+    with pytest.raises(LoadError):
+        parse_pcb(txt)
