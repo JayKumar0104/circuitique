@@ -20,21 +20,34 @@ def load_pcb(path: str, data: bytes | None = None) -> Board:
         raise LoadError(f"board {path}: {e}") from e
 
 
-def _footprint_ref(fp, where):
+def _footprint_meta(fp, where):
+    """Extract (ref, value_or_None, description_or_None) from footprint property / fp_text records."""
     refs = []
+    vals = []
+    descs = []
     for p in find(fp, "property"):
         if len(p) < 3 or not isinstance(p[1], str) or not isinstance(p[2], str):
             raise LoadError(f"{where}: malformed (property ...): expected name and value text tokens")
-        if uq(p[1]).lower() == "reference":
-            refs.append(uq(p[2]))
+        kind = uq(p[1]).lower()
+        val = uq(p[2])
+        if kind == "reference":
+            refs.append(val)
+        elif kind == "value" and val and val not in vals:
+            vals.append(val)
+        elif kind == "description" and val and val not in descs:
+            descs.append(val)
     for t in find(fp, "fp_text"):
         if len(t) < 3 or not isinstance(t[1], str) or not isinstance(t[2], str):
             raise LoadError(f"{where}: malformed (fp_text ...): expected kind and text tokens")
-        if uq(t[1]).lower() == "reference":
-            refs.append(uq(t[2]))
+        kind = uq(t[1]).lower()
+        val = uq(t[2])
+        if kind == "reference":
+            refs.append(val)
+        elif kind == "value" and val and val not in vals:
+            vals.append(val)
     if len(refs) > 1:
         raise LoadError(f"{where}: more than one Reference ({', '.join(map(repr, refs))})")
-    return refs[0] if refs else None
+    return (refs[0] if refs else None), ("; ".join(vals) if vals else None), ("; ".join(descs) if descs else None)
 
 
 def _net_table(root, net_reg: NetRegistry):
@@ -110,7 +123,7 @@ def parse_pcb(text: str) -> Board:
     table = _net_table(root, net_reg)
     for n, fp in enumerate(find(root, "footprint"), 1):
         where = f"footprint #{n}"
-        ref = _footprint_ref(fp, where)
+        ref, fval, fdesc = _footprint_meta(fp, where)
         if ref is None or ref == "":
             raise LoadError(f"{where}: footprint without a Reference")
         where = f"footprint {ref}"
@@ -119,6 +132,10 @@ def parse_pcb(text: str) -> Board:
         if len(fp) < 2 or not isinstance(fp[1], str):
             raise LoadError(f"{where}: missing or malformed footprint name")
         b.footprints[ref] = uq(fp[1])
+        if fval is not None:
+            b.values[ref] = fval
+        if fdesc is not None:
+            b.descriptions[ref] = fdesc
         for pad in find(fp, "pad"):
             if len(pad) < 2 or not isinstance(pad[1], str):
                 raise LoadError(f"{where}: pad without a number token")
