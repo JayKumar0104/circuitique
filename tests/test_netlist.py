@@ -73,3 +73,50 @@ def test_syntax_error_reported_as_loaderror(tmp_path):
 def test_same_node_twice_in_one_net_is_accepted():
     d = parse_netlist(make_net({"U1": ("x", "")}, {"A": [("U1", "1"), ("U1", "1")]}))
     assert d.nets() == {"A": frozenset({("U1", "1")})}
+
+
+# ---- Review A1: malformed records are LoadErrors; undeclared refs and duplicates are rejected
+
+BASE = make_net({"R1": ("1k", ""), "R2": ("1k", "")}, {"A": [("R1", "1"), ("R2", "1")], "B": [("R1", "2")]})
+
+
+@pytest.mark.parametrize("old,new", [
+    ('(ref "R1")', "(ref (oops more))"),
+    ('(value "1k")', "(value)"),
+    ('(name "A")', "(name (oops more))"),
+    ('(pin "1") (pintype "passive"))\n(node (ref "R2")', '(pin (x y)) (pintype "passive"))\n(node (ref "R2")'),
+    ("(components", "(components (comp (ref))"),
+    ('(name "B")', '(name "B" "extra")'),
+])
+def test_malformed_records_raise_loaderror(old, new):
+    assert old in BASE
+    with pytest.raises(LoadError):
+        parse_netlist(BASE.replace(old, new, 1))
+
+
+def test_undeclared_ref_in_net_node_is_an_error():
+    with pytest.raises(LoadError, match="X9"):
+        parse_netlist(make_net({"R1": ("1k", "")}, {"A": [("R1", "1"), ("X9", "1")]}))
+
+
+@pytest.mark.parametrize("old,new", [
+    ('(ref "R1") (value "1k")', '(ref "R1") (ref "R2") (value "1k")'),
+    ('(value "1k") (footprint "")', '(value "1k") (value "2k") (footprint "")'),
+    ('(name "A")', '(name "A") (name "C")'),
+])
+def test_duplicate_fields_are_rejected(old, new):
+    assert old in BASE
+    with pytest.raises(LoadError, match="more than once|duplicate"):
+        parse_netlist(BASE.replace(old, new, 1))
+
+
+def test_duplicate_sections_are_rejected():
+    with pytest.raises(LoadError):
+        parse_netlist(BASE[:-1] + " (nets))")
+    with pytest.raises(LoadError):
+        parse_netlist(BASE[:-1] + " (components))")
+
+
+def test_escaped_r_in_a_name_is_kept_distinct():
+    d = parse_netlist(BASE.replace('(name "B")', r'(name "A\rB")', 1))
+    assert r"A" + "\r" + "B" in set(d.pins.values())

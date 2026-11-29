@@ -161,3 +161,30 @@ def test_binary_netlist_and_board_exit_2(tmp_path, capsys):
     assert main(["check", SPEC, NET, "--pcb", str(b)]) == 2
     assert capsys.readouterr().err.count("error:") == 2
     assert main(["check", SPEC, str(tmp_path)]) == 2          # a directory
+
+
+# ---- Review A1: malformed KiCad records exit 2 through the CLI (they used to raise AttributeError or pass)
+
+def _edited(tmp_path, name, old, new):
+    text = open(os.path.join(EX, name)).read()
+    assert old in text
+    p = tmp_path / name
+    p.write_text(text.replace(old, new, 1))
+    return str(p)
+
+
+def test_malformed_component_ref_exits_2(tmp_path, capsys):
+    net = _edited(tmp_path, "opamp_buffer.net", '(ref "R1")', "(ref (oops more))")
+    assert main(["check", SPEC, net]) == 2
+    assert "error:" in capsys.readouterr().err
+
+
+def test_malformed_pad_net_exits_2(tmp_path, capsys):
+    pcb = _edited(tmp_path, "opamp_buffer.kicad_pcb", '(net "/OUT")', "(net (oops more))")
+    assert main(["check", SPEC, NET, "--pcb", pcb]) == 2
+
+
+def test_undeclared_ref_in_net_exits_2_not_pass(tmp_path, capsys):
+    net = _edited(tmp_path, "opamp_buffer.net", '\t\t\t\t(ref "J1")\n\t\t\t\t(pin "1")', '\t\t\t\t(ref "X9")\n\t\t\t\t(pin "1")')
+    assert main(["check", SPEC, net]) == 2
+    assert "X9" in capsys.readouterr().err

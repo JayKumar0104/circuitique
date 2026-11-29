@@ -52,3 +52,21 @@ def test_errors(tmp_path):
         parse_pcb('(kicad_pcb (footprint "L:F" (property "Reference" "U1")) (footprint "L:F" (property "Reference" "U1")))')
     with pytest.raises(LoadError):
         load_pcb(str(tmp_path / "missing.kicad_pcb"))
+
+
+# ---- Review A1: malformed records are LoadErrors, not AttributeError
+
+@pytest.mark.parametrize("txt", [
+    '(kicad_pcb (footprint "L:F" (property "Reference" (oops more)) (pad "1" smd rect)))',
+    '(kicad_pcb (footprint "L:F" (property (x) "U1") (pad "1" smd rect)))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net (oops more)))))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "U1") (pad (x y) smd rect)))',
+    '(kicad_pcb (footprint (x) (property "Reference" "U1") (pad "1" smd rect)))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net "A") (net "B"))))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net 1 "A" "extra"))))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "U1") (property "Reference" "U2") (pad "1" smd rect)))',
+    '(kicad_pcb (net 0) (footprint "L:F" (property "Reference" "U1")))',
+])
+def test_malformed_board_records_raise_loaderror(txt):
+    with pytest.raises(LoadError):
+        parse_pcb(txt)

@@ -56,11 +56,30 @@ def parse(text):
     return top
 
 
+_SIMPLE = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+_ESC = re.compile(r"\\(x[0-9a-fA-F]{1,2}|[0-7]{1,3}|.)", re.S)
+
+
+def _unescape(m):
+    e = m.group(1)
+    if e[0] == "x" and len(e) > 1:
+        return chr(int(e[1:], 16))
+    if e[0] in "01234567":
+        return chr(int(e, 8))
+    return _SIMPLE.get(e, e)   # \\ and \" and any other escaped character stand for themselves
+
+
 def uq(s):
-    """Unquote an atom produced by ``parse``."""
+    """Unquote an atom produced by ``parse``, following KiCad's string escapes (KiCad's writer emits \\n, \\r, \\\\ and
+    \\"; its reader also accepts \\a \\b \\f \\t \\v, \\xHH and octal)."""
     if len(s) >= 2 and s.startswith('"') and s.endswith('"'):
-        return re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1), s[1:-1], flags=re.S)
+        return _ESC.sub(_unescape, s[1:-1])
     return s
+
+
+def is_quoted(s):
+    """True for an atom that was written as a quoted string."""
+    return isinstance(s, str) and len(s) >= 2 and s.startswith('"') and s.endswith('"')
 
 
 def find(node, head):

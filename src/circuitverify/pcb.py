@@ -6,41 +6,91 @@ comes from ``(property "Reference" ...)`` (KiCad 8+) or ``(fp_text reference ...
 """
 from __future__ import annotations
 
+import re
+
 from .model import Board, LoadError
-from .sexp import ParseError, find, find1, parse, uq
+from .reader import one
+from .sexp import ParseError, find, is_quoted, parse, uq
 
 
 def load_pcb(path: str) -> Board:
     try:
         with open(path, encoding="utf-8") as fh:
-            text = fh.read()
+            body = fh.read()
     except (OSError, UnicodeDecodeError) as e:
         raise LoadError(f"cannot read board {path}: {e}") from e
     try:
-        return parse_pcb(text)
+        return parse_pcb(body)
     except ParseError as e:
         raise LoadError(f"board {path}: {e}") from e
 
 
-def _footprint_ref(fp):
+_INT = re.compile(r"-?[0-9]+\Z")
+
+
+def _footprint_ref(fp, where):
+    refs = []
     for p in find(fp, "property"):
-        if len(p) > 2 and uq(p[1]) == "Reference":
-            return uq(p[2])
+        if len(p) > 1 and isinstance(p[1], str) and uq(p[1]) == "Reference":
+            if len(p) < 3 or not isinstance(p[2], str):
+                raise LoadError(f"{where}: malformed (property \"Reference\" ...)")
+            refs.append(uq(p[2]))
     for t in find(fp, "fp_text"):
-        if len(t) > 2 and t[1] == "reference":
-            return uq(t[2])
-    return None
+        if len(t) > 1 and t[1] == "reference":
+            if len(t) < 3 or not isinstance(t[2], str):
+                raise LoadError(f"{where}: malformed (fp_text reference ...)")
+            refs.append(uq(t[2]))
+    if len(refs) > 1:
+        raise LoadError(f"{where}: more than one Reference ({', '.join(map(repr, refs))})")
+    return refs[0] if refs else None
 
 
-def _pad_net(pad, table):
-    n = find1(pad, "net")
-    if n is None or len(n) < 2:
+def _net_table(root):
+    """Legacy board-level net table ``(net N "NAME")`` -> {N: NAME}. KiCad 10 boards have none."""
+    table: dict = {}
+    names: set = set()
+    for n in find(root, "net"):
+        if len(n) != 3 or not isinstance(n[1], str) or not isinstance(n[2], str) or is_quoted(n[1]) or not _INT.match(n[1]):
+            raise LoadError(f"board net table: malformed entry {n!r}; expected (net NUMBER \"NAME\")")
+        num, name = int(n[1]), uq(n[2])
+        if num in table:
+            raise LoadError(f"board net table: net number {num} defined twice")
+        if name != "" and name in names:
+            raise LoadError(f"board net table: net name {name!r} defined twice")
+        table[num] = name
+        names.add(name)
+    return table
+
+
+def _pad_net(pad, table, where):
+    """The net name of a pad, or None for no net. Forms: ``(net "NAME")`` (KiCad 10), ``(net N "NAME")`` (KiCad 9 and
+    earlier, N checked against the board's net table), ``(net N)`` (N resolved through the table)."""
+    n = one(pad, "net", where)
+    if n is None:
         return None
-    if len(n) >= 3:
-        name = uq(n[2])
+    if len(n) not in (2, 3) or not all(isinstance(x, str) for x in n[1:]):
+        raise LoadError(f"{where}: malformed (net ...); expected (net \"NAME\"), (net N \"NAME\") or (net N)")
+    if len(n) == 3:
+        if is_quoted(n[1]) or not _INT.match(n[1]):
+            raise LoadError(f"{where}: (net {n[1]} ...): the net number must be an unquoted integer")
+        num, name = int(n[1]), uq(n[2])
+        if table:
+            if num not in table:
+                raise LoadError(f"{where}: net number {num} is not in the board's net table")
+            if table[num] != name:
+                raise LoadError(f"{where}: net number {num} is {table[num]!r} in the board's net table but {name!r} on the pad")
+    elif is_quoted(n[1]):
+        name = uq(n[1])
+    elif _INT.match(n[1]):
+        num = int(n[1])
+        if num in table:
+            name = table[num]
+        elif num == 0:
+            name = ""
+        else:
+            raise LoadError(f"{where}: net number {num} is not in the board's net table")
     else:
-        a = uq(n[1])
-        name = table.get(a, a) if a.lstrip("-").isdigit() else a
+        raise LoadError(f"{where}: (net {n[1]}): an unquoted net token must be an integer")
     return name if name != "" else None
 
 
@@ -49,22 +99,29 @@ def parse_pcb(text: str) -> Board:
     if not root or root[0] != "kicad_pcb":
         raise LoadError("not a KiCad board: top-level form is not (kicad_pcb ...)")
     b = Board()
-    v = find1(root, "version")
-    b.version = v[1] if v and len(v) > 1 else None
-    table = {}
-    for n in find(root, "net"):
-        if len(n) >= 3:
-            table[uq(n[1])] = uq(n[2])
-    for fp in find(root, "footprint"):
-        ref = _footprint_ref(fp)
-        if ref is None:
-            raise LoadError("footprint without a Reference")
+    v = one(root, "version", "board")
+    if v is not None:
+        if len(v) != 2 or not isinstance(v[1], str):
+            raise LoadError("board: malformed (version ...)")
+        b.version = v[1]
+    table = _net_table(root)
+    for n, fp in enumerate(find(root, "footprint"), 1):
+        where = f"footprint #{n}"
+        ref = _footprint_ref(fp, where)
+        if ref is None or ref == "":
+            raise LoadError(f"{where}: footprint without a Reference")
+        where = f"footprint {ref}"
         if ref in b.footprints:
             raise LoadError(f"duplicate footprint reference {ref} on the board")
-        b.footprints[ref] = uq(fp[1]) if len(fp) > 1 and not isinstance(fp[1], list) else ""
+        if len(fp) < 2 or not isinstance(fp[1], str):
+            raise LoadError(f"{where}: missing or malformed footprint name")
+        b.footprints[ref] = uq(fp[1])
         for pad in find(fp, "pad"):
-            num = uq(pad[1]) if len(pad) > 1 and not isinstance(pad[1], list) else ""
+            if len(pad) < 2 or not isinstance(pad[1], str):
+                raise LoadError(f"{where}: pad without a number token")
+            num = uq(pad[1])
+            net = _pad_net(pad, table, f"{where} pad {num!r}")
             if num == "":
                 continue
-            b.pads.setdefault((ref, num), []).append(_pad_net(pad, table))
+            b.pads.setdefault((ref, num), []).append(net)
     return b

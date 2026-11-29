@@ -49,3 +49,17 @@ def test_trailing_garbage_raises_parseerror():
 def test_unquote_newline_escape():
     t = sexp.parse(r'(a "x\ny")')
     assert sexp.uq(t[1]) == "x\ny"
+
+
+# ---- Review A1: escape handling follows KiCad's quoting (richio / dsnlexer)
+
+@pytest.mark.parametrize("raw,want", [
+    (r'"a\rb"', "a\rb"), (r'"a\tb"', "a\tb"), (r'"a\\b"', "a\\b"), (r'"a\"b"', 'a"b'),
+    (r'"a\x41b"', "aAb"), (r'"a\101b"', "aAb"), (r'"a\ab"', "a\x07b"),
+])
+def test_unquote_kicad_escapes(raw, want):
+    assert sexp.uq(sexp.parse("(a " + raw + ")")[1]) == want
+
+
+def test_r_escape_is_not_the_letter_r():
+    assert sexp.uq(r'"A\rB"') != sexp.uq('"ArB"')

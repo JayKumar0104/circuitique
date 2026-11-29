@@ -2,54 +2,51 @@
 from __future__ import annotations
 
 from .model import Design, LoadError, Part
-from .sexp import ParseError, find, find1, parse, uq
-
-
-def _val(node, head):
-    n = find1(node, head)
-    return uq(n[1]) if n is not None and len(n) > 1 else None
+from .reader import one, text
+from .sexp import ParseError, find, parse
 
 
 def load_netlist(path: str) -> Design:
     try:
         with open(path, encoding="utf-8") as fh:
-            text = fh.read()
+            body = fh.read()
     except (OSError, UnicodeDecodeError) as e:
         raise LoadError(f"cannot read netlist {path}: {e}") from e
     try:
-        return parse_netlist(text)
+        return parse_netlist(body)
     except ParseError as e:
         raise LoadError(f"netlist {path}: {e}") from e
 
 
-def parse_netlist(text: str) -> Design:
-    root = parse(text)
+def parse_netlist(text_: str) -> Design:
+    root = parse(text_)
     if not root or root[0] != "export":
         raise LoadError("not a KiCad netlist: top-level form is not (export ...)")
     d = Design()
-    design = find1(root, "design")
+    design = one(root, "design", "netlist")
     if design is not None:
-        d.tool = _val(design, "tool")
-    comps = find1(root, "components")
-    nets = find1(root, "nets")
+        d.tool = text(design, "tool", "netlist design")
+    comps = one(root, "components", "netlist")
+    nets = one(root, "nets", "netlist")
     if comps is None or nets is None:
         raise LoadError("netlist has no (components ...) or no (nets ...) section")
-    for comp in find(comps, "comp"):
-        ref = _val(comp, "ref")
-        if ref is None:
-            raise LoadError("component without a (ref ...)")
+    for n, comp in enumerate(find(comps, "comp"), 1):
+        ref = text(comp, "ref", f"component #{n}", required=True)
+        if ref == "":
+            raise LoadError(f"component #{n}: empty reference")
         if ref in d.parts:
             raise LoadError(f"duplicate reference {ref} in netlist")
-        fp = _val(comp, "footprint")
-        d.parts[ref] = Part(ref, _val(comp, "value"), fp if fp else None)
-    for net in find(nets, "net"):
-        name = _val(net, "name")
-        if name is None:
-            raise LoadError("net without a (name ...)")
+        fp = text(comp, "footprint", f"component {ref}")
+        d.parts[ref] = Part(ref, text(comp, "value", f"component {ref}"), fp if fp else None)
+    for n, net in enumerate(find(nets, "net"), 1):
+        name = text(net, "name", f"net #{n}", required=True)
         for node in find(net, "node"):
-            ref, pin = _val(node, "ref"), _val(node, "pin")
-            if ref is None or pin is None:
-                raise LoadError(f"malformed node in net {name!r}")
+            ref = text(node, "ref", f"node in net {name!r}", required=True)
+            pin = text(node, "pin", f"node in net {name!r}", required=True)
+            if ref not in d.parts:
+                raise LoadError(f"net {name!r} has a node on {ref}.{pin}, but {ref} is not a declared component")
+            if pin == "":
+                raise LoadError(f"net {name!r}: node on {ref} has an empty pin number")
             if d.pins.get((ref, pin)) == name:
                 continue   # the same node listed twice in one net (e.g. stacked pins with one number)
             if (ref, pin) in d.pins:
