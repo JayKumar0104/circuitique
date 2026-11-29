@@ -55,6 +55,7 @@ class Spec:
     ignore_parts: tuple = ()
     ignore_pins: tuple = ()
     polarized: dict = field(default_factory=dict)   # ref -> bool (only when explicitly stated in spec)
+    symmetric: dict = field(default_factory=dict)   # ref -> bool (only when explicitly stated in spec)
 
     def pin_net(self) -> dict:
         return {p: n for n, pins in self.nets.items() for p in pins}
@@ -259,8 +260,8 @@ def parse_spec(data) -> Spec:
         if ref in sp.parts:
             raise SpecError(f"part {ref!r} is listed twice (two keys become the same text)")
         attrs = {} if raw_attrs is None else raw_attrs
-        if not isinstance(attrs, dict) or set(attrs) - {"value", "footprint", "polarized", "polarised"}:
-            raise SpecError(f"part {ref}: expected a mapping with optional keys value, footprint, polarized")
+        if not isinstance(attrs, dict) or set(attrs) - {"value", "footprint", "polarized", "polarised", "symmetric"}:
+            raise SpecError(f"part {ref}: expected a mapping with optional keys value, footprint, polarized, symmetric")
         if "polarized" in attrs and "polarised" in attrs:
             raise SpecError(f"part {ref}: specify only one of 'polarized' or 'polarised'")
         pol_key = "polarized" if "polarized" in attrs else ("polarised" if "polarised" in attrs else None)
@@ -268,6 +269,12 @@ def parse_spec(data) -> Spec:
             if not isinstance(attrs[pol_key], bool):
                 raise SpecError(f"part {ref} {pol_key}: expected true or false, found {attrs[pol_key]!r}")
             sp.polarized[ref] = attrs[pol_key]
+        if "symmetric" in attrs and attrs["symmetric"] is not None:
+            if not isinstance(attrs["symmetric"], bool):
+                raise SpecError(f"part {ref} symmetric: expected true or false, found {attrs['symmetric']!r}")
+            sp.symmetric[ref] = attrs["symmetric"]
+        if sp.symmetric.get(ref) is True and sp.polarized.get(ref) is True:
+            raise SpecError(f"part {ref}: cannot be both symmetric=true and polarized=true")
         sp.parts[ref] = {"value": _as_str_or_none(attrs.get("value"), f"part {ref} value"),
                          "footprint": _as_str_or_none(attrs.get("footprint"), f"part {ref} footprint", numbers=False)}
     for ref, _pin in seen:

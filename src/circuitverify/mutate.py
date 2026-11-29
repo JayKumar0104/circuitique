@@ -12,6 +12,7 @@ netlist mutant trivially "detected" by parity.
 """
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
 import hashlib
 import re
 from dataclasses import dataclass
@@ -284,7 +285,22 @@ def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
 
 
 GENUINE, EQUIVALENT, INVALID = "genuine", "equivalent", "invalid"
-_SYMMETRIC_PREFIXES = ("R", "C", "L", "FB")   # two-terminal passives eligible for equivalence (polarised parts are never equivalent)
+
+# Explicit allow-list of stock KiCad non-polar symmetric two-terminal symbols.
+# Equivalence is NEVER inferred from reference prefix alone; a part must either carry one of these
+# stock symbols (with no conflicting polarity evidence) or be explicitly marked ``symmetric: true`` in the spec.
+SYMMETRIC_STOCK_SYMBOLS = frozenset({
+    ("Device", "R"),
+    ("Device", "R_Small"),
+    ("Device", "R_US"),
+    ("Device", "R_Small_US"),
+    ("Device", "C"),
+    ("Device", "C_Small"),
+    ("Device", "L"),
+    ("Device", "L_Small"),
+    ("Device", "FerriteBead"),
+    ("Device", "FerriteBead_Small"),
+})
 
 _POLAR_FP = re.compile(
     r"(?i)(?:^|[:_\-/])CP(?:[_0-9\-]|$)"
@@ -299,36 +315,24 @@ _POLAR_TEXT = re.compile(
 )
 _POLAR_LIBPART = re.compile(
     r"(?i)^(?:C_Polari[sz]ed(?:_|$)|CP(?:[0-9_]|$)|D(?:_|$)|LED(?:_|$)"
-    r"|Battery(?:_|$)|Buzzer(?:_|$)|Photodiode(?:_|$)|Zener(?:_|$)|Schottky(?:_|$))"
+    r"|Battery(?:_|$)|Buzzer(?:_|$)|Photodiode(?:_|$)|Zener(?:_|$)|Schottky(?:_|$)|Solar_Cell(?:_|$))"
 )
 _POLAR_LIB = re.compile(r"(?i)^(?:Diode|LED)(?:_|$)")
 
-_NONPOLAR_FP = re.compile(
-    r"(?i)(?:^|[:_\-/])C_(?:0\d0\d|1\d0\d|2\d0\d|Disc|Rect|Axial|Radial|Trimmer|Film|Ceramic|MLCC)"
-    r"|(?:^|[:_\-/])(?:MLCC|Ceramic|Film)(?:$|[:_\-/])"
-    r"|\bunpolari[sz]ed\b|\bnon-?polari[sz]ed\b"
-)
-_NONPOLAR_TEXT = re.compile(
-    r"(?i)\bunpolari[sz]ed\b|\bnon-?polari[sz]ed\b|\bceramic\b|\bmlcc\b|\bfilm\b"
-    r"|\bnp0\b|\bc0g\b|\bx7r\b|\bx5r\b|\bx7s\b|\bx8r\b"
-)
-_NONPOLAR_LIBPART = re.compile(r"(?i)^C(?:_Small)?\Z")
-
 
 def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec | None, ref: str) -> tuple[bool, str]:
-    """Decide electrically whether swapping the two terminals of ``ref`` is equivalent.
+    """Decide whether swapping the two terminals of ``ref`` is positively established as symmetric and non-polar.
 
     Returns ``(is_equivalent, reason)``.
-    - Only two-terminal R, C, L, FB parts can ever be equivalent (diodes, LEDs, ICs, connectors, etc. are always genuine).
-    - Polarity is decided from: netlist footprint, value, description, and libsource (lib and part, including stock
-      diode / LED / polarised symbols regardless of reference prefix); board footprint, Value property, Description
-      property, footprint (descr ...) and (tags ...); and spec polarized/polarised flag, footprint, and value.
-    - When any evidence indicates polarity, or evidence conflicts, or a capacitor lacks positive non-polarised
-      evidence, the swap is classified as genuine with an explicit reason.
+    - A part must have exactly two pins in the netlist (and the same two numbered pads on the board if present).
+    - Equivalence requires POSITIVE identification: either the netlist ``libsource`` is in ``SYMMETRIC_STOCK_SYMBOLS``
+      (``Device:R``, ``Device:C``, ``Device:L``, ``Device:FerriteBead`` and their ``_Small``/``_US`` variants), OR the
+      spec explicitly sets ``symmetric: true`` for ``ref``.
+    - Any explicit ``symmetric: false`` or ``polarized: true`` in the spec, or any conflicting polarity evidence in
+      inspected netlist / board / spec fields (footprint, value, description, board ``descr`` / ``tags``, polar symbol),
+      overrides equivalence and classifies the swap as genuine.
+    - Everything else (unknown symbols, solar cells, diodes, LEDs, connectors, missing symbol evidence) is genuine.
     """
-    prefix = re.match(r"[A-Za-z]*", ref).group(0).upper()
-    if prefix not in _SYMMETRIC_PREFIXES:
-        return False, ""
     design_pins = {p for (r, p) in design.pins if r == ref}
     if len(design_pins) != 2:
         return False, ""
@@ -337,26 +341,26 @@ def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec 
         if len(board_pads) != 2 or board_pads != design_pins:
             return False, ""
 
-    polar: list[str] = []
-    nonpolar: list[str] = []
-
-    def check_fp(src: str, fp: str | None) -> None:
-        if not fp:
-            return
-        if _POLAR_FP.search(fp):
-            polar.append(f"{src} footprint {fp!r}")
-        elif _NONPOLAR_FP.search(fp):
-            nonpolar.append(f"{src} footprint {fp!r}")
-
-    def check_text(src: str, txt: str | None) -> None:
-        if not txt:
-            return
-        if _POLAR_TEXT.search(txt):
-            polar.append(f"{src} {txt!r}")
-        if _NONPOLAR_TEXT.search(txt):
-            nonpolar.append(f"{src} {txt!r}")
+    if spec is not None:
+        if spec.symmetric.get(ref) is False:
+            return False, f"{ref} is marked symmetric=false in spec"
+        if spec.polarized.get(ref) is True:
+            return False, f"{ref} is marked polarized=true in spec"
 
     part = design.parts.get(ref)
+    stock_sym = part is not None and (part.lib, part.libpart) in SYMMETRIC_STOCK_SYMBOLS
+    spec_sym = spec is not None and spec.symmetric.get(ref) is True
+
+    polar: list[str] = []
+
+    def check_fp(src: str, fp: str | None) -> None:
+        if fp and _POLAR_FP.search(fp):
+            polar.append(f"{src} footprint {fp!r}")
+
+    def check_text(src: str, txt: str | None) -> None:
+        if txt and _POLAR_TEXT.search(txt):
+            polar.append(f"{src} {txt!r}")
+
     if part is not None:
         check_fp("netlist", part.footprint)
         check_text("netlist value", part.value)
@@ -364,8 +368,8 @@ def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec 
         sym_label = f"{part.lib}:{part.libpart}" if part.lib and part.libpart else (part.libpart or part.lib)
         if (part.lib and _POLAR_LIB.match(part.lib)) or (part.libpart and _POLAR_LIBPART.match(part.libpart)):
             polar.append(f"netlist symbol {sym_label!r}")
-        elif part.libpart and _NONPOLAR_LIBPART.match(part.libpart):
-            nonpolar.append(f"netlist symbol {sym_label!r}")
+    else:
+        sym_label = None
 
     if board is not None:
         check_fp("board", board.footprints.get(ref))
@@ -375,65 +379,99 @@ def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec 
         check_text("board tags", board.tags.get(ref))
 
     if spec is not None:
-        if ref in spec.polarized:
-            if spec.polarized[ref]:
-                polar.append("spec polarized=true")
-            else:
-                nonpolar.append("spec polarized=false")
         sp_part = spec.parts.get(ref)
         if sp_part is not None:
             check_fp("spec", sp_part.get("footprint"))
             check_text("spec value", sp_part.get("value"))
 
     if polar:
-        if nonpolar:
-            return False, f"polarity evidence for {ref} conflicts ({'; '.join(polar)} vs {'; '.join(nonpolar)}); treated as genuine"
+        if stock_sym or spec_sym:
+            return False, f"polarity evidence for {ref} conflicts ({'; '.join(polar)}); treated as genuine"
         return False, f"{ref} is polarised ({'; '.join(polar)})"
-    if prefix == "C" and not nonpolar:
-        return False, f"missing polarity evidence for capacitor {ref}; treated as genuine"
+
+    if not stock_sym and not spec_sym:
+        if sym_label:
+            return False, f"symbol {sym_label!r} for {ref} is not in the symmetric non-polar allow-list and spec does not set symmetric=true"
+        return False, f"missing stock symmetric symbol or spec symmetric=true for {ref}; treated as genuine"
+
     return True, ""
 
 
-def classify_mutant(design: Design, board: Board | None, m: Mutant, spec: Spec | None = None) -> tuple:
-    """(classification, reason) for one mutant. The classification is electrical and does not depend on any check.
+def _swap_changes_compared_net_names(design: Design, spec: Spec | None, a, b) -> tuple[bool, str]:
+    """True if swapping terminals ``a`` and ``b`` exchanges the names of two nets with no other compared pins."""
+    conn = design.connected_pins()
+    na, nb = conn.get(a), conn.get(b)
+    if na is None or nb is None or na == nb:
+        return False, ""
+    nets = design.nets()
+    ign_pins = spec.ignore_pins if spec is not None else ()
+    common_refs = (set(spec.parts) & set(design.parts)) if spec is not None else set(design.parts)
 
-    invalid     the mutation did not change the model it claims to change;
-    equivalent  a ``pin_swap`` (or the matching ``pad_swap``) of the two pins of a non-polarised two-terminal R, C, L or FB:
-                the circuit is the same, so the mutant is not a fault. Polarity is checked from netlist footprint/value/
-                description/libsource (lib and part), board footprint/Value/Description/descr/tags, and spec
-                polarized/footprint/value; conflicts or missing evidence on capacitors are treated as genuine.
-    genuine     every other change, including a swap that keeps the partition into nets on a multi-pin or polarised part.
+    def _is_ignored(p) -> bool:
+        s = f"{p[0]}.{p[1]}"
+        return any(fnmatchcase(s, g) for g in ign_pins)
+
+    other_a = [p for p in nets.get(na, ()) if p != a and p[0] in common_refs and not _is_ignored(p)]
+    other_b = [p for p in nets.get(nb, ()) if p != b and p[0] in common_refs and not _is_ignored(p)]
+    if not other_a and not other_b:
+        return True, f"swap on {a[0]} exchanges compared net names ({na} <-> {nb}) with compare_net_names enabled"
+    return False, ""
+
+
+def classify_mutant(design: Design, board: Board | None, m: Mutant, spec: Spec | None = None,
+                    compare_net_names: bool | None = None) -> tuple:
+    """(classification, reason) for one mutant.
+
+    invalid     the mutation left the model unchanged or its effect diverged from its description;
+    equivalent  ONLY a ``pin_swap`` (or ``pad_swap``) of the two terminals of a part positively identified as a
+                symmetric non-polar two-terminal part (a stock symbol in ``SYMMETRIC_STOCK_SYMBOLS`` or spec
+                ``symmetric: true``, with no conflicting polarity evidence) that does not change any property
+                compared by an enabled check (such as net names when ``compare_net_names`` is enabled);
+    genuine     every other change (including unknown symbols, solar cells, diodes, polarised parts, missing
+                symmetry evidence, and swaps that change compared net names).
     Equivalent and invalid mutants are listed and left out of the score; an equivalent mutant that the (pin-specific)
     checks flag is reported as a false alarm, not as a detection.
     """
+    cmp_names = (spec.compare_net_names if spec is not None else False) if compare_net_names is None else bool(compare_net_names)
     if m.design is not None:
         if m.design.parts == design.parts and m.design.pins == design.pins:
             return INVALID, "the mutation left the netlist model unchanged"
         if m.operator == "pin_swap":
-            ref = next(p[0] for p in m.design.pins if m.design.pins[p] != design.pins.get(p))
+            changed = sorted(p for p in m.design.pins if m.design.pins[p] != design.pins.get(p))
+            ref = changed[0][0]
             ok, reason = _assess_passive_equivalence(design, board, spec, ref)
-            if ok:
-                return EQUIVALENT, f"swap of the two pins of two-terminal part {ref}: the circuit is the same"
-            return GENUINE, reason
+            if not ok:
+                return GENUINE, reason
+            if cmp_names and len(changed) == 2:
+                chg, creason = _swap_changes_compared_net_names(design, spec, changed[0], changed[1])
+                if chg:
+                    return GENUINE, creason
+            return EQUIVALENT, f"swap of the two pins of symmetric two-terminal part {ref}: the circuit is the same"
     elif m.board is not None and board is not None:
         if m.board.pads == board.pads and m.board.footprints == board.footprints:
             return INVALID, "the mutation left the board model unchanged"
         if m.operator == "pad_swap":
-            ref = next(k[0] for k in board.pads if m.board.pads.get(k) != board.pads[k])
+            changed = sorted(k for k in board.pads if m.board.pads.get(k) != board.pads[k])
+            ref = changed[0][0]
             ok, reason = _assess_passive_equivalence(design, board, spec, ref)
-            if ok:
-                return EQUIVALENT, f"swap of the two pads of two-terminal part {ref}: the circuit is the same"
-            return GENUINE, reason
+            if not ok:
+                return GENUINE, reason
+            if cmp_names and len(changed) == 2:
+                chg, creason = _swap_changes_compared_net_names(design, spec, changed[0], changed[1])
+                if chg:
+                    return GENUINE, creason
+            return EQUIVALENT, f"swap of the two pads of symmetric two-terminal part {ref}: the circuit is the same"
     return GENUINE, ""
 
 
-def generate(design: Design, board: Board | None, seed: int = 0, cap: int = 60, spec: Spec | None = None) -> list:
+def generate(design: Design, board: Board | None, seed: int = 0, cap: int = 60, spec: Spec | None = None,
+             compare_net_names: bool | None = None) -> list:
     ms = netlist_mutants(design, seed, cap)
     if board is not None:
         ms += board_mutants(design, board, seed, cap)
     counters: dict = {}
     for m in ms:
-        m.classification, m.reason = classify_mutant(design, board, m, spec=spec)
+        m.classification, m.reason = classify_mutant(design, board, m, spec=spec, compare_net_names=compare_net_names)
         counters[m.operator] = counters.get(m.operator, 0) + 1
         m.id = f"{m.operator}-{counters[m.operator]:03d}"
     return ms
@@ -454,7 +492,7 @@ def run_mutation(spec: Spec, design: Design, board: Board | None, seed: int = 0,
                     "skipped_pads": [f"{r}.{n} ({c} physical pads share the number)" for r, n, c in board_skipped(board)] if board is not None else []}
     if base:
         return result
-    for m in generate(design, board, seed, cap, spec=spec):
+    for m in generate(design, board, seed, cap, spec=spec, compare_net_names=compare_net_names):
         fs = evaluate(spec, design, board, m, compare_net_names)
         result["mutants"].append({"id": m.id, "operator": m.operator, "description": m.description,
                                   "detected": bool(fs), "finding_kinds": sorted({f.kind for f in fs}),

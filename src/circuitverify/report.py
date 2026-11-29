@@ -60,13 +60,14 @@ def write_json(path: str, obj) -> None:
 MUTATION_SCOPE = ("The mutation score applies only to the operators listed above and to the specification supplied. It measures how well "
                   "this specification and these checks detect these synthetic single faults; it is not a probability of detecting real defects, "
                   "and says nothing about faults outside the operator set (for example wrong component ratings). Targets (which pin, net or "
-                  "part) are a seeded SAMPLE of the possible faults, not an exhaustive enumeration. Mutants that change nothing electrically are classified 'equivalent' and are not in the score: the swap of the two pins (pads) of a non-polarised "
-                  "two-terminal R / C / L / FB part, decided from the circuit and not from what the checks report. Polarity is decided "
-                  "specifically from netlist footprint/value/description/libsource (lib and part), board footprint/Value/Description/descr/tags, "
-                  "and spec polarized/footprint/value; when those sources conflict or a capacitor lacks non-polarised evidence, it is classified genuine. "
-                  "Equivalent mutants that the pin-specific checks flag are false alarms, not detections. "
-                  "A part_added mutant is detected by the new reference designator alone; its bridging connection is "
-                  "not examined.")
+                  "part) are a seeded SAMPLE of the possible faults, not an exhaustive enumeration. Mutants are classified 'equivalent' "
+                  "ONLY when positively identified as a swap of the two pins (pads) of a symmetric non-polar two-terminal part: a stock "
+                  "non-polar symbol (Device:R, Device:C, Device:L, Device:FerriteBead and their _Small/_US variants) or an explicit "
+                  "symmetric: true in the spec, with no conflicting polarity evidence (in netlist/board/spec footprint, value, description, "
+                  "board descr/tags, or spec polarized/symmetric flags) and no change to anything an enabled check compares (such as net "
+                  "names when --compare-net-names is on). Everything else (unknown symbols, solar cells, diodes, polarised parts, missing "
+                  "evidence) is classified genuine. Equivalent mutants that the pin-specific checks flag are false alarms, not detections. "
+                  "A part_added mutant is detected by the new reference designator alone; its bridging connection is not examined.")
 
 
 def mutate_report(result, summary, identity, stats, compare_net_names, with_board) -> dict:
