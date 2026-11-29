@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
+from fractions import Fraction
 
 from . import __version__
 from .check import run_checks
@@ -48,6 +50,19 @@ def cmd_check(args) -> int:
     return EXIT_OK if not findings else EXIT_DIFF
 
 
+def score_gate(detected: int, total: int, fail_under) -> str:
+    """Compare the mutation score with a threshold in exact (rational) arithmetic.
+
+    ``fail_under`` is a Fraction in percent or None. Returns "ok", "below", or "no_score" (a gate was requested but
+    no mutant exists, so there is nothing to compare: the CLI treats this as an error, exit 2).
+    """
+    if fail_under is None:
+        return "ok"
+    if total == 0:
+        return "no_score"
+    return "below" if 100 * detected < fail_under * total else "ok"
+
+
 def cmd_mutate(args) -> int:
     spec, design, board, identity = _load_inputs(args)
     cmp_names = True if args.compare_net_names else None
@@ -59,9 +74,11 @@ def cmd_mutate(args) -> int:
         write_json(args.json, rep)
     if not result["baseline_clean"]:
         return EXIT_DIFF
-    if args.fail_under is not None and summary["score"] is not None and 100 * summary["score"] < args.fail_under:
-        return EXIT_DIFF
-    return EXIT_OK
+    gate = score_gate(summary["detected"], summary["total"], args.fail_under)
+    if gate == "no_score":
+        print("error: no mutants were generated, so there is no score to compare with --fail-under", file=sys.stderr)
+        return EXIT_ERR
+    return EXIT_DIFF if gate == "below" else EXIT_OK
 
 
 def cmd_hash(args) -> int:
@@ -71,6 +88,19 @@ def cmd_hash(args) -> int:
     else:
         print(json.dumps(man, indent=2))
     return EXIT_OK
+
+
+def _percent(text: str) -> Fraction:
+    """A decimal percentage 0..100 (exact; nan, inf, exponents and fractions are refused)."""
+    if not re.fullmatch(r"[0-9]{1,6}(\.[0-9]{1,6})?", text) or Fraction(text) > 100:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a percentage between 0 and 100 (plain decimal, for example 95 or 99.5)")
+    return Fraction(text)
+
+
+def _positive_int(text: str) -> int:
+    if not re.fullmatch(r"[0-9]{1,9}", text) or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive integer")
+    return int(text)
 
 
 def _add_inputs(p):
@@ -93,8 +123,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_inputs(m)
     m.add_argument("--compare-net-names", action="store_true", help="as for check")
     m.add_argument("--seed", type=int, default=0, help="seed for the sampled choices (default 0)")
-    m.add_argument("--max-per-operator", type=int, default=60, metavar="N", help="at most N mutants per operator (default 60)")
-    m.add_argument("--fail-under", type=float, metavar="PCT", help="exit 1 if the mutation score is below PCT percent")
+    m.add_argument("--max-per-operator", type=_positive_int, default=60, metavar="N", help="at most N mutants per operator (default 60)")
+    m.add_argument("--fail-under", type=_percent, metavar="PCT",
+                   help="exit 1 if the mutation score is below PCT percent (0-100, exact comparison); exit 2 if no mutant was generated")
     m.add_argument("--json", metavar="OUT", help="write the JSON report to OUT")
     m.set_defaults(func=cmd_mutate)
     h = sub.add_parser("hash", help="write an identity manifest (SHA-256 of files, tool and KiCad versions, UTC time)")
