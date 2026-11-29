@@ -152,10 +152,12 @@ def test_without_board_no_board_operators():
 def test_run_and_summary():
     r = run_mutation(SP, NL, BD, seed=0, cap=1000)
     s = summarise(r)
-    assert r["baseline_clean"] and s["total"] == len(r["mutants"]) and s["total"] > 50
+    assert r["baseline_clean"] and s["all_total"] == len(r["mutants"]) and s["total"] > 50
+    assert s["total"] + len(s["equivalent"]) + len(s["invalid"]) == s["all_total"]
     # the spec states no J1 value and footprints only for R1: those four mutants cannot be seen
     assert s["undetected"] == len(s["undetected_ids"]) == 4
-    assert s["per_operator"]["footprint_changed"] == {"total": 4, "detected": 1}
+    fc = s["per_operator"]["footprint_changed"]
+    assert (fc["total"], fc["detected"]) == (4, 1)
     assert s["detected"] + s["undetected"] == s["total"]
     assert set(s["per_operator"]) == set(NETLIST_OPERATORS) | set(BOARD_OPERATORS)
 
@@ -281,3 +283,50 @@ def test_skipped_pads_are_reported():
                   '(pad "2" smd rect (net "B"))))')
     r = run_mutation(parse_spec({"nets": {"A": ["R1.1"], "B": ["R1.2"]}}), d, b, cap=100)
     assert r["skipped_pads"] == ["R1.1 (2 physical pads share the number)"]
+
+
+# ---- Review A9 and maintainer requirement: genuine / equivalent / invalid classification and the meaningful score
+
+def _cls(design, board, op, pred):
+    ms = [m for m in generate(design, board, seed=0, cap=1000) if m.operator == op and pred(m)]
+    assert ms
+    return ms
+
+
+def test_symmetric_two_terminal_pin_swap_is_equivalent_and_a_connector_swap_is_genuine():
+    r1 = _cls(NL, BD, "pin_swap", lambda m: "R1.1" in m.description and "R1.2" in m.description)
+    assert [m.classification for m in r1] == ["equivalent"] and "two-terminal" in r1[0].reason
+    j1 = _cls(NL, BD, "pin_swap", lambda m: "J1.1" in m.description and "J1.2" in m.description)
+    assert [m.classification for m in j1] == ["genuine"]
+
+
+def test_swap_that_preserves_the_partition_is_equivalent():
+    d = parse_netlist(make_net({"U1": ("x", ""), "R1": ("1k", "")}, {"X": [("U1", "1")], "Y": [("U1", "2")], "Z": [("U1", "3"), ("R1", "1")]}))
+    ms = _cls(d, None, "pin_swap", lambda m: "U1.1" in m.description and "U1.2" in m.description)
+    assert ms[0].classification == "equivalent" and "partition" in ms[0].reason
+    others = [m for m in generate(d, None, seed=0, cap=1000) if m.operator == "pin_swap" and "U1.3" in m.description]
+    assert others and all(m.classification == "genuine" for m in others)
+
+
+def test_unchanged_model_is_invalid():
+    from circuitverify.mutate import Mutant, classify_mutant
+    assert classify_mutant(NL, BD, Mutant("x", "pin_swap", "no-op", design=NL.clone()))[0] == "invalid"
+    assert classify_mutant(NL, BD, Mutant("x", "pad_swap", "no-op", board=BD.clone()))[0] == "invalid"
+
+
+def test_board_swap_on_a_two_terminal_part_is_equivalent():
+    ms = _cls(NL, BD, "pad_swap", lambda m: m.description.startswith("board pads R1."))
+    assert all(m.classification == "equivalent" for m in ms)
+
+
+def test_meaningful_score_excludes_equivalent_and_lists_them_by_name():
+    s = summarise(run_mutation(SP, NL, BD, seed=0, cap=1000))
+    assert s["equivalent"] and all({"id", "description", "reason"} <= set(e) for e in s["equivalent"])
+    assert s["all_total"] > s["total"] and s["detected"] <= s["total"]
+    assert all(e["id"].startswith(("pin_swap", "pad_swap")) for e in s["equivalent"])
+    assert len(s["trivially_detected"]) == s["per_operator"]["part_added"]["total"]
+    text = __import__("circuitverify.report", fromlist=["x"]).mutate_text(
+        {"tool_version": "t", "identity": {"tool_version": "t", "created_utc": "u", "files": []}, "baseline": "PASS", "seed": 0,
+         "cap_per_operator": 1000, "summary": s, "undetected": [m for m in run_mutation(SP, NL, BD, cap=1000)["mutants"] if not m["detected"]],
+         "scope": "scope"})
+    assert "genuine mutants only" in text and "Equivalent mutants" in text and s["equivalent"][0]["id"] in text

@@ -66,11 +66,21 @@ Operators (all deterministic; seeded choices where a target must be picked; at m
 - `part_removed`, `part_added` (an extra resistor bridging two nets).
 - Board (`--pcb`): `pad_net_changed`, `pad_net_cleared`, `pad_swap`, `board_footprint_removed`, `pad_removed`.
 
-Netlist mutants are judged by the specification-versus-netlist check only. Board mutants are judged by pad parity on an unmutated netlist. (If netlist mutants were also compared with the unmutated board, every one would be "detected" by parity and the score would say nothing about the specification.)
+Netlist mutants are judged by the specification-versus-netlist check only. Board mutants are judged by pad parity on an unmutated netlist. (If netlist mutants were also compared with the unmutated board, most connectivity mutants would be "detected" by parity alone and the score would say nothing about the specification. Value-only and footprint-only netlist mutants would still not be seen by pad parity; the statement that parity catches every netlist mutant would be false.)
+
+### Genuine, equivalent and invalid mutants
+
+Every mutant is classified before it is counted:
+
+- **genuine**: a real change of connectivity, value, footprint or part list that a specification could notice. Only these are in the headline score, **genuine detected / genuine total**.
+- **equivalent**: it changes nothing the specification can express. Two cases are recognised: the pin (or pad) partition into nets is unchanged (for example a swap between two single-pin nets), and the two pins (pads) of a two-terminal R, C, L or FB part are swapped, because a specification cannot know which end of such a part is which. The second rule assumes non-polarised parts; a polarised capacitor swap would be a genuine fault that this heuristic hides, so the equivalent mutants are **listed by name** in every report for review. Equivalent mutants that the checks flag anyway (the specification is pin-specific) are not counted as detections.
+- **invalid**: the mutation left the model unchanged, so it did not apply.
+
+Other limits stated beside every score: `part_added` mutants (an extra resistor between two nets) are detected by the new reference designator alone, since the pins of an unspecified part are not compared, so they say nothing about the bridging connection; the reports flag them. Targets (which pin, net or part, when more than `--max-per-operator` exist) are a seeded sample, not an exhaustive enumeration.
 
 ### Reading a score
 
-- The score is `detected / total` for this operator set, this specification and this design. It measures how much of *this kind* of fault the specification would notice.
+- The score is `genuine detected / genuine total` for this operator set, this specification and this design. It measures how much of *this kind* of fault the specification would notice.
 - Every undetected mutant is listed. Each one is either a genuine gap in the specification (for example, a value the specification does not state), or an operator effect the checks cannot see by design (for example, equivalent circuits). Read them; they are the useful output.
 - A score of 100 % does not mean the design is correct, and a lower score does not mean it is wrong. It is not a probability of detecting real defects: real faults are not drawn from this operator set, and the set contains no rating, parametric or behavioural faults.
-- Mutants that swap the two pins of a symmetric part (a resistor or capacitor) are electrically equivalent, yet are counted as detected because the specification is pin-specific. This inflates the score slightly; it is a deliberate strictness, not a measurement of electrical sensitivity.
+- Mutants that swap the two pins of a symmetric part (a resistor or capacitor) are electrically equivalent; they are classified as such and kept out of the score (see above) instead of inflating it.

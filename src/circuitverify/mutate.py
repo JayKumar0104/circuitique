@@ -37,6 +37,8 @@ class Mutant:
     description: str
     design: Design | None = None   # mutated netlist model (netlist operators)
     board: Board | None = None     # mutated board model (board operators)
+    classification: str = "genuine"   # genuine | equivalent | invalid  (see classify_mutant)
+    reason: str = ""
 
 
 def _sample(items: list, cap: int, rng: random.Random) -> list:
@@ -242,12 +244,67 @@ def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
     return out
 
 
+GENUINE, EQUIVALENT, INVALID = "genuine", "equivalent", "invalid"
+_SYMMETRIC_PREFIXES = ("R", "C", "L", "FB")   # two-terminal parts whose pins are assumed interchangeable (a polarised C is not)
+
+
+def _design_partition(d: Design) -> frozenset:
+    return frozenset(d.nets().values())
+
+
+def _board_partition(b: Board) -> frozenset:
+    nets: dict = {}
+    for k, ns in b.pads.items():
+        for n in ns:
+            if norm_net(n) is not None:
+                nets.setdefault(norm_net(n), set()).add(k)
+    return frozenset(frozenset(v) for v in nets.values())
+
+
+def _two_terminal_passive(design: Design, ref: str) -> bool:
+    prefix = re.match(r"[A-Za-z]*", ref).group(0).upper()
+    return prefix in _SYMMETRIC_PREFIXES and len({p for (r, p) in design.pins if r == ref}) == 2
+
+
+def classify_mutant(design: Design, board: Board | None, m: Mutant) -> tuple:
+    """(classification, reason) for one mutant.
+
+    invalid     the mutation did not change the model it claims to change;
+    equivalent  it changes nothing the specification can express: the pin / pad partition is unchanged, or two pins of a
+                two-terminal R / C / L part were swapped (a spec cannot know which end is which; a polarised capacitor
+                would make this genuine, which this heuristic cannot see);
+    genuine     everything else.
+    Equivalent and invalid mutants are listed by name and left out of the meaningful score.
+    """
+    if m.design is not None:
+        if m.design.parts == design.parts and m.design.pins == design.pins:
+            return INVALID, "the mutation left the netlist model unchanged"
+        if m.operator == "pin_swap":
+            ref = next(p[0] for p in m.design.pins if m.design.pins[p] != design.pins.get(p))
+            if _two_terminal_passive(design, ref):
+                return EQUIVALENT, f"swap of the two pins of two-terminal part {ref}: the spec cannot know which end is which"
+        if m.operator in NETLIST_OPERATORS and m.operator not in ("value_changed", "footprint_changed", "part_removed", "part_added"):
+            if _design_partition(m.design) == _design_partition(design):
+                return EQUIVALENT, "the partition of pins into nets is unchanged"
+    elif m.board is not None and board is not None:
+        if m.board.pads == board.pads and m.board.footprints == board.footprints:
+            return INVALID, "the mutation left the board model unchanged"
+        if m.operator == "pad_swap":
+            ref = next(k[0] for k in board.pads if m.board.pads.get(k) != board.pads[k])
+            if _two_terminal_passive(design, ref):
+                return EQUIVALENT, f"swap of the two pads of two-terminal part {ref}: the netlist comparison is pad-specific, the circuit is not"
+        if m.operator in ("pad_net_changed", "pad_net_cleared", "pad_swap") and _board_partition(m.board) == _board_partition(board):
+            return EQUIVALENT, "the partition of pads into nets is unchanged"
+    return GENUINE, ""
+
+
 def generate(design: Design, board: Board | None, seed: int = 0, cap: int = 60) -> list:
     ms = netlist_mutants(design, seed, cap)
     if board is not None:
         ms += board_mutants(design, board, seed, cap)
     counters: dict = {}
     for m in ms:
+        m.classification, m.reason = classify_mutant(design, board, m)
         counters[m.operator] = counters.get(m.operator, 0) + 1
         m.id = f"{m.operator}-{counters[m.operator]:03d}"
     return ms
@@ -271,21 +328,36 @@ def run_mutation(spec: Spec, design: Design, board: Board | None, seed: int = 0,
     for m in generate(design, board, seed, cap):
         fs = evaluate(spec, design, board, m, compare_net_names)
         result["mutants"].append({"id": m.id, "operator": m.operator, "description": m.description,
-                                  "detected": bool(fs), "finding_kinds": sorted({f.kind for f in fs})})
+                                  "detected": bool(fs), "finding_kinds": sorted({f.kind for f in fs}),
+                                  "classification": m.classification, "reason": m.reason})
         if on_progress:
             on_progress(m)
     return result
 
 
 def summarise(result: dict) -> dict:
+    """Counts. ``total`` / ``detected`` / ``score`` are for GENUINE mutants only (the meaningful score); equivalent and invalid
+    mutants are listed by name and counted separately. ``all_total`` / ``all_detected`` count every mutant."""
     ms = result["mutants"]
     per: dict = {}
     for m in ms:
-        p = per.setdefault(m["operator"], {"total": 0, "detected": 0})
-        p["total"] += 1
-        p["detected"] += m["detected"]
-    total, det = len(ms), sum(m["detected"] for m in ms)
+        p = per.setdefault(m["operator"], {"all": 0, "total": 0, "detected": 0, "equivalent": 0, "invalid": 0})
+        p["all"] += 1
+        if m["classification"] == GENUINE:
+            p["total"] += 1
+            p["detected"] += m["detected"]
+        else:
+            p[m["classification"]] += 1
+    genuine = [m for m in ms if m["classification"] == GENUINE]
+    det = sum(m["detected"] for m in genuine)
+    total = len(genuine)
     return {"total": total, "detected": det, "undetected": total - det,
             "score": (det / total) if total else None,
+            "trivially_detected": [m["id"] for m in genuine if m["operator"] == "part_added" and m["detected"]],
+            "all_total": len(ms), "all_detected": sum(m["detected"] for m in ms),
             "per_operator": {k: per[k] for k in OPERATORS if k in per},
-            "undetected_ids": [m["id"] for m in ms if not m["detected"]]}
+            "undetected_ids": [m["id"] for m in genuine if not m["detected"]],
+            "equivalent": [{"id": m["id"], "description": m["description"], "reason": m["reason"], "detected": m["detected"]}
+                           for m in ms if m["classification"] == EQUIVALENT],
+            "invalid": [{"id": m["id"], "description": m["description"], "reason": m["reason"]}
+                        for m in ms if m["classification"] == INVALID]}
