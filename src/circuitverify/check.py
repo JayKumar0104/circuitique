@@ -94,7 +94,7 @@ def check_design(spec: Spec, design: Design, compare_net_names: bool | None = No
         groups.setdefault(act_pin[p], {}).setdefault(spec_pin[p], set()).add(p)
         spec_count[spec_pin[p]] = spec_count.get(spec_pin[p], 0) + 1
 
-    def net_owner(anet):
+    def dominant(anet):
         g = groups[anet]
         return sorted(g, key=lambda s: (-len(g[s]), s != anet, s))[0]
 
@@ -103,7 +103,7 @@ def check_design(spec: Spec, design: Design, compare_net_names: bool | None = No
         g = groups[anet]
         if len(g) < 2:
             continue
-        own = net_owner(anet)
+        own = dominant(anet)
         merged, moved = [], []
         for s in sorted(g):
             if s == own:
@@ -128,7 +128,7 @@ def check_design(spec: Spec, design: Design, compare_net_names: bool | None = No
         if len(w) < 2:
             continue
         main = sorted(w, key=lambda a: (-len(w[a]), a != s, a))[0]
-        pieces = [a for a in sorted(w) if a != main and net_owner(a) == s]
+        pieces = [a for a in sorted(w) if a != main and dominant(a) == s]
         if pieces:
             desc = "; ".join(f"{raw_name.get(a, a)}: {', '.join(_pin_s(p) for p in sorted(w[a]))}" for a in [main] + pieces)
             out.append(Finding("split_net", f"spec net {s} is split over {len(pieces) + 1} netlist nets ({desc})",
@@ -139,7 +139,7 @@ def check_design(spec: Spec, design: Design, compare_net_names: bool | None = No
         for s in sorted(where):
             w = where[s]
             main = sorted(w, key=lambda a: (-len(w[a]), a != s, a))[0]
-            if net_owner(main) == s and main != s:
+            if dominant(main) == s and main != s:
                 out.append(Finding("net_name_mismatch", f"spec net {s} is called {raw_name.get(main, main)} in the netlist", [s, main]))
     return out
 
