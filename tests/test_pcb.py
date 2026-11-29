@@ -226,3 +226,54 @@ def test_end_to_end_board_with_a_and_slash_a_is_exit_2(tmp_path):
 def test_same_board_net_used_twice_is_fine():
     b = parse_pcb('(kicad_pcb (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net "/A")) (pad "2" smd rect (net "/A"))))')
     assert b.pads[("U1", "2")] == ["/A"]
+
+
+# ---- Class 1: ambiguous and conflicting board net identities
+
+def test_legacy_net_table_declaring_a_and_slash_a_rejected_even_if_unused():
+    """Reported case: legacy table has A and /A, but every numbered pad uses only A."""
+    txt = ('(kicad_pcb (net 0 "") (net 1 "A") (net 2 "/A") '
+           '(footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net 1 "A"))) '
+           '(footprint "L:F" (property "Reference" "R2") (pad "1" smd rect (net 1 "A"))))')
+    with pytest.raises(LoadError, match="ambiguous board net names"):
+        parse_pcb(txt)
+
+
+def test_legacy_net_table_declaring_a_and_slash_a_exits_2_end_to_end(tmp_path):
+    from circuitverify.cli import main
+    from helpers import make_net
+    spec = tmp_path / "s.yaml"; spec.write_text("nets:\n  A: [R1.1, R2.1]\n")
+    net = tmp_path / "n.net"; net.write_text(make_net({"R1": ("1k", ""), "R2": ("1k", "")}, {"A": [("R1", "1"), ("R2", "1")]}))
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (net 0 "") (net 1 "A") (net 2 "/A") '
+                   '(footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net 1 "A"))) '
+                   '(footprint "L:F" (property "Reference" "R2") (pad "1" smd rect (net 1 "A"))))')
+    assert main(["check", str(spec), str(net), "--pcb", str(pcb)]) == 2
+
+
+@pytest.mark.parametrize("txt", [
+    '(kicad_pcb (net 0 "") (net 1 "sheet/A") (net 2 "/sheet/A"))',
+    '(kicad_pcb (net 0 "") (net 1 "/A") (net 2 "//A"))',
+    '(kicad_pcb (net 0 "") (net 1 "A") (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net "/A"))))',
+    '(kicad_pcb (net 0 "") (net 1 "A") (footprint "L:F" (property "Reference" "U1") (pad "" smd rect (net "/A"))))',
+    '(kicad_pcb (net 0 "VCC"))',
+    '(kicad_pcb (net 1 ""))',
+    '(kicad_pcb (net 1 "/"))',
+    '(kicad_pcb (net -1 "A"))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net -1))))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net "/"))))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net 0 "VCC"))))',
+    '(kicad_pcb (net 1 "A") (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net 0))))',
+])
+def test_conflicting_and_ambiguous_board_net_identities_rejected(txt):
+    with pytest.raises(LoadError):
+        parse_pcb(txt)
+
+
+def test_pad_reference_by_number_and_name_consistent_with_table():
+    txt = ('(kicad_pcb (net 0 "") (net 1 "VCC") (net 2 "1") '
+           '(footprint "L:F" (property "Reference" "U1") '
+           '(pad "1" smd rect (net 1)) (pad "2" smd rect (net "VCC")) '
+           '(pad "3" smd rect (net "1")) (pad "4" smd rect (net 2 "1"))))')
+    b = parse_pcb(txt)
+    assert b.pads == {("U1", "1"): ["VCC"], ("U1", "2"): ["VCC"], ("U1", "3"): ["1"], ("U1", "4"): ["1"]}

@@ -6,10 +6,8 @@ comes from ``(property "Reference" ...)`` (KiCad 8+) or ``(fp_text reference ...
 """
 from __future__ import annotations
 
-import re
-
-from .model import Board, LoadError, decode_input, norm_net, read_input
-from .reader import one
+from .model import Board, LoadError, decode_input, read_input
+from .reader import NetRegistry, one, parse_nonneg_int
 from .sexp import ParseError, find, is_quoted, parse, uq
 
 
@@ -20,9 +18,6 @@ def load_pcb(path: str, data: bytes | None = None) -> Board:
         return parse_pcb(body)
     except ParseError as e:
         raise LoadError(f"board {path}: {e}") from e
-
-
-_INT = re.compile(r"-?[0-9]{1,18}\Z")   # at most 18 digits: a longer number is not a net number (and int() has a digit limit)
 
 
 def _footprint_ref(fp, where):
@@ -46,20 +41,22 @@ def _footprint_ref(fp, where):
     return refs[0] if refs else None
 
 
-def _net_table(root):
+def _net_table(root, net_reg: NetRegistry):
     """Legacy board-level net table ``(net N "NAME")`` -> {N: NAME}. KiCad 10 boards have none."""
-    table: dict = {}
-    names: set = set()
+    table: dict[int, str] = {}
     for n in find(root, "net"):
-        if len(n) != 3 or not isinstance(n[1], str) or not isinstance(n[2], str) or is_quoted(n[1]) or not _INT.match(n[1]):
+        if len(n) != 3 or not isinstance(n[1], str) or not isinstance(n[2], str):
             raise LoadError(f"board net table: malformed entry {n!r}; expected (net NUMBER \"NAME\")")
-        num, name = int(n[1]), uq(n[2])
+        num = parse_nonneg_int(n[1], "board net table", allow_quoted=False)
+        name = uq(n[2])
+        if num == 0 and name != "":
+            raise LoadError(f"board net table: net 0 must have an empty name, found {name!r}")
+        if num != 0 and name == "":
+            raise LoadError(f"board net table: net {num} has an empty name")
         if num in table:
             raise LoadError(f"board net table: net number {num} defined twice")
-        if name != "" and name in names:
-            raise LoadError(f"board net table: net name {name!r} defined twice")
+        net_reg.declare(name, allow_empty=(num == 0))
         table[num] = name
-        names.add(name)
     return table
 
 
@@ -72,9 +69,10 @@ def _pad_net(pad, table, where):
     if len(n) not in (2, 3) or not all(isinstance(x, str) for x in n[1:]):
         raise LoadError(f"{where}: malformed (net ...); expected (net \"NAME\"), (net N \"NAME\") or (net N)")
     if len(n) == 3:
-        if is_quoted(n[1]) or not _INT.match(n[1]):
-            raise LoadError(f"{where}: (net {n[1]} ...): the net number must be an unquoted integer of at most 18 digits")
-        num, name = int(n[1]), uq(n[2])
+        num = parse_nonneg_int(n[1], f"{where}: (net {n[1]} ...)", allow_quoted=False)
+        name = uq(n[2])
+        if num == 0 and name != "":
+            raise LoadError(f"{where}: net 0 must have an empty name, found {name!r}")
         if table:
             if num not in table:
                 raise LoadError(f"{where}: net number {num} is not in the board's net table")
@@ -84,16 +82,18 @@ def _pad_net(pad, table, where):
             raise LoadError(f"{where}: (net {num} {name!r}) but the board has no net table to check it against")
     elif is_quoted(n[1]):
         name = uq(n[1])
-    elif _INT.match(n[1]):
-        num = int(n[1])
-        if num in table:
+    else:
+        num = parse_nonneg_int(n[1], f"{where}: (net {n[1]})", allow_quoted=False)
+        if table:
+            if num not in table:
+                raise LoadError(f"{where}: net number {num} is not in the board's net table")
             name = table[num]
         elif num == 0:
             name = ""
         else:
             raise LoadError(f"{where}: net number {num} is not in the board's net table")
-    else:
-        raise LoadError(f"{where}: (net {n[1]}): an unquoted net token must be an integer of at most 18 digits")
+    if name != "" and name.lstrip("/") == "":
+        raise LoadError(f"{where}: net name {name!r} has no name after leading '/'")
     return name if name != "" else None
 
 
@@ -107,7 +107,8 @@ def parse_pcb(text: str) -> Board:
         if len(v) != 2 or not isinstance(v[1], str):
             raise LoadError("board: malformed (version ...)")
         b.version = v[1]
-    table = _net_table(root)
+    net_reg = NetRegistry("board")
+    table = _net_table(root, net_reg)
     for n, fp in enumerate(find(root, "footprint"), 1):
         where = f"footprint #{n}"
         ref = _footprint_ref(fp, where)
@@ -124,14 +125,8 @@ def parse_pcb(text: str) -> Board:
                 raise LoadError(f"{where}: pad without a number token")
             num = uq(pad[1])
             net = _pad_net(pad, table, f"{where} pad {num!r}")
+            net_reg.observe(net)
             if num == "":
                 continue
             b.pads.setdefault((ref, num), []).append(net)
-    shown: dict = {}   # name with the leading '/' removed -> the raw name that owns it (as the netlist reader does)
-    for nets in b.pads.values():
-        for n in nets:
-            nn = norm_net(n)
-            if nn is not None and shown.setdefault(nn, n) != n:
-                raise LoadError(f"ambiguous board net names {shown[nn]!r} and {n!r}: two different nets would be called {nn!r} "
-                                f"once the leading '/' is removed, so they cannot be compared by name")
     return b

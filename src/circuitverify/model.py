@@ -28,15 +28,17 @@ def decode_input(data: bytes, path: str, what: str, error=LoadError) -> str:
 
 
 def norm_net(name: str | None) -> str | None:
-    """Normalise a KiCad net name: strip the leading '/' that KiCad adds for the root sheet.
+    """Normalise a KiCad net name: strip leading '/' characters that KiCad adds for the root sheet.
 
-    Unconnected-pin nets ("unconnected-(U1-NC-Pad4)") and empty names map to None.
+    Unconnected-pin nets ("unconnected-(U1-NC-Pad4)"), empty names and slash-only names map to None.
+    Idempotent: ``norm_net(norm_net(x)) == norm_net(x)``.
     """
     if name is None:
         return None
-    if name == "" or name.startswith("unconnected-"):
+    stripped = name.lstrip("/")
+    if stripped == "" or stripped.startswith("unconnected-"):
         return None
-    return name[1:] if name.startswith("/") else name
+    return stripped
 
 
 @dataclass

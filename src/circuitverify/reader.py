@@ -1,8 +1,13 @@
 """Strict accessors for parsed KiCad s-expressions: every malformed or repeated record is a ``LoadError``."""
 from __future__ import annotations
 
-from .model import LoadError
-from .sexp import find, uq
+import re
+
+from .model import LoadError, norm_net
+from .sexp import find, is_quoted, uq
+
+# At most 18 digits: guards against Python's int-string digit limit (4300) and absurd codes/net IDs.
+_NONNEG_INT = re.compile(r"[0-9]{1,18}\Z")
 
 
 def one(node, head, where, required=False):
@@ -32,3 +37,51 @@ def atom(x, where):
     if not isinstance(x, str):
         raise LoadError(f"{where}: expected a text token, found a nested expression")
     return x
+
+
+def parse_nonneg_int(token, where: str, *, allow_quoted: bool = False) -> int:
+    """Parse a non-negative integer token of at most 18 digits, or raise ``LoadError``."""
+    if not isinstance(token, str):
+        raise LoadError(f"{where}: expected an integer token, found a nested expression")
+    if not allow_quoted and is_quoted(token):
+        raise LoadError(f"{where}: integer token {token} must not be quoted")
+    raw = uq(token) if allow_quoted else token
+    if not _NONNEG_INT.match(raw):
+        raise LoadError(f"{where}: {token!r} is not a non-negative integer of at most 18 digits")
+    return int(raw)
+
+
+class NetRegistry:
+    """Track net declarations and usages for one file, rejecting duplicates and normalisation collisions."""
+
+    def __init__(self, kind: str):
+        self.kind = kind
+        self.raw_declared: set[str] = set()
+        self.display: dict[str, str] = {}   # norm_net(raw) -> raw
+
+    def declare(self, raw: str, *, allow_empty: bool = False) -> None:
+        if raw == "":
+            if not allow_empty:
+                raise LoadError(f"{self.kind}: empty net name")
+            return
+        if raw.lstrip("/") == "":
+            raise LoadError(f"{self.kind}: net name {raw!r} has no name after leading '/'")
+        if raw in self.raw_declared:
+            raise LoadError(f"{self.kind}: net name {raw!r} is used by more than one net record")
+        self.raw_declared.add(raw)
+        self.observe(raw)
+
+    def observe(self, raw: str | None) -> None:
+        if raw is None or raw == "":
+            return
+        if raw.lstrip("/") == "":
+            raise LoadError(f"{self.kind}: net name {raw!r} has no name after leading '/'")
+        shown = norm_net(raw)
+        if shown is not None:
+            existing = self.display.get(shown)
+            if existing is not None and existing != raw:
+                raise LoadError(
+                    f"ambiguous {self.kind} net names {existing!r} and {raw!r}: two different nets would be called "
+                    f"{shown!r} once leading '/' is removed, so they cannot be compared by name"
+                )
+            self.display[shown] = raw
