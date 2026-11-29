@@ -195,3 +195,34 @@ def test_oversize_net_number_is_exit_2(tmp_path):
     pcb = tmp_path / "b.kicad_pcb"
     pcb.write_text('(kicad_pcb (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net %s))))' % ("1" * 4301))
     assert main(["check", str(spec), str(net), "--pcb", str(pcb)]) == 2
+
+
+# ---- Re-review A3: board net names that normalise to one name are ambiguous, as in the netlist
+
+def test_board_net_names_a_and_slash_a_are_rejected_in_the_table():
+    txt = ('(kicad_pcb (net 0 "") (net 1 "A") (net 2 "/A") (footprint "L:F" (property "Reference" "U1") '
+           '(pad "1" smd rect (net 1 "A")) (pad "2" smd rect (net 2 "/A"))))')
+    with pytest.raises(LoadError, match="same net"):
+        parse_pcb(txt)
+
+
+def test_board_net_names_a_and_slash_a_are_rejected_on_pads_without_a_table():
+    txt = ('(kicad_pcb (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net "A")) (pad "2" smd rect (net "/A"))))')
+    with pytest.raises(LoadError, match="same net"):
+        parse_pcb(txt)
+
+
+def test_end_to_end_board_with_a_and_slash_a_is_exit_2(tmp_path):
+    from circuitverify.cli import main
+    from helpers import make_net
+    spec = tmp_path / "s.yaml"; spec.write_text("nets:\n  A: [R1.1, R2.1]\n")
+    net = tmp_path / "n.net"; net.write_text(make_net({"R1": ("1k", ""), "R2": ("1k", "")}, {"A": [("R1", "1"), ("R2", "1")]}))
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (net 0 "") (net 1 "A") (net 2 "/A") (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net 1 "A"))) '
+                   '(footprint "L:F" (property "Reference" "R2") (pad "1" smd rect (net 2 "/A"))))')
+    assert main(["check", str(spec), str(net), "--pcb", str(pcb)]) == 2
+
+
+def test_same_board_net_used_twice_is_fine():
+    b = parse_pcb('(kicad_pcb (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net "/A")) (pad "2" smd rect (net "/A"))))')
+    assert b.pads[("U1", "2")] == ["/A"]
