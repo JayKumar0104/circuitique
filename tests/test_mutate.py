@@ -500,3 +500,76 @@ def test_polarised_capacitor_swap_is_genuine():
     ms = {m.description: m.classification for m in generate(d, None, seed=0, cap=100) if m.operator == "pin_swap"}
     assert any("C1." in k and v == "genuine" for k, v in ms.items())
     assert any("C2." in k and v == "equivalent" for k, v in ms.items())
+
+
+# ---- Class 4: mutation validity, unit preservation, zero/ceiling values, re-parsing every operator
+
+from circuitverify.values import normalise_quantity, parse_quantity  # noqa: E402
+from helpers import serialize_board, serialize_design  # noqa: E402
+
+
+def test_change_value_0r_and_4k7_reported_cases():
+    """Reported cases: 0R must not become text '0RX'; 4k7 must keep the explicit ohm unit."""
+    new_0r = change_value("0R")
+    assert new_0r != "0RX"
+    assert parse_quantity(new_0r) == (10.0, "ohm")
+    assert not values_equal(new_0r, "0R")
+    assert not values_equal(new_0r, "10F")
+
+    new_4k7 = change_value("4k7")
+    q = normalise_quantity(new_4k7)
+    assert q is not None and q.unit == "ohm" and float(q.value) == pytest.approx(47000.0)
+    assert not values_equal(new_4k7, "47kF")
+    assert not values_equal(new_4k7, "4k7")
+
+
+@pytest.mark.parametrize("old", [
+    "0", "0.0", "0R", "0R0", "0Ω", "0nF", "0uH", "0pF",
+    "4k7", "2R2", "1M5", "2G2", "4n7", "1u5", "2p2", "4m7",
+    "10k", "100nF", "10kΩ", "100mR", "10uH",
+    "1000000000000000", "500000G", "1000000000000000Ω", "0.000000000000001",
+])
+def test_change_value_preserves_unit_and_reparses_as_valid_quantity(old):
+    q_old = normalise_quantity(old)
+    assert q_old is not None
+    new = change_value(old)
+    q_new = normalise_quantity(new)
+    assert q_new is not None, f"{old!r} -> {new!r} did not re-parse as a quantity"
+    assert q_new.unit == q_old.unit, f"{old!r} -> {new!r} changed unit {q_old.unit!r} -> {q_new.unit!r}"
+    assert q_new.value != q_old.value
+    assert not values_equal(new, old)
+
+
+def test_every_operator_output_reparses_cleanly_to_identical_model(mutants):
+    """Every mutant across all 14 operators must serialize and re-parse without error to the exact mutant model."""
+    seen_ops = set()
+    for m in mutants:
+        seen_ops.add(m.operator)
+        if m.design is not None:
+            reparsed = parse_netlist(serialize_design(m.design))
+            assert reparsed.parts == m.design.parts
+            assert reparsed.pins == m.design.pins
+        else:
+            assert m.board is not None
+            reparsed = parse_pcb(serialize_board(m.board))
+            assert reparsed.footprints == m.board.footprints
+            assert reparsed.pads == m.board.pads
+    assert seen_ops == set(NETLIST_OPERATORS) | set(BOARD_OPERATORS)
+
+
+def test_example_mutants_all_reparse_cleanly():
+    import os
+    from circuitverify.netlist import load_netlist
+    from circuitverify.pcb import load_pcb
+    ex = os.path.join(os.path.dirname(__file__), "..", "examples", "opamp_buffer")
+    d = load_netlist(os.path.join(ex, "opamp_buffer.net"))
+    b = load_pcb(os.path.join(ex, "opamp_buffer.kicad_pcb"))
+    for m in generate(d, b, seed=0, cap=60):
+        if m.design is not None:
+            rep = parse_netlist(serialize_design(m.design))
+            assert rep.pins == m.design.pins
+            assert {r: (p.value, p.footprint) for r, p in rep.parts.items()} == {r: (p.value, p.footprint) for r, p in m.design.parts.items()}
+        else:
+            rep = parse_pcb(serialize_board(m.board))
+            assert rep.footprints == m.board.footprints
+            assert rep.pads == m.board.pads
