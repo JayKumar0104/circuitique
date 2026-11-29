@@ -31,8 +31,8 @@ Parts:
 
 | Ref | Function | Value | Footprint |
 |---|---|---|---|
-| J1 | input header: 1 signal, 2 ground, 3 +5 V | 1x3 header | 2.54 mm 1x3 pin header |
-| J2 | output header: 1 output, 2 ground | 1x2 header | 2.54 mm 1x2 pin header |
+| J1 | input header: 1 signal, 2 ground, 3 +5 V | not specified | 2.54 mm 1x3 pin header |
+| J2 | output header: 1 output, 2 ground | not specified | 2.54 mm 1x2 pin header |
 | R1 | input series resistor of the RC filter | 10k | 0603 |
 | C1 | input filter capacitor to ground | 10nF | 0603 |
 | C3 | AC-coupling capacitor, filter node to op-amp input | 1uF | 0805 |

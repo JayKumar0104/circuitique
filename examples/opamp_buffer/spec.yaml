@@ -1,5 +1,24 @@
 # Independently written specification for the opamp_buffer example.
-# Source of truth: DESCRIPTION.md (written first, by hand). This file was NOT
+# Source of truth: DESCRIPTION.md, written first and by hand. This file was NOT
 # generated from the KiCad netlist.
 parts:
-  J1: {value: 1x3 header}   # placeholder values below are checked against the netlist
+  J1: {footprint: "Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical"}
+  J2: {footprint: "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"}
+  R1: {value: 10k,   footprint: "Resistor_SMD:R_0603_1608Metric"}
+  R2: {value: 100k,  footprint: "Resistor_SMD:R_0603_1608Metric"}
+  R3: {value: 100k,  footprint: "Resistor_SMD:R_0603_1608Metric"}
+  R4: {value: 100k,  footprint: "Resistor_SMD:R_0603_1608Metric"}
+  C1: {value: 10nF,  footprint: "Capacitor_SMD:C_0603_1608Metric"}
+  C2: {value: 100nF, footprint: "Capacitor_SMD:C_0603_1608Metric"}
+  C3: {value: 1uF,   footprint: "Capacitor_SMD:C_0805_2012Metric"}
+  C4: {value: 100nF, footprint: "Capacitor_SMD:C_0603_1608Metric"}
+  U1: {value: MCP6001R, footprint: "Package_TO_SOT_SMD:SOT-23-5"}
+
+nets:
+  SIG_IN: [J1.1, R1.1]
+  GND:    [J1.2, J2.2, C1.2, C2.2, C4.2, R3.2, U1.5]
+  +5V:    [J1.3, R2.1, C4.1, U1.2]
+  FILT:   [R1.2, C1.1, C3.1]
+  INP:    [C3.2, R4.1, U1.3]
+  VBIAS:  [R2.2, R3.1, C2.1, R4.2]
+  OUT:    [U1.1, U1.4, J2.1]
