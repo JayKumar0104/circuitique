@@ -264,3 +264,36 @@ def test_review3_unequal_values_fail_check_end_to_end(tmp_path):
     s_path.write_text("nets:\n  A: [R1.1]\nparts:\n  R1: {value: 1.0e-400}\n")
     n_path.write_text(make_net({"R1": ("0", "")}, {"A": [("R1", "1")]}))
     assert main(["check", str(s_path), str(n_path)]) == 2
+
+
+# ---- Review 3: explicit YAML tags rejected cleanly (exit 2, never a traceback)
+
+@pytest.mark.parametrize("body", [
+    "nets:\n  A: [R1.1]\nparts:\n  R1: {value: !!bool nope}\n",
+    'nets:\n  A: [R1.1]\nparts:\n  R1: {value: !!int ""}\n',
+    'nets:\n  A: [R1.1]\nparts:\n  R1: {value: !!float ""}\n',
+    "nets:\n  A: [R1.1]\nparts:\n  R1: {value: !!timestamp nope}\n",
+    "nets:\n  A: [R1.1]\nparts:\n  R1: {value: !!str 10k}\n",
+    'nets:\n  A: [R1.1]\nparts:\n  R1: {value: !!null ""}\n',
+    "nets:\n  A: [R1.1]\nparts:\n  R1: {value: !custom 10k}\n",
+    "nets:\n  A: [R1.1]\nparts:\n  R1: {value: ! 10k}\n",
+    "nets: !!map\n  A: [R1.1]\n",
+    "nets:\n  A: !!seq [R1.1]\n",
+    "nets:\n  A: [R1.1]\nparts:\n  R1: {value: !!set {a}}\n",
+    "nets:\n  A: [R1.1]\nparts:\n  R1: {value: !!binary YWJj}\n",
+    "nets:\n  A: [R1.1]\nparts:\n  R1: {value: !!python/object:os.system ls}\n",
+    "nets:\n  A: [R1.1]\nparts:\n  R1: {value: 2026-02-30}\n",
+])
+def test_explicit_yaml_tags_and_bad_dates_exit_2_without_traceback(tmp_path, capsys, body):
+    from circuitverify.cli import main
+    from helpers import make_net
+    with pytest.raises(SpecError):
+        _load(tmp_path, body)
+    s_path = tmp_path / "tag.yaml"
+    n_path = tmp_path / "n.net"
+    s_path.write_text(body)
+    n_path.write_text(make_net({"R1": ("10k", "")}, {"A": [("R1", "1")]}))
+    assert main(["check", str(s_path), str(n_path)]) == 2
+    err = capsys.readouterr().err
+    assert "error:" in err
+    assert "Traceback" not in err

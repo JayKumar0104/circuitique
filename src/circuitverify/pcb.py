@@ -10,6 +10,9 @@ from .model import Board, LoadError, decode_input, read_input
 from .reader import NetRegistry, one, parse_nonneg_int
 from .sexp import ParseError, find, is_quoted, parse, uq
 
+_PAD_TYPES = frozenset({"thru_hole", "smd", "connect", "np_thru_hole"})
+_PAD_SHAPES = frozenset({"circle", "rect", "oval", "trapezoid", "roundrect", "custom"})
+
 
 def load_pcb(path: str, data: bytes | None = None) -> Board:
     """Load a board file. ``data`` are the bytes already read from ``path`` (so they can also be hashed)."""
@@ -137,10 +140,21 @@ def parse_pcb(text: str) -> Board:
         if fdesc is not None:
             b.descriptions[ref] = fdesc
         for pad in find(fp, "pad"):
-            if len(pad) < 2 or not isinstance(pad[1], str):
-                raise LoadError(f"{where}: pad without a number token")
+            if len(pad) < 4 or not isinstance(pad[1], str):
+                raise LoadError(f"{where}: malformed (pad ...): expected (pad NUMBER TYPE SHAPE ...)")
             num = uq(pad[1])
-            net = _pad_net(pad, table, f"{where} pad {num!r}")
+            pad_where = f"{where} pad {num!r}"
+            if not isinstance(pad[2], str) or is_quoted(pad[2]) or pad[2] not in _PAD_TYPES:
+                raise LoadError(f"{pad_where}: invalid pad type {pad[2]!r}")
+            if not isinstance(pad[3], str) or is_quoted(pad[3]) or pad[3] not in _PAD_SHAPES:
+                raise LoadError(f"{pad_where}: invalid pad shape {pad[3]!r}")
+            for item in pad[4:]:
+                if isinstance(item, list):
+                    if not item or not isinstance(item[0], str) or is_quoted(item[0]):
+                        raise LoadError(f"{pad_where}: malformed sub-record in pad")
+                elif item != "locked":
+                    raise LoadError(f"{pad_where}: unexpected bare token {item!r} in pad")
+            net = _pad_net(pad, table, pad_where)
             net_reg.observe(net)
             if num == "":
                 continue
