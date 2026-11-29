@@ -27,16 +27,22 @@ def decode_input(data: bytes, path: str, what: str, error=LoadError) -> str:
         raise error(f"cannot read {what} {path}: {e}") from e
 
 
+def strip_net(name: str | None) -> str | None:
+    """Strip leading '/' characters from a KiCad net name; empty and slash-only names map to None."""
+    if name is None:
+        return None
+    stripped = name.lstrip("/")
+    return stripped if stripped else None
+
+
 def norm_net(name: str | None) -> str | None:
     """Normalise a KiCad net name: strip leading '/' characters that KiCad adds for the root sheet.
 
     Unconnected-pin nets ("unconnected-(U1-NC-Pad4)"), empty names and slash-only names map to None.
     Idempotent: ``norm_net(norm_net(x)) == norm_net(x)``.
     """
-    if name is None:
-        return None
-    stripped = name.lstrip("/")
-    if stripped == "" or stripped.startswith("unconnected-"):
+    stripped = strip_net(name)
+    if stripped is None or stripped.startswith("unconnected-"):
         return None
     return stripped
 
@@ -58,11 +64,31 @@ class Design:
     pins: dict = field(default_factory=dict)    # (ref, pin) -> raw net name
     tool: str | None = None
 
+    def shared_unconnected_nets(self) -> frozenset[str]:
+        """Stripped ``unconnected-*`` net names shared by two or more distinct (ref, pin) terminals."""
+        counts: dict[str, int] = {}
+        for raw in self.pins.values():
+            s = strip_net(raw)
+            if s is not None and s.startswith("unconnected-"):
+                counts[s] = counts.get(s, 0) + 1
+        return frozenset(s for s, c in counts.items() if c >= 2)
+
+    def effective_net(self, raw: str | None, *, _shared: frozenset[str] | None = None) -> str | None:
+        """Normalised net name in this design: a reserved ``unconnected-*`` net is a real net if shared."""
+        s = strip_net(raw)
+        if s is None:
+            return None
+        if s.startswith("unconnected-"):
+            shared = self.shared_unconnected_nets() if _shared is None else _shared
+            return s if s in shared else None
+        return s
+
     def connected_pins(self) -> dict:
-        """(ref, pin) -> normalised net name, only for pins that are on a real net."""
+        """(ref, pin) -> normalised net name, for pins that are on a real net (including shared unconnected-* nets)."""
+        shared = self.shared_unconnected_nets()
         out = {}
         for p, n in self.pins.items():
-            nn = norm_net(n)
+            nn = self.effective_net(n, _shared=shared)
             if nn is not None:
                 out[p] = nn
         return out
@@ -87,6 +113,26 @@ class Board:
     version: str | None = None
     values: dict = field(default_factory=dict)       # ref -> board Value text (when present)
     descriptions: dict = field(default_factory=dict) # ref -> board Description text (when present)
+
+    def shared_unconnected_nets(self) -> frozenset[str]:
+        """Stripped ``unconnected-*`` net names shared by two or more distinct (ref, pad) terminals."""
+        terms: dict[str, set] = {}
+        for k, nets in self.pads.items():
+            for raw in nets:
+                s = strip_net(raw)
+                if s is not None and s.startswith("unconnected-"):
+                    terms.setdefault(s, set()).add(k)
+        return frozenset(s for s, ks in terms.items() if len(ks) >= 2)
+
+    def effective_net(self, raw: str | None, *, _shared: frozenset[str] | None = None) -> str | None:
+        """Normalised net name on this board: a reserved ``unconnected-*`` net is a real net if shared."""
+        s = strip_net(raw)
+        if s is None:
+            return None
+        if s.startswith("unconnected-"):
+            shared = self.shared_unconnected_nets() if _shared is None else _shared
+            return s if s in shared else None
+        return s
 
     def clone(self) -> "Board":
         return copy.deepcopy(self)

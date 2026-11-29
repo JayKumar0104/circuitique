@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from .model import LoadError, norm_net
+from .model import LoadError, strip_net
 from .sexp import find, is_quoted, uq
 
 # At most 18 digits: guards against Python's int-string digit limit (4300) and absurd codes/net IDs.
@@ -76,7 +76,7 @@ class NetRegistry:
             return
         if raw.lstrip("/") == "":
             raise LoadError(f"{self.kind}: net name {raw!r} has no name after leading '/'")
-        shown = norm_net(raw)
+        shown = strip_net(raw)
         if shown is not None:
             existing = self.display.get(shown)
             if existing is not None and existing != raw:

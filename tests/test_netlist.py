@@ -138,6 +138,7 @@ def test_norm_net_is_idempotent_and_handles_slashes():
     ("sheet/A", "/sheet/A"),
     ("/A", "//A"),
     ("unconnected-(R1-Pad1)", "unconnected-(R1-Pad1)"),
+    ("unconnected-(R1-Pad1)", "/unconnected-(R1-Pad1)"),
 ])
 def test_ambiguous_or_duplicate_netlist_names_rejected(net_a, net_b):
     txt = (f'(export (version "E") (components (comp (ref "R1") (value "1k") (footprint ""))) '
