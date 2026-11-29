@@ -248,8 +248,7 @@ def test_generated_mutants_reparse_and_satisfy_operator_invariants(case):
             assert m.operator in ("pin_swap", "pad_swap")
         if m.design is not None:
             rep = parse_netlist(serialize_design(m.design))
-            assert rep.parts == m.design.parts
-            assert rep.pins == m.design.pins
+            assert rep == m.design
             assert (m.design.parts != design.parts) or (m.design.pins != design.pins)
             if m.operator == "value_changed":
                 (ref,) = [r for r in design.parts if design.parts[r].value != m.design.parts[r].value]
@@ -276,8 +275,33 @@ def test_generated_mutants_reparse_and_satisfy_operator_invariants(case):
         else:
             assert m.board is not None
             rep = parse_pcb(serialize_board(m.board))
-            assert rep.footprints == m.board.footprints
-            assert rep.pads == m.board.pads
+            assert rep == m.board
             assert (m.board.footprints != board.footprints) or (m.board.pads != board.pads)
             if m.operator in ("pad_net_changed", "pad_net_cleared", "pad_swap"):
                 assert {k: len(v) for k, v in m.board.pads.items()} == {k: len(v) for k, v in board.pads.items()}
+
+
+def test_board_serializer_preserves_value_description_descr_and_tags_across_mutants():
+    """Codex review 3: board round-trip must preserve Value, Description, descr and tags (e.g. pad_removed)."""
+    d = parse_netlist(make_net({"C1": ("10uF", "Capacitor_THT:C_Radial")}, {"A": [("C1", "1")], "B": [("C1", "2")]}))
+    b = parse_pcb(
+        '(kicad_pcb (version 20260206) (generator "pcbnew") '
+        '(footprint "Capacitor_THT:C_Radial" (layer "F.Cu") '
+        '(descr "Polarized electrolytic capacitor") (tags "CP electrolytic") '
+        '(property "Reference" "C1" (at 0 0 0)) '
+        '(property "Value" "10uF" (at 0 0 0)) '
+        '(property "Description" "Bulk cap" (at 0 0 0)) '
+        '(pad "1" thru_hole circle (at 0 0) (size 1 1) (layers "*.Cu") (net "A")) '
+        '(pad "2" thru_hole circle (at 2 0) (size 1 1) (layers "*.Cu") (net "B"))))'
+    )
+    assert parse_pcb(serialize_board(b)) == b
+    board_muts = [m for m in generate(d, b, seed=0, cap=10) if m.board is not None]
+    assert any(m.operator == "pad_removed" for m in board_muts)
+    for m in board_muts:
+        rep = parse_pcb(serialize_board(m.board))
+        assert rep == m.board
+        if m.operator == "pad_removed":
+            assert rep.values == {"C1": "10uF"}
+            assert rep.descriptions == {"C1": "Bulk cap"}
+            assert rep.descr == {"C1": "Polarized electrolytic capacitor"}
+            assert rep.tags == {"C1": "CP electrolytic"}
