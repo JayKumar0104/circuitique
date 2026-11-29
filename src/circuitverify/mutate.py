@@ -87,17 +87,27 @@ def _sample(items: list, cap: int, rng: Rng) -> list:
 _RKM_CODE = re.compile(r"^([0-9]+)([pnuµμmkKMGR])([0-9]+)$")
 
 
+def _times_ten(digits: str) -> str:
+    """The decimal text ``digits`` ("123", "0.5", ".5", "4.7") multiplied by exactly ten, by moving the decimal point
+    (no float formatting: no exponent notation, no lost digits)."""
+    whole, _, frac = digits.partition(".")
+    frac = frac or "0"
+    whole = (whole + frac[0]).lstrip("0") or "0"
+    return whole + ("." + frac[1:] if frac[1:] else "")
+
+
 def change_value(v: str) -> str:
     """A value that is certainly different: a number is multiplied by exactly ten (``4k7`` becomes ``47k``,
-    ``100nF`` becomes ``1000nF``), other text loses its last character (a one-character text gets an ``X``)."""
+    ``100nF`` becomes ``1000nF``, ``1234567`` becomes ``12345670``), written in plain decimal digits that the value
+    comparator reads as a number; other text loses its last character (a one-character text gets an ``X``)."""
     t = v.strip()
     m = _RKM_CODE.match(t)
     if m and parse_value(t) is not None:
-        new = f"{float(f'{m.group(1)}.{m.group(3)}') * 10:g}{m.group(2)}"
+        new = f"{_times_ten(m.group(1) + '.' + m.group(3))}{m.group(2)}"
     else:
         m = re.match(r"^([0-9]*\.?[0-9]+)(.*)$", t)
         if m and parse_value(t) is not None:
-            new = f"{float(m.group(1)) * 10:g}{m.group(2)}"
+            new = f"{_times_ten(m.group(1))}{m.group(2)}"
         elif len(v) > 1:
             new = v[:-1]
         else:
