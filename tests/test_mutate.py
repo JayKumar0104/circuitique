@@ -153,7 +153,9 @@ def test_run_and_summary():
     r = run_mutation(SP, NL, BD, seed=0, cap=1000)
     s = summarise(r)
     assert r["baseline_clean"] and s["total"] == len(r["mutants"]) and s["total"] > 50
-    assert s["undetected"] == len(s["undetected_ids"]) == 1       # J1 value
+    # the spec states no J1 value and footprints only for R1: those four mutants cannot be seen
+    assert s["undetected"] == len(s["undetected_ids"]) == 4
+    assert s["per_operator"]["footprint_changed"] == {"total": 4, "detected": 1}
     assert s["detected"] + s["undetected"] == s["total"]
     assert set(s["per_operator"]) == set(NETLIST_OPERATORS) | set(BOARD_OPERATORS)
 
