@@ -147,3 +147,26 @@ def test_end_to_end_disagreeing_legacy_board_is_exit_2(tmp_path, capsys):
 def test_malformed_or_disagreeing_reference_sources_raise_loaderror(txt):
     with pytest.raises(LoadError):
         parse_pcb(txt)
+
+
+# ---- Re-review A2: (net N "NAME") needs a board net table to be checked against
+
+def test_legacy_pad_without_a_net_table_is_rejected():
+    with pytest.raises(LoadError, match="net table"):
+        parse_pcb('(kicad_pcb (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net 1 "A"))))')
+
+
+def test_legacy_pad_net_zero_empty_name_without_a_table_means_no_net():
+    b = parse_pcb('(kicad_pcb (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net 0 ""))))')
+    assert b.pads[("U1", "1")] == [None]
+
+
+def test_end_to_end_legacy_pad_without_table_is_exit_2(tmp_path):
+    from circuitverify.cli import main
+    from helpers import make_net
+    spec = tmp_path / "s.yaml"; spec.write_text("nets:\n  A: [R1.1, R2.1]\n")
+    net = tmp_path / "n.net"; net.write_text(make_net({"R1": ("1k", ""), "R2": ("1k", "")}, {"A": [("R1", "1"), ("R2", "1")]}))
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net 1 "A"))) '
+                   '(footprint "L:F" (property "Reference" "R2") (pad "1" smd rect (net 1 "A"))))')
+    assert main(["check", str(spec), str(net), "--pcb", str(pcb)]) == 2
