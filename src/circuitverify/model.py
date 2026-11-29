@@ -11,6 +11,22 @@ class LoadError(ValueError):
     """Raised when an input file cannot be read or does not have the expected structure."""
 
 
+def read_input(path: str, error=LoadError) -> bytes:
+    """Read an input file once, as bytes. Everything derived from a file (parse, hash) must come from these bytes."""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read()
+    except OSError as e:
+        raise error(f"cannot read {path}: {e}") from e
+
+
+def decode_input(data: bytes, path: str, what: str, error=LoadError) -> str:
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise error(f"cannot read {what} {path}: {e}") from e
+
+
 def norm_net(name: str | None) -> str | None:
     """Normalise a KiCad net name: strip the leading '/' that KiCad adds for the root sheet.
 

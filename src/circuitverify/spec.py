@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from .model import LoadError, norm_net
+from .model import LoadError, decode_input, norm_net, read_input
 
 
 class SpecError(LoadError):
@@ -77,15 +77,14 @@ def split_pin(s: str, where: str) -> tuple:
     return ref, pin
 
 
-def load_spec(path: str) -> Spec:
+def load_spec(path: str, data: bytes | None = None) -> Spec:
+    """Load a specification file. ``data`` are the bytes already read from ``path`` (so they can also be hashed)."""
+    text = decode_input(read_input(path, SpecError) if data is None else data, path, "spec", SpecError)
     try:
-        with open(path, encoding="utf-8") as fh:
-            data = yaml.load(fh, Loader=_StrictLoader)
-    except (OSError, UnicodeDecodeError) as e:
-        raise SpecError(f"cannot read spec {path}: {e}") from e
+        loaded = yaml.load(text, Loader=_StrictLoader)
     except yaml.YAMLError as e:
         raise SpecError(f"spec {path}: invalid YAML: {e}") from e
-    return parse_spec(data)
+    return parse_spec(loaded)
 
 
 def _as_str_or_none(v, where, numbers=True):

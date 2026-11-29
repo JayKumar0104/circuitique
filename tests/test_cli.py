@@ -242,3 +242,64 @@ def test_source_date_epoch_empty_is_ignored_and_valid_is_used(monkeypatch, capsy
     monkeypatch.setenv("SOURCE_DATE_EPOCH", "86400")
     assert main(["check", SPEC, NET]) == 0
     assert "1970-01-02T00:00:00Z" in capsys.readouterr().out
+
+
+# ---- Review A8: one read per input, hashed and parsed from the same bytes; outputs never overwrite inputs
+
+def test_parsed_bytes_are_the_hashed_bytes(tmp_path, monkeypatch, capsys):
+    import hashlib
+    from circuitverify import cli
+    net = tmp_path / "n.net"
+    net.write_bytes(open(NET, "rb").read())
+    original = net.read_bytes()
+    real = cli.read_input
+    calls = []
+
+    def racing_read(path):
+        data = real(path)
+        calls.append(path)
+        if path == str(net):                       # the file changes right after it was read
+            net.write_bytes(original.replace(b'"R1"', b'"RX"'))
+        return data
+    monkeypatch.setattr(cli, "read_input", racing_read)
+    assert main(["check", SPEC, str(net), "--json", str(tmp_path / "r.json")]) == 0
+    rep = json.loads((tmp_path / "r.json").read_text())
+    entry = next(f for f in rep["identity"]["files"] if f["role"] == "netlist")
+    assert entry["sha256"] == hashlib.sha256(original).hexdigest() and entry["bytes"] == len(original)
+    assert calls.count(str(net)) == 1
+
+
+@pytest.mark.parametrize("which", ["spec", "netlist", "board"])
+def test_json_output_may_not_overwrite_an_input(which, tmp_path, capsys):
+    files = {"spec": SPEC, "netlist": NET, "board": PCB}
+    copies = {}
+    for k, v in files.items():
+        copies[k] = tmp_path / os.path.basename(v)
+        shutil.copy(v, copies[k])
+    before = copies[which].read_bytes()
+    assert main(["check", str(copies["spec"]), str(copies["netlist"]), "--pcb", str(copies["board"]), "--json", str(copies[which])]) == 2
+    assert copies[which].read_bytes() == before
+    assert "overwrite" in capsys.readouterr().err
+
+
+def test_output_alias_through_symlink_hardlink_and_dot_segments(tmp_path, capsys):
+    spec = tmp_path / "spec.yaml"
+    shutil.copy(SPEC, spec)
+    before = spec.read_bytes()
+    link = tmp_path / "link.json"
+    link.symlink_to(spec)
+    hard = tmp_path / "hard.json"
+    os.link(spec, hard)
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    for out in (link, hard, sub / ".." / "spec.yaml"):
+        assert main(["check", str(spec), NET, "--json", str(out)]) == 2
+        assert main(["mutate", str(spec), NET, "--json", str(out)]) == 2
+        assert spec.read_bytes() == before
+
+
+def test_hash_output_may_not_overwrite_an_input(tmp_path, capsys):
+    f = tmp_path / "a.txt"
+    f.write_text("data")
+    assert main(["hash", str(f), "-o", str(f)]) == 2
+    assert f.read_text() == "data"
