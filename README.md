@@ -1,1 +1,85 @@
-# CircuitVerify (work in progress)
+# CircuitVerify
+
+> **Read this first.** CircuitVerify provides **one form** of electrical design verification and **must not be your only verification source**. A passing result does **not** establish electrical functionality, component-rating adequacy, electrical safety, reliability or fabrication readiness. Its correctness depends on the accuracy and independence of the specification you give it. It complements, and does not replace, KiCad ERC / DRC, datasheet analysis, circuit simulation, independent engineering review and physical hardware validation. Mutation coverage applies only to the defined mutation suite and is not a universal defect-detection probability.
+
+CircuitVerify is a small, pure-Python command-line tool for KiCad projects. It compares the connectivity of a design against a short specification that **you write independently of the design**, and it measures how good that comparison is by deliberately injecting faults into the design and counting how many are noticed.
+
+Status: version 0.1 (pre-release, under review, not published). Only the bundled example has been used with it.
+
+## What CircuitVerify does
+
+- **`check`**: compares an independently written YAML specification (parts with optional value and footprint; nets as lists of `REF.PIN`) with a KiCad netlist. It reports missing, extra and moved pins, merged and split nets, missing and extra parts, and value and footprint mismatches. Nets are compared as partitions of pins, so net names are optional (`--compare-net-names` makes them mandatory). With `--pcb` it also compares the net on every numbered pad of a `.kicad_pcb` with the netlist (schematic-to-board pad parity).
+- **`mutate`**: injects deterministic single faults (pin swap, pin moved, open pin, merged nets, split net, wrong value, wrong footprint, removed part, added part, and four board-pad operators), runs the same checks on each, and reports how many were detected and which were not. It first checks that the unmutated baseline passes.
+- **`hash`**: writes an identity manifest (SHA-256 of each input, tool version, KiCad version if `kicad-cli` is on `PATH`, UTC time). Every `check` and `mutate` report embeds one, so a result can always be tied to the exact files it came from.
+
+Exit codes: `0` pass, `1` differences found, `2` usage or input error. Reports are printed as text and can be written as JSON (`--json OUT`).
+
+## What it does not do
+
+It does not simulate anything, check component ratings (voltage, current, power, temperature), check that a part is the right part for the job, check electrical rules, clearances or manufacturability, read schematics directly, or understand what the circuit is for. It cannot tell you that the specification itself is wrong. See [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
+
+## Supported KiCad versions and input formats
+
+- Netlist: the KiCad s-expression netlist written by `kicad-cli sch export netlist --format kicadsexpr` (`.net`). **Tested with KiCad 10.0.8 only.**
+- Board: `.kicad_pcb`, KiCad 10 syntax (`(net "NAME")` on pads) **tested**. The older `(net N "NAME")` pad form used by KiCad 8 and earlier is also read, covered by synthetic unit tests only.
+- KiCad 8 and 9 netlists and boards are parsed the same way if their format matches, but are **untested** with real files.
+- Specification: YAML, see [docs/METHODOLOGY.md](docs/METHODOLOGY.md).
+- Python 3.10 or newer; dependency: PyYAML. (Tested locally on Python 3.12 and 3.13; 3.10 and 3.11 are untested here. The CI workflow lists 3.10-3.13 but has not been run.)
+- KiCad is needed only to export the netlist. It is not needed to run CircuitVerify or its tests.
+
+## Installation and quick start
+
+```sh
+pip install .            # from a clone of this repository; not published to PyPI
+cd examples/opamp_buffer
+circuitverify check  spec.yaml opamp_buffer.net --pcb opamp_buffer.kicad_pcb
+circuitverify mutate spec.yaml opamp_buffer.net --pcb opamp_buffer.kicad_pcb --seed 0
+circuitverify hash   spec.yaml opamp_buffer.net opamp_buffer.kicad_pcb -o manifest.json
+```
+
+The first command should print `Result: PASS`. The second prints a table of mutants per operator and lists the mutants that were **not** detected; on the bundled example these are two value changes on connectors, because the specification deliberately states no connector values (see [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)). That is the tool working as intended: a fault the specification does not describe cannot be detected.
+
+To use it on your own design: export the netlist (`kicad-cli sch export netlist --format kicadsexpr -o design.net design.kicad_sch`), write the specification from your written circuit description (not from the netlist), and run `check`.
+
+## Verification methodology
+
+See [docs/METHODOLOGY.md](docs/METHODOLOGY.md): independent specification, partition-based comparison, design identity, mutation testing and how to read a score.
+
+## Supported mutation types
+
+Netlist (judged by the specification check): `pin_swap`, `pin_moved`, `pin_open`, `nets_merged`, `net_split`, `value_changed`, `footprint_changed`, `part_removed`, `part_added`.
+Board, with `--pcb` (judged by pad parity): `pad_net_changed`, `pad_net_cleared`, `pad_swap`, `board_footprint_removed`, `pad_removed`.
+Mutants are generated deterministically from a seed; each applies exactly one fault.
+
+## Reproducible examples
+
+`examples/opamp_buffer/` is a new, tiny KiCad 10 project (about 11 parts: input connector, RC input filter, bias divider, op-amp buffer with decoupling, output connector). It contains the schematic, a placed (unrouted) board, the exported netlist, a written circuit description ([DESCRIPTION.md](examples/opamp_buffer/DESCRIPTION.md)) and a hand-written `spec.yaml`. `regenerate.sh` re-exports the netlist with `kicad-cli`; a test checks the committed files against `manifest.json` so CI does not need KiCad. **It is an example only: it was not simulated, built or validated as hardware.**
+
+## Demonstrated test coverage
+
+[docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) records the test counts and the mutation score on the example, with the date and commit. The suite contains a known-answer test for every finding kind and every mutation operator, parser tests, CLI exit-code tests and malformed-input tests.
+
+## Known limitations and failure modes
+
+See [docs/LIMITATIONS.md](docs/LIMITATIONS.md). In brief:
+
+- A specification copied or generated from the design proves nothing: it will pass whatever the design contains. The specification must be written independently, from the intended circuit.
+- Component ratings are not checked. In the earlier project this tool grew out of, the three faults its netlist verifier missed were all capacitor voltage-rating changes ([docs/HISTORY.md](docs/HISTORY.md)).
+- Hierarchical sheets, buses and net-name conventions need care: only the leading `/` of a net name is normalised.
+- Only KiCad 10.0.8 files have been tested.
+
+## Appropriate use alongside other methods
+
+Use it as one inexpensive check that the design you are about to review, simulate or send to a board house is the circuit you wrote down. Keep using ERC and DRC, read the datasheets, simulate the parts of the circuit whose behaviour matters, have someone else review the design, and test real hardware.
+
+## Future extensions (not implemented)
+
+Component-rating checks, BOM cross-checks, other EDA formats, a CI action.
+
+## AI-assisted development attribution
+
+CircuitVerify was designed and directed by Jay Kumar (GitHub: JayKumar0104). Most code and documentation were written with AI assistance (Anthropic Claude models), with independent review by OpenAI Codex, under the maintainer's direction and review. Provided as is, without warranty. See [NOTICE](NOTICE).
+
+## License
+
+MIT, see [LICENSE](LICENSE). The example project is covered by the same licence; it embeds only what KiCad itself writes into schematic and board files, and no KiCad library files are redistributed.

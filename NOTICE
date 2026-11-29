@@ -1,0 +1,8 @@
+CircuitVerify
+Copyright (c) 2026 Jay Kumar. Licensed under the MIT License (see LICENSE).
+
+CircuitVerify was designed and directed by Jay Kumar (GitHub: JayKumar0104). Most code and documentation were written with AI assistance (Anthropic Claude models), with independent review by OpenAI Codex, under the maintainer's direction and review. Provided as is, without warranty.
+
+A small S-expression parser (src/circuitverify/sexp.py) was adapted from an earlier private project of the same author.
+
+CircuitVerify does not bundle KiCad or any KiCad library. The example under examples/opamp_buffer was created with KiCad 10.0.8 and contains only what KiCad writes into its own schematic, board and netlist files (symbol and footprint data embedded by KiCad are derived from the KiCad libraries, which are licensed under CC-BY-SA 4.0 with the KiCad libraries exception). KiCad is a trademark of its respective owners; this project is not affiliated with or endorsed by the KiCad project.
