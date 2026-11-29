@@ -21,7 +21,7 @@ It does not simulate anything, check component ratings (voltage, current, power,
 ## Supported KiCad versions and input formats
 
 - Netlist: the KiCad s-expression netlist written by `kicad-cli sch export netlist --format kicadsexpr` (`.net`). **Tested with KiCad 10.0.8 only.**
-- Board: `.kicad_pcb`, KiCad 10 syntax (`(net "NAME")` on pads) **tested**. The older `(net N "NAME")` pad form used by KiCad 8 and earlier is also read, covered by synthetic unit tests only.
+- Board: `.kicad_pcb`, KiCad 10 syntax (`(net "NAME")` on pads, no board-level net table) **tested**. KiCad 9 (checked against the 9.0.8 board writer by the independent review) and earlier versions write the legacy form: a board-level net table `(net N "NAME")` and pads written `(net N "NAME")`. That form is also read, covered by synthetic unit tests only. The legacy reader cross-checks every pad's number and name against the table and **rejects** a disagreement, a number missing from the table, a quoted number or an unquoted non-numeric token (exit 2); a quoted single token `(net "1")` is the net *named* `1`, an unquoted `(net 1)` is net number 1.
 - KiCad 8 and 9 netlists and boards are parsed the same way if their format matches, but are **untested** with real files.
 - Specification: YAML, see [docs/METHODOLOGY.md](docs/METHODOLOGY.md).
 - Python 3.10 or newer; dependency: PyYAML. (Tested locally on Python 3.12 and 3.13; 3.10 and 3.11 are untested here. The CI workflow lists 3.10-3.13 but has not been run.)

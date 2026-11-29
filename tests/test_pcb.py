@@ -70,3 +70,67 @@ def test_errors(tmp_path):
 def test_malformed_board_records_raise_loaderror(txt):
     with pytest.raises(LoadError):
         parse_pcb(txt)
+
+
+# ---- Review A2: legacy board net numbers and names must agree; token types are respected
+
+LEG = '(kicad_pcb (net 0 "") (net 1 "B") (net 2 "A") (footprint "L:F" (property "Reference" "U1") {pad}))'
+
+
+def test_legacy_pad_name_must_match_the_net_table():
+    with pytest.raises(LoadError, match="net table"):
+        parse_pcb(LEG.format(pad='(pad "1" smd rect (net 1 "A"))'))
+
+
+def test_legacy_pad_number_missing_from_table():
+    with pytest.raises(LoadError, match="not in the board's net table"):
+        parse_pcb(LEG.format(pad='(pad "1" smd rect (net 7 "Z"))'))
+
+
+def test_legacy_consistent_forms_agree():
+    b = parse_pcb(LEG.format(pad='(pad "1" smd rect (net 2 "A")) (pad "2" smd rect (net 2)) (pad "3" smd rect (net 0 ""))'))
+    assert b.pads == {("U1", "1"): ["A"], ("U1", "2"): ["A"], ("U1", "3"): [None]}
+
+
+def test_number_only_net_not_in_table_is_an_error_not_a_name():
+    with pytest.raises(LoadError):
+        parse_pcb('(kicad_pcb (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net 5))))')
+
+
+def test_unresolved_net_zero_means_no_net_not_the_name_zero():
+    b = parse_pcb('(kicad_pcb (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net 0))))')
+    assert b.pads[("U1", "1")] == [None]
+
+
+def test_quoted_single_token_is_a_name_even_if_numeric():
+    txt = '(kicad_pcb (net 0 "") (net 1 "VCC") (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net "1"))))'
+    assert parse_pcb(txt).pads[("U1", "1")] == ["1"]          # the net NAMED "1", not net number 1 (VCC)
+
+
+def test_unquoted_non_numeric_single_token_is_rejected():
+    with pytest.raises(LoadError):
+        parse_pcb('(kicad_pcb (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net GND))))')
+
+
+def test_quoted_net_number_in_two_argument_form_is_rejected():
+    with pytest.raises(LoadError):
+        parse_pcb('(kicad_pcb (net 1 "A") (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net "1" "A"))))')
+
+
+def test_duplicate_net_table_entries_are_rejected():
+    with pytest.raises(LoadError):
+        parse_pcb('(kicad_pcb (net 1 "A") (net 1 "B"))')
+    with pytest.raises(LoadError):
+        parse_pcb('(kicad_pcb (net 1 "A") (net 2 "A"))')
+
+
+def test_end_to_end_disagreeing_legacy_board_is_exit_2(tmp_path, capsys):
+    """The reviewer's reproduction: table (net 1 "B"), pad (net 1 "A"), schematic net A used to PASS."""
+    from circuitverify.cli import main
+    spec = tmp_path / "s.yaml"; spec.write_text("nets:\n  A: [R1.1, R2.1]\n")
+    from helpers import make_net
+    net = tmp_path / "n.net"; net.write_text(make_net({"R1": ("1k", ""), "R2": ("1k", "")}, {"A": [("R1", "1"), ("R2", "1")]}))
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (net 0 "") (net 1 "B") (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net 1 "A"))) '
+                   '(footprint "L:F" (property "Reference" "R2") (pad "1" smd rect (net 1 "A"))))')
+    assert main(["check", str(spec), str(net), "--pcb", str(pcb)]) == 2
