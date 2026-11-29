@@ -1,17 +1,14 @@
 """Read a KiCad s-expression netlist (.net, as written by `kicad-cli sch export netlist --format kicadsexpr`)."""
 from __future__ import annotations
 
-from .model import Design, LoadError, Part, norm_net
+from .model import Design, LoadError, Part, decode_input, norm_net, read_input
 from .reader import one, text
 from .sexp import ParseError, find, parse
 
 
-def load_netlist(path: str) -> Design:
-    try:
-        with open(path, encoding="utf-8") as fh:
-            body = fh.read()
-    except (OSError, UnicodeDecodeError) as e:
-        raise LoadError(f"cannot read netlist {path}: {e}") from e
+def load_netlist(path: str, data: bytes | None = None) -> Design:
+    """Load a netlist file. ``data`` are the bytes already read from ``path`` (so they can also be hashed)."""
+    body = decode_input(read_input(path) if data is None else data, path, "netlist")
     try:
         return parse_netlist(body)
     except ParseError as e:

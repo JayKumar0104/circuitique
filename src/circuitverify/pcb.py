@@ -8,17 +8,14 @@ from __future__ import annotations
 
 import re
 
-from .model import Board, LoadError
+from .model import Board, LoadError, decode_input, read_input
 from .reader import one
 from .sexp import ParseError, find, is_quoted, parse, uq
 
 
-def load_pcb(path: str) -> Board:
-    try:
-        with open(path, encoding="utf-8") as fh:
-            body = fh.read()
-    except (OSError, UnicodeDecodeError) as e:
-        raise LoadError(f"cannot read board {path}: {e}") from e
+def load_pcb(path: str, data: bytes | None = None) -> Board:
+    """Load a board file. ``data`` are the bytes already read from ``path`` (so they can also be hashed)."""
+    body = decode_input(read_input(path) if data is None else data, path, "board")
     try:
         return parse_pcb(body)
     except ParseError as e:

@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from fractions import Fraction
 
 from . import __version__
 from .check import run_checks
-from .model import LoadError
+from .model import LoadError, read_input
 from .netlist import load_netlist
 from .pcb import load_pcb
 from .provenance import make_manifest
@@ -28,15 +29,34 @@ def _stats(spec, design, board):
     }
 
 
+def _same_file(a: str, b: str) -> bool:
+    try:
+        if os.path.samefile(a, b):    # symlinks, hard links, "..", case-insensitive file systems
+            return True
+    except OSError:
+        pass
+    return os.path.realpath(a) == os.path.realpath(b)
+
+
+def _refuse_output_over_input(outputs, inputs):
+    for out in outputs:
+        for inp in inputs:
+            if _same_file(out, inp):
+                raise LoadError(f"refusing to overwrite the input file {inp} with the output {out}")
+
+
 def _load_inputs(args):
-    spec = load_spec(args.spec)
-    design = load_netlist(args.netlist)
-    board = load_pcb(args.pcb) if args.pcb else None
     paths = [args.spec, args.netlist] + ([args.pcb] if args.pcb else [])
+    if args.json:
+        _refuse_output_over_input([args.json], paths)
+    data = {p: read_input(p) for p in paths}   # each input is read exactly once; parsed and hashed from these bytes
+    spec = load_spec(args.spec, data[args.spec])
+    design = load_netlist(args.netlist, data[args.netlist])
+    board = load_pcb(args.pcb, data[args.pcb]) if args.pcb else None
     roles = {args.spec: "spec", args.netlist: "netlist"}
     if args.pcb:
         roles[args.pcb] = "board"
-    return spec, design, board, make_manifest(paths, roles)
+    return spec, design, board, make_manifest(paths, roles, data)
 
 
 def cmd_check(args) -> int:
@@ -82,6 +102,8 @@ def cmd_mutate(args) -> int:
 
 
 def cmd_hash(args) -> int:
+    if args.output:
+        _refuse_output_over_input([args.output], args.paths)
     man = make_manifest(args.paths)
     if args.output:
         write_json(args.output, man)

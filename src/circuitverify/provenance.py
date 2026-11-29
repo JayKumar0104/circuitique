@@ -9,21 +9,17 @@ import shutil
 import subprocess
 
 from . import __version__
-from .model import LoadError
+from .model import LoadError, read_input
+
+
+def sha256_bytes(data: bytes) -> tuple:
+    """Return (hex digest, size in bytes)."""
+    return hashlib.sha256(data).hexdigest(), len(data)
 
 
 def sha256_file(path: str) -> tuple:
     """Return (hex digest, size in bytes). Raises LoadError if the file cannot be read."""
-    h = hashlib.sha256()
-    n = 0
-    try:
-        with open(path, "rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
-                h.update(chunk)
-                n += len(chunk)
-    except OSError as e:
-        raise LoadError(f"cannot hash {path}: {e}") from e
-    return h.hexdigest(), n
+    return sha256_bytes(read_input(path))
 
 
 def kicad_cli_version():
@@ -57,11 +53,13 @@ def utc_now() -> str:
 _MAX_EPOCH = 253402300799   # 9999-12-31T23:59:59Z
 
 
-def make_manifest(paths, roles=None) -> dict:
-    """Manifest for ``paths`` (a list). ``roles`` optionally maps path -> role label (spec, netlist, board)."""
+def make_manifest(paths, roles=None, contents=None) -> dict:
+    """Manifest for ``paths`` (a list). ``roles`` optionally maps path -> role label (spec, netlist, board).
+    ``contents`` optionally maps path -> the bytes already read; a path not in it is read here, once."""
     files = []
     for p in paths:
-        digest, size = sha256_file(p)
+        data = contents[p] if contents and p in contents else read_input(p)
+        digest, size = sha256_bytes(data)
         entry = {"path": p, "sha256": digest, "bytes": size}
         if roles and p in roles:
             entry["role"] = roles[p]
