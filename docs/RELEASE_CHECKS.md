@@ -12,9 +12,9 @@ Command (from the repository root): `python tools/release_scan.py`. It scans eve
 | host names / usernames | 0 | 0 |
 | IPv4 addresses | 0 | 0 |
 | tokens / keys | 0 | 0 |
-| supplier / datasheet pages | 0 | 14 (see below) |
+| supplier / datasheet pages | 0 | 15 (see below) |
 | other URLs | 0 | 12 (see below) |
-| project-private notes | 0 | 5 (see below) |
+| project-private notes | 0 | 6 (see below) |
 | e-mail addresses (other than allowed) | 0 | 0 |
 | binary / unreadable tracked files | 0 | 0 |
 
@@ -22,7 +22,7 @@ Author and committer on all commits: the single configured identity (a GitHub no
 
 ### Findings in history only (benign, not removed)
 
-History was not rewritten. The first commit of the example's KiCad files (`Add opamp_buffer example ...`) embedded text that KiCad copies from its own stock libraries: the manufacturer datasheet link of the op-amp symbol and standards-document URLs in footprint descriptions (IPC / JEDEC). They are links, not copies of datasheets, and were removed from HEAD by the commit `Example: remove datasheet links and footprint descriptions ...`. Five "project-private notes" hits are a helper function named after an English word and one commit message quoting it. **Decision for the maintainer:** if a history without those URLs is wanted before publication, publish from a fresh squashed history; this was not done because the work instructions forbid rewriting history.
+History was not rewritten. The first commit of the example's KiCad files (`Add opamp_buffer example ...`) embedded text that KiCad copies from its own stock libraries: the manufacturer datasheet link of the op-amp symbol and standards-document URLs in footprint descriptions (IPC / JEDEC). They are links, not copies of datasheets, and were removed from HEAD by the commit `Example: remove datasheet links and footprint descriptions ...`. Six "project-private notes" hits are a helper function named after an English word, one commit message quoting it, and an earlier wording of this document that listed the scan's own keywords; one of the 15 page hits is the same earlier wording. **Decision for the maintainer:** if a history without those URLs is wanted before publication, publish from a fresh squashed history; this was not done because the work instructions forbid rewriting history.
 
 ### Other checks of the tree
 
