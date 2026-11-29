@@ -207,3 +207,77 @@ def test_binary_blob_in_history_is_flagged_as_unreadable_and_scanned(tmp_path):
     code, out = scan(r, "--term", "Zebrafish")
     hist = out.split("== history")[1]
     assert code == 1 and "binary / unreadable files: 1" in hist and "local identifiers: 1" in hist
+
+
+# ---- Review 3: exact configurable co-author exemption and per-commit tree path scan
+
+def test_review3_arbitrary_model_name_in_coauthor_trailer_is_caught(tmp_path):
+    """Codex review 3: an arbitrary model name in a Co-Authored-By trailer must NOT be exempted."""
+    r1 = tmp_path / "r1"; r1.mkdir()
+    make_repo(r1, {"a.txt": "clean\n"}, "Add a\n\nCo-Authored-By: Gemini Zebrafish <noreply@" + "google.com>")
+    code, out = scan(r1, "--term", "Zebrafish")
+    hist = out.split("== history")[1]
+    assert code == 1 and "local identifiers: 1" in hist and "e-mail addresses: 1" in hist
+
+    r2 = tmp_path / "r2"; r2.mkdir()
+    make_repo(r2, {"a.txt": "clean\n"}, "Add a\n\nCo-Authored-By: Claude Zebrafish <noreply@" + "anthropic.com>")
+    code2, out2 = scan(r2, "--term", "Zebrafish")
+    assert code2 == 1 and "local identifiers: 1" in out2.split("== history")[1]
+
+    r3 = tmp_path / "r3"; r3.mkdir()
+    make_repo(r3, {"a.txt": "clean\n"}, "Add a\n\nCo-Authored-By: Gemini 2.5 Pro <noreply@" + "google.com>")
+    code3, out3 = scan(r3)
+    assert code3 == 1 and "e-mail addresses: 1" in out3.split("== history")[1]
+
+
+def test_coauthor_exemption_is_exact_and_configurable(tmp_path):
+    custom = "Co-Authored-By: Custom Tool 1.0 <bot@" + EXAMPLE_ORG + ">"
+    r = tmp_path / "cfg"; r.mkdir()
+    make_repo(r, {"a.txt": "clean\n"}, f"Add a\n\n{custom}")
+    # Rejected by default
+    assert scan(r)[0] == 1
+    # Accepted only when configured with exact line
+    assert scan(r, "--allow-coauthor", custom)[0] == 0
+    # Slight variation is still rejected
+    assert scan(r, "--allow-coauthor", custom + "x")[0] == 1
+
+    # --no-default-coauthors disables built-in defaults
+    r2 = tmp_path / "nodef"; r2.mkdir()
+    make_repo(r2, {"a.txt": "clean\n"}, f"Add a\n\n{GOOD_GEMINI}")
+    assert scan(r2)[0] == 0
+    assert scan(r2, "--no-default-coauthors")[0] == 1
+    assert scan(r2, "--no-default-coauthors", "--allow-coauthor", GOOD_GEMINI)[0] == 0
+
+
+def test_review3_renamed_blob_retains_historical_path_in_scan(tmp_path):
+    """Codex review 3: a blob once named Zebrafish.txt and later renamed to clean.txt shares one object ID."""
+    r = tmp_path / "rename"; r.mkdir()
+    make_repo(r, {"Zebrafish.txt": "identical content\n"}, "Add file")
+    run_git(r, "mv", "Zebrafish.txt", "clean.txt")
+    run_git(r, "commit", "-q", "-m", "Rename file")
+    assert scan(r)[0] == 0
+    code, out = scan(r, "--term", "Zebrafish")
+    tree, hist = out.split("== history")
+    assert code == 1
+    assert "local identifiers: 0" in tree
+    assert "local identifiers: 1" in hist
+
+
+def test_renamed_directory_and_duplicate_blob_paths_are_scanned(tmp_path):
+    # Directory rename where leaf blob and subtree SHAs stay identical
+    r1 = tmp_path / "dirrename"; r1.mkdir()
+    make_repo(r1, {"Zebrafish_dir/file.txt": "same\n"}, "Add in dir")
+    run_git(r1, "mv", "Zebrafish_dir", "clean_dir")
+    run_git(r1, "commit", "-q", "-m", "Rename dir")
+    code1, out1 = scan(r1, "--term", "Zebrafish_dir")
+    assert code1 == 1 and "local identifiers: 0" in out1.split("== history")[0]
+    assert "local identifiers: 0" not in out1.split("== history")[1]
+
+    # Duplicate identical blob under two names, private one later removed
+    r2 = tmp_path / "dup"; r2.mkdir()
+    make_repo(r2, {"clean.txt": "same\n", "Zebrafish.txt": "same\n"}, "Add both")
+    run_git(r2, "rm", "-q", "Zebrafish.txt")
+    run_git(r2, "commit", "-q", "-m", "Remove private name")
+    code2, out2 = scan(r2, "--term", "Zebrafish")
+    assert code2 == 1 and "local identifiers: 0" in out2.split("== history")[0]
+    assert "local identifiers: 1" in out2.split("== history")[1]

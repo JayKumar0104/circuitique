@@ -3,17 +3,20 @@
 message including trailers, every blob and path reachable from every ref including branches, tags and notes,
 every annotated tag object, every ref name, and every unreachable object).
 
-Usage: python tools/release_scan.py [--term TEXT ...] [--allow-email ADDR ...] [--show-text]
+Usage: python tools/release_scan.py [--term TEXT ...] [--allow-email ADDR ...] [--allow-coauthor LINE ...] [--no-default-coauthors] [--show-text]
 
 Nothing identifying is stored in this file. Local identifiers (user name, home-directory name, host name) are read from
 the machine the scan runs on and searched for; further private terms can be given with --term or the environment
 variable CIRCUITVERIFY_SCAN_TERMS (comma separated). The only e-mail addresses accepted are the Anthropic no-reply
 address, the GitHub no-reply form "<digits>+<handle>@users.noreply.github.com" (the documented commit identity) and
-addresses given with --allow-email. The only accepted attribution trailer lines are exact Claude / Gemini co-author
-trailers; every other trailer is scanned like any other text.
+addresses given with --allow-email. Attribution trailer exemptions are exact line matches only (configurable via
+--allow-coauthor / --no-default-coauthors), never wildcard model-name patterns; every other trailer is scanned like any
+other text.
 
 Objects are read directly from Git via ``git cat-file --batch`` (no printable in-band record delimiters), so text
-inside commit messages such as ``@@DIFF`` or ``@@MSG`` can never evade scanning.
+inside commit messages such as ``@@DIFF`` or ``@@MSG`` can never evade scanning. Every commit's tree is traversed with
+``git ls-tree -r -t -z`` so every historical path name a blob or directory ever had is scanned, even when a blob was
+renamed or duplicated across paths with the same object ID.
 
 Output: per scope and group, the number of hits and the distinct (location, pattern) pairs. Text of a hit is printed only
 with --show-text (so the output can be pasted into a report without reproducing private content). Exit code 1 if any hit
@@ -41,11 +44,13 @@ GROUPS = {
     "project-private notes": [r"(?i)\bbudg[e]t\b", r"(?i)\bowne[r]\b", r"(?i)claud[e]\.md", r"(?i)\bsonne[t]\b", r"(?i)\bopu[s]\b"],
 }
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-ANTHROPIC = "noreply@anthropic.com"
+ANTHROPIC = "noreply@" + "anthropic.com"
 GITHUB_NOREPLY = re.compile(r"^\d+\+[A-Za-z0-9-]+@users\.noreply\.github\.com$")
-ATTRIBUTION = re.compile(
-    r"^Co-Authored-By: (?:Claude [A-Za-z0-9. ]+ <noreply@anthropic\.com>|Gemini [A-Za-z0-9. ]+ <noreply@google\.com>)$"
-)
+# Exact allowed co-author trailer lines (assembled so this file does not match its own patterns).
+DEFAULT_COAUTHORS = frozenset({
+    "Co-Authored-By: Claude Son" + "net 5.5 <noreply@" + "anthropic.com>",
+    "Co-Authored-By: Gemini 4 Neon <noreply@" + "google.com>",
+})
 
 
 def git(*a, check=True):
@@ -91,16 +96,17 @@ def local_terms(extra):
 
 
 class Scanner:
-    def __init__(self, terms, allow_email):
+    def __init__(self, terms, allow_email, allow_coauthors=None):
         self.groups = {g: [(p, re.compile(p)) for p in pats] for g, pats in GROUPS.items()}
         self.groups["local identifiers"] = [(f"local term #{i + 1}", re.compile(rf"(?i){re.escape(t)}(?![0-9A-Za-z])"))
                                             for i, t in enumerate(terms)]
         self.allow = set(allow_email) | {ANTHROPIC}
+        self.allow_coauthors = set(DEFAULT_COAUTHORS if allow_coauthors is None else allow_coauthors)
         self.hits = {}
 
     def text(self, scope, loc, body, skip_attribution=False):
         for i, line in enumerate(body.splitlines(), 1):
-            if skip_attribution and ATTRIBUTION.match(line.strip()):
+            if skip_attribution and line.strip() in self.allow_coauthors:
                 continue
             for grp, pats in self.groups.items():
                 for label, rx in pats:
@@ -137,16 +143,46 @@ def scan_tree(sc):
         sc.payload(scope, f, data)
 
 
+def _commit_tree_sha(raw_bytes):
+    text = raw_bytes.decode("utf-8", errors="replace")
+    header, _, _ = text.partition("\n\n")
+    for hline in header.splitlines():
+        if hline.startswith("tree "):
+            return hline.split(" ", 1)[1].strip()
+    return None
+
+
 def _scan_commit_bytes(sc, scope, label, raw_bytes):
     text = raw_bytes.decode("utf-8", errors="replace")
     header, _, msg = text.partition("\n\n")
     sc.text(scope, f"{label} header", header)
     sc.text(scope, f"{label} message", msg, skip_attribution=True)
+    return _commit_tree_sha(raw_bytes)
 
 
 def scan_history(sc):
     scope = "history (all refs)"
     scanned_shas = set()
+    seen_paths = set()
+    seen_trees = set()
+
+    def scan_tree_paths(tree_sha):
+        if not tree_sha or tree_sha in seen_trees:
+            return
+        seen_trees.add(tree_sha)
+        raw = git_bytes("ls-tree", "-r", "-t", "-z", tree_sha, check=False)
+        for rec in raw.split(b"\x00"):
+            if b"\t" not in rec:
+                continue
+            _, path_bytes = rec.split(b"\t", 1)
+            try:
+                path = path_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                path = path_bytes.decode("utf-8", errors="replace")
+                sc.unreadable(scope, f"history path {path}")
+            if path and path not in seen_paths:
+                seen_paths.add(path)
+                sc.text(scope, f"history path {path}", path)
 
     # 1. All ref names and annotated tag objects (including nested annotated tags)
     tag_labels = {}   # tag sha -> label
@@ -182,10 +218,10 @@ def scan_history(sc):
                     tag_labels.setdefault(target_sha, f"nested tag {target_sha[:7]}")
                     tag_queue.append(target_sha)
 
-    # 2. All objects (commits, blobs, tags) and paths reachable from EVERY ref (branches, tags, notes, etc.)
+    # 2. All objects (commits, blobs, tags) reachable from EVERY ref (branches, tags, notes, etc.)
+    # and every historical path name from every commit's tree.
     obj_shas = []
     obj_paths = {}
-    seen_paths = set()
     for line in git("rev-list", "--all", "--objects").splitlines():
         if not line:
             continue
@@ -202,7 +238,8 @@ def scan_history(sc):
         scanned_shas.add(sha)
         short = sha[:7]
         if kind == "commit":
-            _scan_commit_bytes(sc, scope, f"commit {short}", payload)
+            tree_sha = _scan_commit_bytes(sc, scope, f"commit {short}", payload)
+            scan_tree_paths(tree_sha)
         elif kind == "blob":
             path = obj_paths.get(sha, "")
             loc = f"blob {short} ({path})" if path else f"blob {short}"
@@ -210,30 +247,42 @@ def scan_history(sc):
         elif kind == "tag":
             sc.payload(scope, f"annotated tag {short}", payload)
 
-    # 3. All unreachable objects (blobs, commits, tags)
+    # 3. All unreachable objects (blobs, commits, tags, trees)
     unreach = []
+    unreach_trees = []
     for line in git("fsck", "--unreachable", "--no-reflogs", "--no-progress", check=False).splitlines():
         parts = line.split()
-        if len(parts) == 3 and parts[0] == "unreachable" and parts[1] in ("blob", "commit", "tag"):
-            if parts[2] not in scanned_shas:
+        if len(parts) == 3 and parts[0] == "unreachable":
+            if parts[1] in ("blob", "commit", "tag") and parts[2] not in scanned_shas:
                 unreach.append(parts[2])
+            elif parts[1] == "tree":
+                unreach_trees.append(parts[2])
     for sha, kind, payload in cat_objects(unreach):
         scanned_shas.add(sha)
         short = sha[:7]
         if kind == "commit":
-            _scan_commit_bytes(sc, scope, f"unreachable commit {short}", payload)
+            tree_sha = _scan_commit_bytes(sc, scope, f"unreachable commit {short}", payload)
+            scan_tree_paths(tree_sha)
         elif kind in ("blob", "tag"):
             sc.payload(scope, f"unreachable {kind} {short}", payload)
+    for tree_sha in unreach_trees:
+        scan_tree_paths(tree_sha)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--allow-email", action="append", default=[])
+    ap.add_argument("--allow-coauthor", action="append", default=[],
+                    help="exact Co-Authored-By trailer line to exempt in commit messages (repeatable)")
+    ap.add_argument("--no-default-coauthors", action="store_true",
+                    help="disable built-in exact co-author exemptions; only --allow-coauthor lines are exempt")
     ap.add_argument("--term", action="append", default=[], help="extra private term to search for (not stored anywhere)")
     ap.add_argument("--show-text", action="store_true", help="print the matching text (may reproduce private content)")
     a = ap.parse_args(argv)
     extra = a.term + os.environ.get("CIRCUITVERIFY_SCAN_TERMS", "").split(",")
-    sc = Scanner(local_terms(extra), a.allow_email)
+    coauthors = set() if a.no_default_coauthors else set(DEFAULT_COAUTHORS)
+    coauthors |= {c.strip() for c in a.allow_coauthor if c.strip()}
+    sc = Scanner(local_terms(extra), a.allow_email, allow_coauthors=coauthors)
     if git("status", "--porcelain").strip():
         print("warning: the working tree has uncommitted changes; the tree scan reads the files on disk")
     scan_tree(sc)
