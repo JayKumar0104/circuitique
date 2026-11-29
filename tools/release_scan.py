@@ -106,6 +106,12 @@ def scan_history(sc):
             sc.text(scope, f"commit {short} file name", name)
     for ref in git("for-each-ref", "--format=%(refname)").splitlines() + git("tag", "-l").splitlines():
         sc.text(scope, "ref name", ref)
+    # annotated tags: the tag object (tagger, message) is not a commit, so rev-list does not reach it; notes refs are
+    # ordinary commits and are covered by rev-list --all above
+    for line in git("for-each-ref", "--format=%(objecttype) %(refname)", "refs/tags").splitlines():
+        kind, _, ref = line.partition(" ")
+        if kind == "tag":
+            sc.text(scope, f"annotated {ref.replace('refs/', '', 1)}", git("cat-file", "tag", ref, check=False))
     for line in git("fsck", "--unreachable", "--no-reflogs", "--no-progress", check=False).splitlines():
         parts = line.split()
         if len(parts) == 3 and parts[0] == "unreachable" and parts[1] in ("blob", "commit", "tag"):
