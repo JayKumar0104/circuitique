@@ -1,12 +1,12 @@
 # Release checks (pre-publication, run locally)
 
-Re-run on 2026-11-28 (local time) after the fixes for the independent review (commits beginning "Review"). Nothing has been published, tagged, pushed or uploaded. History has **not** been rewritten; what to do about the history hits below is the maintainer's decision. Re-run before any publication.
+Re-run on 2026-11-29 (local time) at package version 0.1.0 after the fixes for the independent review and its re-review (commits beginning "Review" and "Re-review"). Nothing has been published, tagged, pushed or uploaded. History has **not** been rewritten; what to do about the history hits below is the maintainer's decision. Re-run before any publication.
 
 ## Privacy and licensing scan
 
-Command (repository root): `python tools/release_scan.py --term <private word> ...` (the private words used for this run are deliberately not recorded here; local user, home-directory and host names were read from the machine at run time and are not stored in the scanner). What it covers: every tracked file at HEAD (contents and names); for every commit on every ref, the author and committer fields, the full message including every trailer (the only exempt line is the exact Anthropic attribution line), the added lines of its diff (the scanner's own diffs included) and the file names it touches; ref names and tags; and every unreachable git object. Accepted e-mail addresses: the Anthropic no-reply address, the GitHub no-reply form used by the commit identity, and addresses given with `--allow-email`; the configured git address is no longer trusted automatically. Pattern groups: home-directory paths, host / user names, IPv4 addresses, tokens and keys, supplier and datasheet pages, other URLs, project-private notes (cost, planning and agent / model-name remarks), local identifiers, e-mail addresses, non-text files.
+Command (repository root): `python tools/release_scan.py --term <private word> ...` (the private words used for this run are deliberately not recorded here; local user, home-directory and host names were read from the machine at run time and are not stored in the scanner). What it covers: every tracked file at HEAD (contents and names); for every commit on every ref, the author and committer fields, the full message including every trailer (the only exempt line is the exact Anthropic attribution line), the added lines of its diff (the scanner's own diffs included) and the file names it touches; ref names and tags, including the tagger and message of every annotated tag; and every unreachable git object. Accepted e-mail addresses: the Anthropic no-reply address, the GitHub no-reply form used by the commit identity, and addresses given with `--allow-email`; the configured git address is no longer trusted automatically. Pattern groups: home-directory paths, host / user names, IPv4 addresses, tokens and keys, supplier and datasheet pages, other URLs, project-private notes (cost, planning and agent / model-name remarks), local identifiers, e-mail addresses, non-text files.
 
-Result at the commit that precedes this file (50 commits, 49 tracked files, one branch, no tags, no remote):
+Result at the commit that precedes this file (63 commits, 49 tracked files, one branch, no tags, no remote; run with extra private words for the earlier project, which are not recorded here. Adding the author's public handle or the reviewing tool's name as a term produces two more HEAD hits, the intended attribution in `NOTICE` and `README.md`):
 
 | Group | HEAD tree | Full history (distinct commits) |
 |---|---:|---|
@@ -21,7 +21,7 @@ Result at the commit that precedes this file (50 commits, 49 tracked files, one 
 | e-mail addresses (not accepted) | 0 | 5 hits in 1 commit |
 | binary / unreadable tracked files | 0 | 0 |
 
-Author and committer on all 50 commits: the single GitHub no-reply identity; all 50 messages end with the exact `Co-Authored-By` attribution line.
+Author and committer on all 63 commits: the single GitHub no-reply identity; all 63 messages end with the exact `Co-Authored-By` attribution line.
 
 ### History hits by category and commit (history not rewritten)
 
@@ -34,7 +34,7 @@ Short hashes are as of this run. Each category lists the commits whose added lin
 - **Commits from this review pass** (`21aa3b2` the new scanner test with literal fixture strings, later made fragment-built; `9b0504b` a commit message and a test comment using the word for the maintainer; `c78cf83` the KiCad licence link): fixture strings, wording, and an intended link. The fixtures were reassembled from fragments at HEAD in the following commit.
 - **Unreachable objects**: 3 commits and 4 trees left behind by a dropped local stash during this work; 0 hits. They are local only (they would not be pushed) and disappear with `git gc --prune=now`, which was not run.
 
-**Decision for the maintainer:** the history contains the categories above, chiefly the early scanner versions, the first HISTORY.md and the example's library links. Publishing from a fresh squashed history would remove all of them; this was not done because the work instructions forbid rewriting history.
+**HEAD is clean; the history is unchanged by the re-review pass (the hit counts are the same as before it; the new commits add none).** **Decision for the maintainer:** the history contains the categories above, chiefly the early scanner versions, the first HISTORY.md and the example's library links. Publishing from a fresh squashed history would remove all of them; this was not done because the work instructions forbid rewriting history.
 
 ### Other checks of the tree
 
@@ -45,4 +45,4 @@ Short hashes are as of this run. Each category lists the commits whose added lin
 
 ## Functional checks
 
-See [TEST_RESULTS.md](TEST_RESULTS.md): fresh-environment installs and the full suite on Python 3.10, 3.11, 3.12, 3.13 and 3.14; quick-start commands from the installed console script; wheel and sdist contents (and the `MANIFEST.in` fix); `regenerate.sh` with `kicad-cli` 10.0.8. `.github/workflows/test.yml` is written but has not been run on GitHub.
+See [TEST_RESULTS.md](TEST_RESULTS.md): fresh-environment installs and the full suite (347 passed, 1 skipped) on Python 3.12, 3.13 and 3.14 at 0.1.0 (3.10 and 3.11 at the earlier suite only); quick-start commands from the installed console script; wheel and sdist contents (and the `MANIFEST.in` fix); `regenerate.sh` with `kicad-cli` 10.0.8. `.github/workflows/test.yml` is written but has not been run on GitHub.
