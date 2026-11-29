@@ -41,14 +41,15 @@ class Spec:
 
 
 class _StrictLoader(yaml.SafeLoader):
-    """SafeLoader that rejects a mapping key that appears twice (plain PyYAML silently keeps the last one)."""
+    """SafeLoader that rejects a mapping key that appears twice (plain PyYAML silently keeps the last one) and any merge key."""
 
     def construct_mapping(self, node, deep=False):
         if isinstance(node, yaml.MappingNode):
             seen = set()
             for knode, _ in node.value:
                 if knode.tag == "tag:yaml.org,2002:merge":
-                    continue
+                    raise yaml.constructor.ConstructorError(
+                        None, None, "YAML merge keys ('<<') are not supported: they can hide duplicate keys", knode.start_mark)
                 try:
                     key = self.construct_object(knode, deep=True)
                     hash(key)
