@@ -1,6 +1,6 @@
 {
   "tool": "circuitverify",
-  "tool_version": "0.1.0.dev0",
+  "tool_version": "0.1.0",
   "kicad_cli_version": "10.0.8",
   "created_utc": "2026-11-29T05:06:46Z",
   "files": [
