@@ -59,11 +59,11 @@ def write_json(path: str, obj) -> None:
 MUTATION_SCOPE = ("The mutation score applies only to the operators listed above and to the specification supplied. It measures how well "
                   "this specification and these checks detect these synthetic single faults; it is not a probability of detecting real defects, "
                   "and says nothing about faults outside the operator set (for example wrong component ratings). Targets (which pin, net or "
-                  "part) are a seeded SAMPLE of the possible faults, not an exhaustive enumeration. Mutants that change nothing the "
-                  "specification can express (swapped pins of a two-terminal R / C / L part, or a change that keeps the partition of pins "
-                  "into nets) AND that no enabled check flags are classified 'equivalent' and are not in the score; a mutant that any enabled "
-                  "check flags (pin-specific comparison, net names with compare_net_names, board pad parity) is genuine and counted by its "
-                  "detection result. The structural part is a heuristic and the list is printed so it can be reviewed. A part_added mutant is detected by the new reference designator alone; its bridging connection is "
+                  "part) are a seeded SAMPLE of the possible faults, not an exhaustive enumeration. Mutants that change nothing electrically are classified 'equivalent' and are not in the score: the swap of the two pins (pads) of a non-polarised "
+                  "two-terminal R / C / L / FB part, decided from the circuit and not from what the checks report. The polarity test uses "
+                  "the footprint name only; a polarised capacitor that looks ordinary would be mislabelled, so the list is printed for review. "
+                  "Equivalent mutants that the pin-specific checks flag are false alarms, not detections. "
+                  "A part_added mutant is detected by the new reference designator alone; its bridging connection is "
                   "not examined.")
 
 
@@ -102,13 +102,13 @@ def mutate_text(rep: dict) -> str:
     if s["trivially_detected"]:
         lines.append(f"Of the genuine detections, {len(s['trivially_detected'])} are part_added mutants, detected by the new reference alone "
                      f"({', '.join(s['trivially_detected'])})")
-    if s.get("flagged_equivalent_candidates"):
-        lines.append(f"{len(s['flagged_equivalent_candidates'])} genuine mutant(s) are structurally equivalent candidates (swapped pins of a two-terminal "
-                     "part, or an unchanged partition) that an enabled check flags, so the detection result counts "
-                     f"(they are detected because the checks are pin-specific, or compare net names or pad parity): {', '.join(s['flagged_equivalent_candidates'])}")
-    if s["equivalent"]:
-        lines.append("Equivalent mutants (counted separately, not in the score):")
-        for m in s["equivalent"]:
+    if s["equivalent_not_flagged"]:
+        lines.append("Equivalent mutants, not flagged (electrically identical, no check reports them; not in the score):")
+        for m in s["equivalent_not_flagged"]:
+            lines.append(f"  {m['id']}: {m['description']}  [{m['reason']}]")
+    if s["equivalent_flagged"]:
+        lines.append("Equivalent mutants, but flagged by pin-specific checks (false alarms of a pin-specific specification, NOT detections; not in the score):")
+        for m in s["equivalent_flagged"]:
             lines.append(f"  {m['id']}: {m['description']}  [{m['reason']}]")
     if s["invalid"]:
         lines.append("Invalid mutants (not applied, not in the score):")

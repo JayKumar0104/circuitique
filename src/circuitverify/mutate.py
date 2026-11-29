@@ -39,7 +39,6 @@ class Mutant:
     board: Board | None = None     # mutated board model (board operators)
     classification: str = "genuine"   # genuine | equivalent | invalid  (see classify_mutant)
     reason: str = ""
-    candidate: bool = False           # structurally an equivalent candidate (it may still be genuine once the checks have run)
 
 
 class Rng:
@@ -294,35 +293,30 @@ GENUINE, EQUIVALENT, INVALID = "genuine", "equivalent", "invalid"
 _SYMMETRIC_PREFIXES = ("R", "C", "L", "FB")   # two-terminal parts whose pins are assumed interchangeable (a polarised C is not)
 
 
-def _design_partition(d: Design) -> frozenset:
-    return frozenset(d.nets().values())
-
-
-def _board_partition(b: Board) -> frozenset:
-    nets: dict = {}
-    for k, ns in b.pads.items():
-        for n in ns:
-            if norm_net(n) is not None:
-                nets.setdefault(norm_net(n), set()).add(k)
-    return frozenset(frozenset(v) for v in nets.values())
+_POLAR_FP = re.compile(r"(?i)(^|[:_])CP[_0-9]|polari[sz]ed|tantalum|electrolytic|_Pol\b")
 
 
 def _two_terminal_passive(design: Design, ref: str) -> bool:
+    """A non-polarised two-terminal R, C, L or FB: its two pins are electrically interchangeable. A capacitor whose
+    footprint name says polarised / tantalum / electrolytic / ``CP_`` is excluded; a polarised capacitor with an
+    ordinary-looking footprint cannot be recognised here and would be wrongly called equivalent (listed by name)."""
     prefix = re.match(r"[A-Za-z]*", ref).group(0).upper()
-    return prefix in _SYMMETRIC_PREFIXES and len({p for (r, p) in design.pins if r == ref}) == 2
+    if prefix not in _SYMMETRIC_PREFIXES or len({p for (r, p) in design.pins if r == ref}) != 2:
+        return False
+    part = design.parts.get(ref)
+    return not (prefix == "C" and part is not None and part.footprint and _POLAR_FP.search(part.footprint))
 
 
 def classify_mutant(design: Design, board: Board | None, m: Mutant) -> tuple:
-    """(structural classification, reason) for one mutant, before any check is run.
+    """(classification, reason) for one mutant. The classification is electrical and does not depend on any check.
 
     invalid     the mutation did not change the model it claims to change;
-    equivalent  a CANDIDATE only: it changes nothing the specification can express (the pin / pad partition is unchanged,
-                or two pins of a two-terminal R / C / L part were swapped; a polarised capacitor would make that genuine,
-                which this heuristic cannot see). ``run_mutation`` confirms it only if NO enabled check reports a finding
-                for the mutant (``finalize_classification``); a candidate that any enabled check flags (a pin-specific
-                comparison, a net name with ``compare_net_names``, board pad parity) is genuine and is counted by its detection result;
-    genuine     everything else.
-    Equivalent and invalid mutants are listed by name and left out of the meaningful score.
+    equivalent  a ``pin_swap`` (or the matching ``pad_swap``) of the two pins of a non-polarised two-terminal R, C, L or FB:
+                the circuit is the same, so the mutant is not a fault. (The polarity test is by footprint name only; a
+                polarised capacitor that looks ordinary would be mislabelled, which is why equivalents are listed by name.)
+    genuine     every other change, including a swap that keeps the partition into nets on a multi-pin or polarised part.
+    Equivalent and invalid mutants are listed and left out of the score; an equivalent mutant that the (pin-specific)
+    checks flag is reported as a false alarm, not as a detection.
     """
     if m.design is not None:
         if m.design.parts == design.parts and m.design.pins == design.pins:
@@ -330,29 +324,15 @@ def classify_mutant(design: Design, board: Board | None, m: Mutant) -> tuple:
         if m.operator == "pin_swap":
             ref = next(p[0] for p in m.design.pins if m.design.pins[p] != design.pins.get(p))
             if _two_terminal_passive(design, ref):
-                return EQUIVALENT, f"swap of the two pins of two-terminal part {ref}: the spec cannot know which end is which"
-        if m.operator in NETLIST_OPERATORS and m.operator not in ("value_changed", "footprint_changed", "part_removed", "part_added"):
-            if _design_partition(m.design) == _design_partition(design):
-                return EQUIVALENT, "the partition of pins into nets is unchanged"
+                return EQUIVALENT, f"swap of the two pins of two-terminal part {ref}: the circuit is the same"
     elif m.board is not None and board is not None:
         if m.board.pads == board.pads and m.board.footprints == board.footprints:
             return INVALID, "the mutation left the board model unchanged"
         if m.operator == "pad_swap":
             ref = next(k[0] for k in board.pads if m.board.pads.get(k) != board.pads[k])
             if _two_terminal_passive(design, ref):
-                return EQUIVALENT, f"swap of the two pads of two-terminal part {ref}: the netlist comparison is pad-specific, the circuit is not"
-        if m.operator in ("pad_net_changed", "pad_net_cleared", "pad_swap") and _board_partition(m.board) == _board_partition(board):
-            return EQUIVALENT, "the partition of pads into nets is unchanged"
+                return EQUIVALENT, f"swap of the two pads of two-terminal part {ref}: the circuit is the same"
     return GENUINE, ""
-
-
-def finalize_classification(m: Mutant, findings: list) -> None:
-    """The rule: a mutant is equivalent only if it is a structural candidate AND no enabled check reports anything for it.
-    A candidate that some enabled check flags is genuine; its score contribution is the detection result."""
-    m.candidate = m.classification == EQUIVALENT
-    if m.classification == EQUIVALENT and findings:
-        m.reason = f"structurally equivalent ({m.reason}) but flagged by an enabled check ({', '.join(sorted({f.kind for f in findings}))}), so it is genuine"
-        m.classification = GENUINE
 
 
 def generate(design: Design, board: Board | None, seed: int = 0, cap: int = 60) -> list:
@@ -384,11 +364,9 @@ def run_mutation(spec: Spec, design: Design, board: Board | None, seed: int = 0,
         return result
     for m in generate(design, board, seed, cap):
         fs = evaluate(spec, design, board, m, compare_net_names)
-        finalize_classification(m, fs)
         result["mutants"].append({"id": m.id, "operator": m.operator, "description": m.description,
                                   "detected": bool(fs), "finding_kinds": sorted({f.kind for f in fs}),
-                                  "classification": m.classification, "reason": m.reason,
-                                  "equivalent_candidate": m.candidate})
+                                  "classification": m.classification, "reason": m.reason})
         if on_progress:
             on_progress(m)
     return result
@@ -407,6 +385,8 @@ def summarise(result: dict) -> dict:
             p["detected"] += m["detected"]
         else:
             p[m["classification"]] += 1
+    equiv = [{"id": m["id"], "description": m["description"], "reason": m["reason"], "detected": m["detected"]}
+             for m in ms if m["classification"] == EQUIVALENT]
     genuine = [m for m in ms if m["classification"] == GENUINE]
     det = sum(m["detected"] for m in genuine)
     total = len(genuine)
@@ -416,8 +396,8 @@ def summarise(result: dict) -> dict:
             "all_total": len(ms), "all_detected": sum(m["detected"] for m in ms),
             "per_operator": {k: per[k] for k in OPERATORS if k in per},
             "undetected_ids": [m["id"] for m in genuine if not m["detected"]],
-            "flagged_equivalent_candidates": [m["id"] for m in genuine if m.get("equivalent_candidate")],
-            "equivalent": [{"id": m["id"], "description": m["description"], "reason": m["reason"], "detected": m["detected"]}
-                           for m in ms if m["classification"] == EQUIVALENT],
+            "equivalent": equiv,
+            "equivalent_flagged": [e for e in equiv if e["detected"]],       # false alarms of a pin-specific specification
+            "equivalent_not_flagged": [e for e in equiv if not e["detected"]],
             "invalid": [{"id": m["id"], "description": m["description"], "reason": m["reason"]}
                         for m in ms if m["classification"] == INVALID]}

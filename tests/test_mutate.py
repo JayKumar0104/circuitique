@@ -363,12 +363,10 @@ def test_symmetric_two_terminal_pin_swap_is_equivalent_and_a_connector_swap_is_g
     assert [m.classification for m in j1] == ["genuine"]
 
 
-def test_swap_that_preserves_the_partition_is_equivalent():
+def test_partition_preserving_swap_on_a_multi_pin_part_is_genuine():
     d = parse_netlist(make_net({"U1": ("x", ""), "R1": ("1k", "")}, {"X": [("U1", "1")], "Y": [("U1", "2")], "Z": [("U1", "3"), ("R1", "1")]}))
     ms = _cls(d, None, "pin_swap", lambda m: "U1.1" in m.description and "U1.2" in m.description)
-    assert ms[0].classification == "equivalent" and "partition" in ms[0].reason
-    others = [m for m in generate(d, None, seed=0, cap=1000) if m.operator == "pin_swap" and "U1.3" in m.description]
-    assert others and all(m.classification == "genuine" for m in others)
+    assert all(m.classification == "genuine" for m in ms)
 
 
 def test_unchanged_model_is_invalid():
@@ -383,19 +381,17 @@ def test_board_swap_on_a_two_terminal_part_is_equivalent():
 
 
 def test_meaningful_score_excludes_equivalent_and_lists_them_by_name():
-    d = parse_netlist(make_net({"U1": ("x", ""), "R1": ("1k", "")}, {"X": [("U1", "1")], "Y": [("U1", "2")], "Z": [("U1", "3"), ("R1", "1")]}))
-    s = summarise(run_mutation(parse_spec({"nets": {"X": ["U1.1"], "Y": ["U1.2"], "Z": ["U1.3", "R1.1"]}}), d, None, seed=0, cap=1000))
-    assert s["equivalent"] and all({"id", "description", "reason"} <= set(e) for e in s["equivalent"])
+    s = summarise(run_mutation(SP, NL, BD, seed=0, cap=1000))
+    assert s["equivalent"] and all({"id", "description", "reason", "detected"} <= set(e) for e in s["equivalent"])
     assert s["all_total"] > s["total"] and s["detected"] <= s["total"]
-    assert all(e["id"].startswith("pin_swap") for e in s["equivalent"])
-    s_example = summarise(run_mutation(SP, NL, BD, seed=0, cap=1000))
-    assert s_example["equivalent"] == [] and s_example["flagged_equivalent_candidates"]
+    assert all(e["id"].startswith(("pin_swap", "pad_swap")) for e in s["equivalent"])
     assert len(s["trivially_detected"]) == s["per_operator"]["part_added"]["total"]
+    assert {e["id"] for e in s["equivalent_flagged"]} | {e["id"] for e in s["equivalent_not_flagged"]} == {e["id"] for e in s["equivalent"]}
     text = __import__("circuitverify.report", fromlist=["x"]).mutate_text(
         {"tool_version": "t", "identity": {"tool_version": "t", "created_utc": "u", "files": []}, "baseline": "PASS", "seed": 0,
          "cap_per_operator": 1000, "summary": s, "undetected": [],
          "scope": "scope"})
-    assert "genuine mutants only" in text and "Equivalent mutants" in text and s["equivalent"][0]["id"] in text
+    assert "genuine mutants only" in text and "false alarm" in text and s["equivalent"][0]["id"] in text
 
 
 # ---- Review B3: sampling does not depend on the Python version
@@ -452,31 +448,55 @@ def test_change_value_1234567_is_12345670():
     assert change_value("1234567") == "12345670"
 
 
-# ---- Re-review A9: a mutant is equivalent only if no ENABLED check reports anything for it
+# ---- Re-review A9: classification is electrical and independent of detection
 
-def _names_case():
+def _u1_case():
     d = parse_netlist(make_net({"U1": ("x", "")}, {"A": [("U1", "1")], "B": [("U1", "2")]}))
     return d, {"nets": {"A": ["U1.1"], "B": ["U1.2"]}}
 
 
-def test_pin_swap_between_named_nets_is_equivalent_without_name_comparison():
-    d, sp = _names_case()
-    r = run_mutation(parse_spec(sp), d, None, seed=0, cap=100)
-    swap = next(m for m in r["mutants"] if m["operator"] == "pin_swap")
-    assert swap["classification"] == "equivalent" and not swap["detected"]
+def _swap(r):
+    return next(m for m in r["mutants"] if m["operator"] == "pin_swap")
 
 
-def test_pin_swap_between_named_nets_is_genuine_and_detected_with_name_comparison():
-    d, sp = _names_case()
+def test_u1_swap_on_singleton_nets_is_genuine_and_detected_when_net_names_are_compared():
+    d, sp = _u1_case()
     r = run_mutation(parse_spec(sp), d, None, seed=0, cap=100, compare_net_names=True)
-    swap = next(m for m in r["mutants"] if m["operator"] == "pin_swap")
-    assert swap["classification"] == "genuine" and swap["detected"] and "net_name_mismatch" in swap["finding_kinds"]
+    assert _swap(r)["classification"] == "genuine" and _swap(r)["detected"] and "net_name_mismatch" in _swap(r)["finding_kinds"]
 
 
-def test_pad_swap_flagged_by_pad_parity_is_genuine():
-    d, sp = _names_case()
+def test_u1_swap_without_net_name_comparison_is_genuine_and_undetected_a_real_gap():
+    d, sp = _u1_case()
+    r = run_mutation(parse_spec(sp), d, None, seed=0, cap=100)
+    assert _swap(r)["classification"] == "genuine" and not _swap(r)["detected"]
+    s = summarise(r)
+    assert _swap(r)["id"] in s["undetected_ids"]
+
+
+def test_u1_pad_swap_is_genuine_and_detected_by_pad_parity():
+    d, sp = _u1_case()
     b = parse_pcb('(kicad_pcb (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net "A")) (pad "2" smd rect (net "B"))))')
     r = run_mutation(parse_spec(sp), d, b, seed=0, cap=100)
-    swap = next(m for m in r["mutants"] if m["operator"] == "pad_swap")
-    assert swap["classification"] == "genuine" and swap["detected"] and "pad_net_mismatch" in swap["finding_kinds"]
-    assert swap["equivalent_candidate"]
+    pad = next(m for m in r["mutants"] if m["operator"] == "pad_swap")
+    assert pad["classification"] == "genuine" and pad["detected"]
+
+
+def test_resistor_swap_is_equivalent_regardless_of_detection_and_listed_as_flagged():
+    d = parse_netlist(make_net({"R1": ("1k", "R"), "R2": ("1k", "R")}, {"A": [("R1", "1"), ("R2", "1")], "B": [("R1", "2"), ("R2", "2")]}))
+    sp = parse_spec({"nets": {"A": ["R1.1", "R2.1"], "B": ["R1.2", "R2.2"]}})
+    s = summarise(run_mutation(sp, d, None, seed=0, cap=100))
+    swaps = [e for e in s["equivalent"] if e["id"].startswith("pin_swap")]
+    assert swaps and s["detected"] <= s["total"]
+    assert all(e["id"] in {x["id"] for x in s["equivalent_flagged"]} and e["detected"] for e in swaps)   # a false alarm, not a detection
+    assert all(m for m in s["undetected_ids"]) and not set(e["id"] for e in swaps) & set(s["undetected_ids"])
+    sp_ignored = parse_spec({"nets": {"A": ["R1.1", "R2.1"], "B": ["R1.2", "R2.2"]}, "options": {"ignore_pins": ["R1.*"]}})
+    s2 = summarise(run_mutation(sp_ignored, d, None, seed=0, cap=100))
+    assert any(e["id"].startswith("pin_swap") for e in s2["equivalent_not_flagged"])
+
+
+def test_polarised_capacitor_swap_is_genuine():
+    d = parse_netlist(make_net({"C1": ("10u", "Capacitor_THT:CP_Radial_D5.0mm_P2.00mm"), "C2": ("100n", "Capacitor_SMD:C_0603_1608Metric"),
+                                "R1": ("1k", "R")}, {"A": [("C1", "1"), ("C2", "1"), ("R1", "1")], "B": [("C1", "2"), ("C2", "2"), ("R1", "2")]}))
+    ms = {m.description: m.classification for m in generate(d, None, seed=0, cap=100) if m.operator == "pin_swap"}
+    assert any("C1." in k and v == "genuine" for k, v in ms.items())
+    assert any("C2." in k and v == "equivalent" for k, v in ms.items())
