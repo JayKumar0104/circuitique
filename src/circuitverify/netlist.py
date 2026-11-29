@@ -2,8 +2,20 @@
 from __future__ import annotations
 
 from .model import Design, LoadError, Part, decode_input, read_input
-from .reader import NetRegistry, one, parse_nonneg_int, text
+from .reader import NetRegistry, check_records, one, parse_nonneg_int, text
 from .sexp import ParseError, find, parse, uq
+
+_EXPORT_CHILDREN = frozenset({
+    "version", "design", "components", "groups", "variants", "libparts", "libraries", "nets",
+})
+_COMP_CHILDREN = frozenset({
+    "ref", "value", "footprint", "datasheet", "description", "fields", "libsource", "property",
+    "sheetpath", "tstamps", "tstamp", "units", "exclude_from_bom", "exclude_from_board", "dnp",
+})
+_LIBSOURCE_CHILDREN = frozenset({"lib", "part", "description", "docs", "aliases"})
+_PROP_CHILDREN = frozenset({"name", "value"})
+_NET_CHILDREN = frozenset({"code", "name", "class", "node"})
+_NODE_CHILDREN = frozenset({"ref", "pin", "pinfunction", "pintype"})
 
 
 def load_netlist(path: str, data: bytes | None = None) -> Design:
@@ -22,21 +34,20 @@ def parse_netlist(text_: str) -> Design:
         raise LoadError(str(e)) from e
     if not root or root[0] != "export":
         raise LoadError("not a KiCad netlist: top-level form is not (export ...)")
+    check_records(root, "netlist", _EXPORT_CHILDREN)
     d = Design()
     design = one(root, "design", "netlist")
     if design is not None:
+        check_records(design, "netlist design", allowed_heads=None)
         d.tool = text(design, "tool", "netlist design")
     comps = one(root, "components", "netlist")
     nets = one(root, "nets", "netlist")
     if comps is None or nets is None:
         raise LoadError("netlist has no (components ...) or no (nets ...) section")
-    for item in comps[1:]:
-        if not isinstance(item, list) or not item or item[0] != "comp":
-            raise LoadError("netlist (components ...): unexpected entry; expected (comp ...)")
-    for item in nets[1:]:
-        if not isinstance(item, list) or not item or item[0] != "net":
-            raise LoadError("netlist (nets ...): unexpected entry; expected (net ...)")
+    check_records(comps, "netlist (components ...)", frozenset({"comp"}))
+    check_records(nets, "netlist (nets ...)", frozenset({"net"}))
     for n, comp in enumerate(find(comps, "comp"), 1):
+        check_records(comp, f"component #{n}", _COMP_CHILDREN)
         ref = text(comp, "ref", f"component #{n}", required=True)
         if ref == "":
             raise LoadError(f"component #{n}: empty reference")
@@ -49,6 +60,7 @@ def parse_netlist(text_: str) -> Design:
         descs: list[str] = []
         ls = one(comp, "libsource", f"component {ref}")
         if ls is not None:
+            check_records(ls, f"component {ref} libsource", _LIBSOURCE_CHILDREN)
             lib = text(ls, "lib", f"component {ref} libsource") or None
             libpart = text(ls, "part", f"component {ref} libsource") or None
             ls_desc = text(ls, "description", f"component {ref} libsource")
@@ -56,25 +68,29 @@ def parse_netlist(text_: str) -> Design:
                 descs.append(ls_desc)
         fields_sec = one(comp, "fields", f"component {ref}")
         if fields_sec is not None:
+            check_records(fields_sec, f"component {ref} fields", frozenset({"field"}))
             for fld in find(fields_sec, "field"):
-                fname = text(fld, "name", f"component {ref} field")
-                if fname is not None and fname.lower() == "description" and len(fld) >= 3:
+                if len(fld) not in (2, 3) or not isinstance(fld[1], list) or not fld[1] or fld[1][0] != "name":
+                    raise LoadError(f"component {ref}: malformed (field ...): expected (field (name \"...\") [\"value\"])")
+                fname = text(fld, "name", f"component {ref} field", required=True)
+                if len(fld) == 3:
                     if not isinstance(fld[2], str):
-                        raise LoadError(f"component {ref}: malformed Description field value")
+                        raise LoadError(f"component {ref}: malformed {fname!r} field value")
                     fval = uq(fld[2])
-                    if fval and fval not in descs:
+                    if fname.lower() == "description" and fval and fval not in descs:
                         descs.append(fval)
         for prop in find(comp, "property"):
-            pname = text(prop, "name", f"component {ref} property")
-            if pname is not None and pname.lower() == "description":
-                pval = text(prop, "value", f"component {ref} property Description")
-                if pval and pval not in descs:
-                    descs.append(pval)
+            check_records(prop, f"component {ref} property", _PROP_CHILDREN)
+            pname = text(prop, "name", f"component {ref} property", required=True)
+            pval = text(prop, "value", f"component {ref} property {pname}")
+            if pname.lower() == "description" and pval and pval not in descs:
+                descs.append(pval)
         desc = "; ".join(descs) if descs else None
         d.parts[ref] = Part(ref, val, fp if fp else None, description=desc, libpart=libpart, lib=lib)
     codes: set[int] = set()
     net_reg = NetRegistry("netlist")
     for n, net in enumerate(find(nets, "net"), 1):
+        check_records(net, f"net #{n}", _NET_CHILDREN)
         name = text(net, "name", f"net #{n}", required=True)
         code_node = one(net, "code", f"net {name!r}")
         if code_node is not None:
@@ -84,10 +100,16 @@ def parse_netlist(text_: str) -> Design:
             if code_num in codes:
                 raise LoadError(f"net code {code_num!r} is used by more than one net record")
             codes.add(code_num)
+        for cls in find(net, "class"):
+            if len(cls) < 2 or not all(isinstance(x, str) for x in cls[1:]):
+                raise LoadError(f"net {name!r}: malformed (class ...)")
         net_reg.declare(name)
         for node in find(net, "node"):
+            check_records(node, f"node in net {name!r}", _NODE_CHILDREN)
             ref = text(node, "ref", f"node in net {name!r}", required=True)
             pin = text(node, "pin", f"node in net {name!r}", required=True)
+            text(node, "pinfunction", f"node in net {name!r}")
+            text(node, "pintype", f"node in net {name!r}")
             if ref not in d.parts:
                 raise LoadError(f"net {name!r} has a node on {ref}.{pin}, but {ref} is not a declared component")
             if pin == "":
