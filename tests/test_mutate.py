@@ -901,3 +901,100 @@ def test_review4_compare_net_names_makes_singleton_net_swap_genuine_even_for_dev
     sp_m = parse_spec({"nets": {"A": ["R1.1", "R2.1"], "B": ["R1.2", "R2.2"]}, "options": {"compare_net_names": True}})
     r_m = run_mutation(sp_m, d_m, None, seed=0, cap=100)
     assert all(m["classification"] == "equivalent" for m in r_m["mutants"] if m["operator"] == "pin_swap")
+
+
+# ---- Review 4 Class 5: every mutation produces exactly its stated defect (shared unconnected-* & verification)
+
+def test_review4_shared_unconnected_netlist_mutations_match_stated_defects():
+    """Codex review 4: U1.1 & U1.2 on unconnected-x, U1.3 & U1.4 on A; spec names first pair X."""
+    d = parse_netlist(make_net(
+        {"U1": ("IC", "")},
+        {"unconnected-x": [("U1", "1"), ("U1", "2")], "A": [("U1", "3"), ("U1", "4")]},
+    ))
+    sp = parse_spec({"nets": {"X": ["U1.1", "U1.2"], "A": ["U1.3", "U1.4"]}})
+    assert check_design(sp, d) == []
+
+    ms = generate(d, None, seed=0, cap=100, spec=sp)
+    assert all(m.classification != "invalid" for m in ms)
+
+    # Opening U1.1 must NOT make U1.2 disappear from effective connectivity
+    open_1 = next(m for m in ms if m.operator == "pin_open" and "U1.1" in m.description)
+    assert ("U1", "1") not in open_1.design.connected_pins()
+    assert ("U1", "2") in open_1.design.connected_pins()
+    assert frozenset(open_1.design.nets().values()) == frozenset({
+        frozenset({("U1", "2")}),
+        frozenset({("U1", "3"), ("U1", "4")}),
+    })
+
+    # Moving U1.1 to A must NOT make U1.2 disappear
+    move_1 = next(m for m in ms if m.operator == "pin_moved" and "U1.1" in m.description)
+    assert ("U1", "2") in move_1.design.connected_pins()
+    assert frozenset(move_1.design.nets().values()) == frozenset({
+        frozenset({("U1", "2")}),
+        frozenset({("U1", "1"), ("U1", "3"), ("U1", "4")}),
+    })
+
+    # Splitting unconnected-x must produce TWO effective groups ({U1.1} and {U1.2}), not one!
+    split_u = next(m for m in ms if m.operator == "net_split" and "split net unconnected-x:" in m.description)
+    assert len(split_u.design.nets()) == 3
+    assert frozenset(split_u.design.nets().values()) == frozenset({
+        frozenset({("U1", "1")}),
+        frozenset({("U1", "2")}),
+        frozenset({("U1", "3"), ("U1", "4")}),
+    })
+
+
+def test_review4_part_removed_preserves_other_parts_pin_on_shared_unconnected():
+    d = parse_netlist(make_net(
+        {"R1": ("10k", ""), "U1": ("IC", "")},
+        {"unconnected-x": [("R1", "1"), ("U1", "1")], "A": [("R1", "2"), ("U1", "2")]},
+    ))
+    ms = generate(d, None, seed=0, cap=100)
+    rem_r1 = next(m for m in ms if m.operator == "part_removed" and m.description == "remove part R1")
+    assert rem_r1.classification == "genuine"
+    assert ("U1", "1") in rem_r1.design.connected_pins()
+    assert frozenset(rem_r1.design.nets().values()) == frozenset({
+        frozenset({("U1", "1")}),
+        frozenset({("U1", "2")}),
+    })
+
+
+def test_review4_board_two_pad_shared_unconnected_divergent_mutants_marked_invalid():
+    """On a 2-pad shared unconnected-x board net, clearing/moving/removing one pad unshares the other -> invalid."""
+    d = parse_netlist(make_net(
+        {"U1": ("IC", "L:F")},
+        {"unconnected-x": [("U1", "1"), ("U1", "2")], "A": [("U1", "3"), ("U1", "4")]},
+    ))
+    b = parse_pcb(make_pcb({"U1": ("L:F", {"1": "unconnected-x", "2": "unconnected-x", "3": "A", "4": "A"})}))
+    ms = generate(d, b, seed=0, cap=100)
+    for op in ("pad_net_cleared", "pad_net_changed", "pad_removed"):
+        u1_1 = [m for m in ms if m.operator == op and "U1.1" in m.description]
+        assert len(u1_1) == 1
+        assert u1_1[0].classification == "invalid" and u1_1[0].reason
+        # Meanwhile pad U1.3 on ordinary net A stays genuine!
+        u1_3 = [m for m in ms if m.operator == op and "U1.3" in m.description]
+        assert len(u1_3) == 1 and u1_3[0].classification == "genuine"
+
+    # With 3 pads on unconnected-x, modifying 1 pad leaves 2 shared pads -> genuine!
+    d3 = parse_netlist(make_net(
+        {"U1": ("IC", "L:F")},
+        {"unconnected-x": [("U1", "1"), ("U1", "2"), ("U1", "3")], "A": [("U1", "4")]},
+    ))
+    b3 = parse_pcb(make_pcb({"U1": ("L:F", {"1": "unconnected-x", "2": "unconnected-x", "3": "unconnected-x", "4": "A"})}))
+    ms3 = generate(d3, b3, seed=0, cap=100)
+    for op in ("pad_net_cleared", "pad_net_changed", "pad_removed"):
+        u1_1 = [m for m in ms3 if m.operator == op and "U1.1" in m.description]
+        assert len(u1_1) == 1 and u1_1[0].classification == "genuine"
+
+
+def test_review4_divergent_mutant_classified_invalid_and_excluded_from_score():
+    from circuitverify.mutate import Mutant, classify_mutant
+    d = parse_netlist(make_net({"U1": ("IC", "")}, {"A": [("U1", "1"), ("U1", "2")], "B": [("U1", "3"), ("U1", "4")]}))
+    # Construct a broken pin_open mutant that opens TWO pins instead of one
+    bad = d.clone()
+    bad.pins[("U1", "1")] = "unconnected-1"
+    bad.pins[("U1", "2")] = "unconnected-2"
+    m = Mutant("pin_open-001", "pin_open", "open pin U1.1 (was on A)", design=bad,
+               meta={"pin": ("U1", "1"), "src_net": "A"})
+    cls, reason = classify_mutant(d, None, m)
+    assert cls == "invalid" and reason

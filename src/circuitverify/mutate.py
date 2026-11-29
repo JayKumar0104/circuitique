@@ -15,13 +15,13 @@ from __future__ import annotations
 from fnmatch import fnmatchcase
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 from .check import check_board, check_design
 from .model import Board, Design, Part, strip_net
 from .spec import Spec
-from .values import mutate_quantity, values_equal
+from .values import _MAX_TEXT_LEN, mutate_quantity, normalise_quantity, values_equal
 
 NETLIST_OPERATORS = (
     "pin_swap", "pin_moved", "pin_open", "nets_merged", "net_split",
@@ -40,6 +40,7 @@ class Mutant:
     board: Board | None = None     # mutated board model (board operators)
     classification: str = "genuine"   # genuine | equivalent | invalid  (see classify_mutant)
     reason: str = ""
+    meta: dict = field(default_factory=dict, repr=False)
 
 
 class Rng:
@@ -109,6 +110,28 @@ def _fresh(base: str, taken) -> str:
     return name
 
 
+def _taken_net_names(design: Design) -> set[str]:
+    out = set(design.pins.values())
+    for raw in design.pins.values():
+        s = strip_net(raw)
+        if s is not None:
+            out.add(s)
+    return out
+
+
+def _preserve_surviving_shared_unconnected(d: Design, shared: frozenset[str], taken: set[str]) -> None:
+    """If a netlist mutation left exactly one pin on a formerly-shared ``unconnected-*`` net, promote that
+    surviving pin to a fresh ordinary net name so it does not silently disappear from effective connectivity."""
+    if not shared:
+        return
+    for u in sorted(shared):
+        survivors = [p for p, raw in d.pins.items() if strip_net(raw) == u]
+        if len(survivors) == 1:
+            keep = _fresh(f"CV_KEEP_{u}", taken)
+            taken.add(keep)
+            d.pins[survivors[0]] = keep
+
+
 def netlist_mutants(design: Design, seed: int, cap: int) -> list:
     rng = Rng(seed)
     out: list = []
@@ -119,9 +142,10 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
         raw_by_norm.setdefault(nn, design.pins[p])
     nets = sorted(design.nets())
     pin_list = sorted(conn)
+    base_taken = _taken_net_names(design)
 
-    def add(op, desc, d):
-        out.append(Mutant("", op, desc, design=d))
+    def add(op, desc, d, **meta):
+        out.append(Mutant("", op, desc, design=d, meta=meta))
 
     # pin_swap: two pins of one part on different nets exchange nets
     cands = []
@@ -137,7 +161,7 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
     for a, b in _sample(cands, cap, rng):
         d = design.clone()
         d.pins[a], d.pins[b] = design.pins[b], design.pins[a]
-        add("pin_swap", f"swap pins {a[0]}.{a[1]} ({conn[a]}) and {b[0]}.{b[1]} ({conn[b]})", d)
+        add("pin_swap", f"swap pins {a[0]}.{a[1]} ({conn[a]}) and {b[0]}.{b[1]} ({conn[b]})", d, a=a, b=b)
 
     # pin_moved: one pin to another existing net (seeded choice of the target)
     cands = []
@@ -148,14 +172,18 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
     for p, tgt in _sample(cands, cap, rng):
         d = design.clone()
         d.pins[p] = raw_by_norm[tgt]
-        add("pin_moved", f"move pin {p[0]}.{p[1]} from {conn[p]} to {tgt}", d)
+        _preserve_surviving_shared_unconnected(d, shared, set(base_taken))
+        add("pin_moved", f"move pin {p[0]}.{p[1]} from {conn[p]} to {tgt}", d, pin=p, src_net=conn[p], tgt_net=tgt)
 
     # pin_open: one pin disconnected
-    existing_raw_nets = set(design.pins.values()) | {s for raw in design.pins.values() if (s := strip_net(raw)) is not None}
     for p in _sample(pin_list, cap, rng):
         d = design.clone()
-        d.pins[p] = _fresh(f"unconnected-({p[0]}-Pad{p[1]})", existing_raw_nets)
-        add("pin_open", f"open pin {p[0]}.{p[1]} (was on {conn[p]})", d)
+        taken = set(base_taken)
+        nc = _fresh(f"unconnected-({p[0]}-Pad{p[1]})", taken)
+        taken.add(nc)
+        d.pins[p] = nc
+        _preserve_surviving_shared_unconnected(d, shared, taken)
+        add("pin_open", f"open pin {p[0]}.{p[1]} (was on {conn[p]})", d, pin=p, src_net=conn[p])
 
     # nets_merged: two nets joined
     cands = [(a, b) for i, a in enumerate(nets) for b in nets[i + 1:]]
@@ -165,7 +193,7 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
         for p in list(d.pins):
             if design.effective_net(d.pins[p], _shared=shared) == b:
                 d.pins[p] = raw_a
-        add("nets_merged", f"merge net {b} into net {a}", d)
+        add("nets_merged", f"merge net {b} into net {a}", d, net_a=a, net_b=b)
 
     # net_split: a seeded non-trivial bipartition of one net; the second half moves to a new net
     cands = []
@@ -175,21 +203,25 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
         if len(pins) >= 2:
             k = rng.randint(1, len(pins) - 1)
             cands.append((n, sorted(rng.sample(pins, k))))
-    taken = set(design.pins.values()) | set(nets)
     for n, moved in _sample(cands, cap, rng):
         d = design.clone()
+        taken = set(base_taken)
         new = _fresh(f"CV_SPLIT_{n}", taken)
+        taken.add(new)
         for p in moved:
             d.pins[p] = new
-        add("net_split", f"split net {n}: {', '.join(f'{r}.{x}' for r, x in moved)} moved to a new net {new}", d)
+        _preserve_surviving_shared_unconnected(d, shared, taken)
+        add("net_split", f"split net {n}: {', '.join(f'{r}.{x}' for r, x in moved)} moved to a new net {new}",
+            d, net=n, moved=tuple(moved), new_net=new)
 
     # value_changed
     refs = sorted(r for r, p in design.parts.items() if p.value and p.value.strip())
     for r in _sample(refs, cap, rng):
         d = design.clone()
-        new = change_value(design.parts[r].value)
+        old = design.parts[r].value
+        new = change_value(old)
         d.parts[r].value = new
-        add("value_changed", f"change value of {r}: {design.parts[r].value!r} -> {new!r}", d)
+        add("value_changed", f"change value of {r}: {old!r} -> {new!r}", d, ref=r, old_val=old, new_val=new)
 
     # footprint_changed: replaced by the next different footprint in use (or a marked alternative)
     fps = sorted({p.footprint for p in design.parts.values() if p.footprint})
@@ -200,14 +232,15 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
         new = others[(fps.index(old)) % len(others)] if others else old + "_ALT"
         d = design.clone()
         d.parts[r].footprint = new
-        add("footprint_changed", f"change footprint of {r}: {old!r} -> {new!r}", d)
+        add("footprint_changed", f"change footprint of {r}: {old!r} -> {new!r}", d, ref=r, old_fp=old, new_fp=new)
 
     # part_removed
     for r in _sample(sorted(design.parts), cap, rng):
         d = design.clone()
         del d.parts[r]
         d.pins = {p: n for p, n in d.pins.items() if p[0] != r}
-        add("part_removed", f"remove part {r}", d)
+        _preserve_surviving_shared_unconnected(d, shared, set(base_taken))
+        add("part_removed", f"remove part {r}", d, ref=r)
 
     # part_added: an extra two-pin part bridging two existing nets
     cands = [(a, nets[(i + 1 + rng.randrange(len(nets) - 1)) % len(nets)]) for i, a in enumerate(nets)] if len(nets) > 1 else []
@@ -217,7 +250,7 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
         d.parts[ref] = Part(ref, "1k", "Resistor_SMD:R_0603_1608Metric")
         d.pins[(ref, "1")] = raw_by_norm[a]
         d.pins[(ref, "2")] = raw_by_norm[b]
-        add("part_added", f"add extra part {ref} between {a} and {b}", d)
+        add("part_added", f"add extra part {ref} between {a} and {b}", d, ref=ref, net_a=a, net_b=b)
     return out
 
 
@@ -241,8 +274,8 @@ def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
                 raw_by_norm.setdefault(nn, n)
     netnames = sorted(raw_by_norm)
 
-    def add(op, desc, b):
-        out.append(Mutant("", op, desc, board=b))
+    def add(op, desc, b, **meta):
+        out.append(Mutant("", op, desc, board=b, meta=meta))
 
     cands = []
     for k in numbered:
@@ -251,13 +284,15 @@ def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
         if others:
             cands.append((k, rng.choice(others)))
     for k, tgt in _sample(cands, cap, rng):
+        old_eff = board.effective_net(board.pads[k][0], _shared=shared)
         b = board.clone()
         b.pads[k] = [raw_by_norm[tgt]]
-        add("pad_net_changed", f"board pad {k[0]}.{k[1]}: net {board.effective_net(board.pads[k][0], _shared=shared)} -> {tgt}", b)
+        add("pad_net_changed", f"board pad {k[0]}.{k[1]}: net {old_eff} -> {tgt}", b, pad=k, old_net=old_eff, new_net=tgt)
     for k in _sample(numbered, cap, rng):
+        old_eff = board.effective_net(board.pads[k][0], _shared=shared)
         b = board.clone()
         b.pads[k] = [None]
-        add("pad_net_cleared", f"board pad {k[0]}.{k[1]}: net {board.effective_net(board.pads[k][0], _shared=shared)} removed", b)
+        add("pad_net_cleared", f"board pad {k[0]}.{k[1]}: net {old_eff} removed", b, pad=k, old_net=old_eff)
     swaps = []
     for i, a in enumerate(numbered):
         for c in numbered[i + 1:]:
@@ -266,7 +301,7 @@ def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
     for a, c in _sample(swaps, cap, rng):
         b = board.clone()
         b.pads[a], b.pads[c] = board.pads[c], board.pads[a]
-        add("pad_swap", f"board pads {a[0]}.{a[1]} and {c[0]}.{c[1]} exchange nets", b)
+        add("pad_swap", f"board pads {a[0]}.{a[1]} and {c[0]}.{c[1]} exchange nets", b, a=a, c=c)
     refs = sorted({r for r, _ in numbered})
     for r in _sample(refs, cap, rng):
         b = board.clone()
@@ -276,11 +311,11 @@ def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
         b.descr.pop(r, None)
         b.tags.pop(r, None)
         b.pads = {k: v for k, v in b.pads.items() if k[0] != r}
-        add("board_footprint_removed", f"remove footprint {r} from the board", b)
+        add("board_footprint_removed", f"remove footprint {r} from the board", b, ref=r)
     for k in _sample(numbered, cap, rng):
         b = board.clone()
         del b.pads[k]
-        add("pad_removed", f"remove board pad {k[0]}.{k[1]}", b)
+        add("pad_removed", f"remove board pad {k[0]}.{k[1]}", b, pad=k)
     return out
 
 
@@ -418,6 +453,204 @@ def _swap_changes_compared_net_names(design: Design, spec: Spec | None, a, b) ->
     return False, ""
 
 
+def _board_effective_pads(board: Board) -> dict:
+    sh = board.shared_unconnected_nets()
+    return {k: [board.effective_net(n, _shared=sh) for n in nets] for k, nets in board.pads.items()}
+
+
+def _verify_mutant(design: Design, board: Board | None, m: Mutant) -> str | None:
+    """Recompute effective connectivity and verify the mutant's exact change matches its stated operator.
+
+    Returns ``None`` when valid, or an explanation string if the mutant diverges from its description.
+    """
+    meta = m.meta or {}
+    if m.design is not None:
+        d = m.design
+        if d.parts == design.parts and d.pins == design.pins:
+            return "the mutation left the netlist model unchanged"
+        if not meta:
+            return None
+        base_conn = design.connected_pins()
+        mut_conn = d.connected_pins()
+        base_nets = design.nets()
+        mut_nets = d.nets()
+        mut_part = frozenset(mut_nets.values())
+        op = m.operator
+        if op == "pin_swap":
+            a, b = meta["a"], meta["b"]
+            if d.parts != design.parts:
+                return "pin_swap unexpectedly modified parts"
+            if set(mut_conn) != set(base_conn):
+                return "pin_swap changed the set of connected pins"
+            if base_conn.get(a) == base_conn.get(b) or mut_conn.get(a) != base_conn.get(b) or mut_conn.get(b) != base_conn.get(a):
+                return f"pin_swap did not exchange effective nets of {a[0]}.{a[1]} and {b[0]}.{b[1]}"
+            if any(mut_conn[p] != base_conn[p] for p in base_conn if p not in (a, b)):
+                return "pin_swap altered the effective net of an unrelated pin"
+        elif op == "pin_moved":
+            pin, src_net, tgt_net = meta["pin"], meta["src_net"], meta["tgt_net"]
+            if d.parts != design.parts:
+                return "pin_moved unexpectedly modified parts"
+            if set(mut_conn) != set(base_conn):
+                return f"moving {pin[0]}.{pin[1]} changed the set of connected pins"
+            if mut_conn.get(pin) != tgt_net:
+                return f"moving {pin[0]}.{pin[1]} did not place it on effective net {tgt_net}"
+            exp_nets = {k: set(v) for k, v in base_nets.items()}
+            exp_nets[src_net].discard(pin)
+            if not exp_nets[src_net]:
+                del exp_nets[src_net]
+            exp_nets[tgt_net].add(pin)
+            if mut_part != frozenset(frozenset(v) for v in exp_nets.values()):
+                return f"moving {pin[0]}.{pin[1]} produced a different effective connectivity partition than described"
+            if any(mut_conn[p] != base_conn[p] for p in base_conn if p not in base_nets[src_net]):
+                return "pin_moved altered an unrelated net"
+        elif op == "pin_open":
+            pin, src_net = meta["pin"], meta["src_net"]
+            if d.parts != design.parts:
+                return "pin_open unexpectedly modified parts"
+            if set(mut_conn) != set(base_conn) - {pin}:
+                return f"opening {pin[0]}.{pin[1]} changed connectivity for pins other than {pin[0]}.{pin[1]}"
+            exp_nets = {k: set(v) for k, v in base_nets.items()}
+            exp_nets[src_net].discard(pin)
+            if not exp_nets[src_net]:
+                del exp_nets[src_net]
+            if mut_part != frozenset(frozenset(v) for v in exp_nets.values()):
+                return f"opening {pin[0]}.{pin[1]} produced a different effective connectivity partition than described"
+        elif op == "nets_merged":
+            net_a, net_b = meta["net_a"], meta["net_b"]
+            if d.parts != design.parts:
+                return "nets_merged unexpectedly modified parts"
+            if set(mut_conn) != set(base_conn) or len(mut_nets) != len(base_nets) - 1:
+                return f"merging {net_b} into {net_a} did not reduce effective net count by one"
+            exp_nets = {k: set(v) for k, v in base_nets.items() if k not in (net_a, net_b)}
+            exp_nets[net_a] = set(base_nets[net_a]) | set(base_nets[net_b])
+            if mut_part != frozenset(frozenset(v) for v in exp_nets.values()):
+                return f"merging {net_b} into {net_a} produced a different effective connectivity partition"
+        elif op == "net_split":
+            net, moved, new_net = meta["net"], frozenset(meta["moved"]), meta["new_net"]
+            stayed = base_nets[net] - moved
+            if d.parts != design.parts:
+                return "net_split unexpectedly modified parts"
+            if not moved or not stayed:
+                return f"split of {net} did not produce two non-empty pin groups"
+            if set(mut_conn) != set(base_conn) or len(mut_nets) != len(base_nets) + 1:
+                return f"splitting {net} did not produce two effective groups from {net}"
+            exp_groups = [v for k, v in base_nets.items() if k != net] + [moved, stayed]
+            if mut_part != frozenset(exp_groups) or mut_nets.get(new_net) != moved:
+                return f"splitting {net} produced a different effective connectivity partition"
+        elif op == "value_changed":
+            ref, old_val, new_val = meta["ref"], meta["old_val"], meta["new_val"]
+            if mut_conn != base_conn:
+                return "value_changed unexpectedly modified connectivity"
+            if set(d.parts) != set(design.parts):
+                return "value_changed unexpectedly modified part set"
+            for r in design.parts:
+                if r == ref:
+                    continue
+                if d.parts[r] != design.parts[r]:
+                    return f"value_changed modified unrelated part {r}"
+            if new_val is None or new_val == old_val or values_equal(old_val, new_val):
+                return f"value_changed on {ref} did not produce a distinct value"
+            q_old = normalise_quantity(old_val)
+            if q_old is not None:
+                if len(new_val.strip()) > _MAX_TEXT_LEN:
+                    return f"value_changed on {ref} produced a {len(new_val.strip())}-character value exceeding the {_MAX_TEXT_LEN}-character normaliser limit"
+                q_new = normalise_quantity(new_val)
+                if q_new is None:
+                    return f"value_changed on {ref} produced {new_val!r}, which does not parse as a valid quantity"
+                if q_new.unit != q_old.unit or q_new.value == q_old.value:
+                    return f"value_changed on {ref} changed unit or failed to change quantity magnitude"
+        elif op == "footprint_changed":
+            ref, old_fp, new_fp = meta["ref"], meta["old_fp"], meta["new_fp"]
+            if mut_conn != base_conn or set(d.parts) != set(design.parts):
+                return "footprint_changed unexpectedly modified connectivity or parts"
+            if new_fp == old_fp or d.parts[ref].footprint != new_fp:
+                return f"footprint_changed on {ref} did not change footprint"
+        elif op == "part_removed":
+            ref = meta["ref"]
+            if set(d.parts) != set(design.parts) - {ref}:
+                return f"part_removed did not remove only {ref}"
+            if any(d.parts[r] != design.parts[r] for r in d.parts):
+                return "part_removed modified another part"
+            if set(mut_conn) != {p for p in base_conn if p[0] != ref}:
+                return f"removing {ref} changed connectivity of pins on other parts"
+            exp_groups = []
+            for pins in base_nets.values():
+                rem = frozenset(p for p in pins if p[0] != ref)
+                if rem:
+                    exp_groups.append(rem)
+            if mut_part != frozenset(exp_groups):
+                return f"removing {ref} produced a different effective connectivity partition"
+        elif op == "part_added":
+            ref, net_a, net_b = meta["ref"], meta["net_a"], meta["net_b"]
+            if set(d.parts) != set(design.parts) | {ref}:
+                return f"part_added did not add only {ref}"
+            if set(mut_conn) != set(base_conn) | {(ref, "1"), (ref, "2")}:
+                return f"part_added did not connect exactly {ref}.1 and {ref}.2"
+            if mut_conn[(ref, "1")] != net_a or mut_conn[(ref, "2")] != net_b:
+                return f"part_added did not bridge {net_a} and {net_b}"
+            if any(mut_conn[p] != base_conn[p] for p in base_conn):
+                return "part_added altered effective nets of existing pins"
+        return None
+
+    if m.board is not None and board is not None:
+        b = m.board
+        if b.pads == board.pads and b.footprints == board.footprints:
+            return "the mutation left the board model unchanged"
+        if not meta:
+            return None
+        eff_base = _board_effective_pads(board)
+        eff_mut = _board_effective_pads(b)
+        op = m.operator
+        if op == "pad_net_changed":
+            pad, old_net, new_net = meta["pad"], meta["old_net"], meta["new_net"]
+            if b.footprints != board.footprints or set(b.pads) != set(board.pads):
+                return "pad_net_changed unexpectedly modified footprints or pad set"
+            if eff_mut.get(pad) != [new_net] or new_net == old_net:
+                return f"pad_net_changed on {pad[0]}.{pad[1]} did not set effective net to {new_net}"
+            other_diff = [k for k in eff_base if k != pad and eff_mut.get(k) != eff_base[k]]
+            if other_diff:
+                ks = ", ".join(f"{r}.{n}" for r, n in sorted(other_diff))
+                return f"changing board pad {pad[0]}.{pad[1]} also altered effective net on {ks}"
+        elif op == "pad_net_cleared":
+            pad, old_net = meta["pad"], meta["old_net"]
+            if b.footprints != board.footprints or set(b.pads) != set(board.pads):
+                return "pad_net_cleared unexpectedly modified footprints or pad set"
+            if eff_mut.get(pad) != [None] or old_net is None:
+                return f"pad_net_cleared on {pad[0]}.{pad[1]} did not clear its effective net"
+            other_diff = [k for k in eff_base if k != pad and eff_mut.get(k) != eff_base[k]]
+            if other_diff:
+                ks = ", ".join(f"{r}.{n}" for r, n in sorted(other_diff))
+                return f"clearing board pad {pad[0]}.{pad[1]} also altered effective net on {ks}"
+        elif op == "pad_swap":
+            a, c = meta["a"], meta["c"]
+            if b.footprints != board.footprints or set(b.pads) != set(board.pads):
+                return "pad_swap unexpectedly modified footprints or pad set"
+            if eff_base.get(a) == eff_base.get(c) or eff_mut.get(a) != eff_base.get(c) or eff_mut.get(c) != eff_base.get(a):
+                return f"pad_swap did not exchange effective nets of {a[0]}.{a[1]} and {c[0]}.{c[1]}"
+            other_diff = [k for k in eff_base if k not in (a, c) and eff_mut.get(k) != eff_base[k]]
+            if other_diff:
+                ks = ", ".join(f"{r}.{n}" for r, n in sorted(other_diff))
+                return f"swapping board pads {a[0]}.{a[1]} and {c[0]}.{c[1]} also altered effective net on {ks}"
+        elif op == "board_footprint_removed":
+            ref = meta["ref"]
+            if set(b.footprints) != set(board.footprints) - {ref} or set(b.pads) != {k for k in board.pads if k[0] != ref}:
+                return f"board_footprint_removed did not remove only {ref}"
+            other_diff = [k for k in eff_mut if eff_mut[k] != eff_base[k]]
+            if other_diff:
+                ks = ", ".join(f"{r}.{n}" for r, n in sorted(other_diff))
+                return f"removing footprint {ref} also altered effective net on {ks}"
+        elif op == "pad_removed":
+            pad = meta["pad"]
+            if b.footprints != board.footprints or set(b.pads) != set(board.pads) - {pad}:
+                return f"pad_removed did not remove only {pad[0]}.{pad[1]}"
+            other_diff = [k for k in eff_mut if eff_mut[k] != eff_base[k]]
+            if other_diff:
+                ks = ", ".join(f"{r}.{n}" for r, n in sorted(other_diff))
+                return f"removing board pad {pad[0]}.{pad[1]} also altered effective net on {ks}"
+        return None
+    return None
+
+
 def classify_mutant(design: Design, board: Board | None, m: Mutant, spec: Spec | None = None,
                     compare_net_names: bool | None = None) -> tuple:
     """(classification, reason) for one mutant.
@@ -432,10 +665,11 @@ def classify_mutant(design: Design, board: Board | None, m: Mutant, spec: Spec |
     Equivalent and invalid mutants are listed and left out of the score; an equivalent mutant that the (pin-specific)
     checks flag is reported as a false alarm, not as a detection.
     """
+    invalid_reason = _verify_mutant(design, board, m)
+    if invalid_reason is not None:
+        return INVALID, invalid_reason
     cmp_names = (spec.compare_net_names if spec is not None else False) if compare_net_names is None else bool(compare_net_names)
     if m.design is not None:
-        if m.design.parts == design.parts and m.design.pins == design.pins:
-            return INVALID, "the mutation left the netlist model unchanged"
         if m.operator == "pin_swap":
             changed = sorted(p for p in m.design.pins if m.design.pins[p] != design.pins.get(p))
             ref = changed[0][0]
@@ -448,8 +682,6 @@ def classify_mutant(design: Design, board: Board | None, m: Mutant, spec: Spec |
                     return GENUINE, creason
             return EQUIVALENT, f"swap of the two pins of symmetric two-terminal part {ref}: the circuit is the same"
     elif m.board is not None and board is not None:
-        if m.board.pads == board.pads and m.board.footprints == board.footprints:
-            return INVALID, "the mutation left the board model unchanged"
         if m.operator == "pad_swap":
             changed = sorted(k for k in board.pads if m.board.pads.get(k) != board.pads[k])
             ref = changed[0][0]
