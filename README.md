@@ -24,7 +24,7 @@ It does not simulate anything, check component ratings (voltage, current, power,
 - Board: `.kicad_pcb`, KiCad 10 syntax (`(net "NAME")` on pads, no board-level net table) **tested**. KiCad 9 (checked against the 9.0.8 board writer by the independent review) and earlier versions write the legacy form: a board-level net table `(net N "NAME")` and pads written `(net N "NAME")`. That form is also read, covered by synthetic unit tests only. The legacy reader cross-checks every pad's number and name against the table and **rejects** a disagreement, a number missing from the table, a quoted number or an unquoted non-numeric token (exit 2); a quoted single token `(net "1")` is the net *named* `1`, an unquoted `(net 1)` is net number 1.
 - KiCad 8 and 9 netlists and boards are parsed the same way if their format matches, but are **untested** with real files.
 - Specification: YAML, see [docs/METHODOLOGY.md](docs/METHODOLOGY.md).
-- Python 3.10 or newer; dependency: PyYAML. (Tested locally on Python 3.12 and 3.13; 3.10 and 3.11 are untested here. The CI workflow lists 3.10-3.13 but has not been run.)
+- Python 3.10 or newer; dependency: PyYAML. Tested locally from a clean install on Python 3.10, 3.11, 3.12, 3.13 and 3.14 (see [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)); the CI workflow lists 3.10-3.13 but has not been run.
 - KiCad is needed only to export the netlist. It is not needed to run CircuitVerify or its tests.
 
 ## Installation and quick start
