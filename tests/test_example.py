@@ -49,3 +49,15 @@ def test_regenerate_netlist_reproduces_committed_file(tmp_path):
     shutil.copytree(EX, work)
     subprocess.run(["sh", str(work / "regenerate.sh")], check=True, capture_output=True)
     assert open(work / "opamp_buffer.net").read() == open(P("opamp_buffer.net")).read()
+
+
+def test_a_wrong_spec_is_reported(tmp_path, capsys):
+    """If the spec author uses the pin order of the plain MCP6001 (VSS on pin 2) instead of the MCP6001R, the check fails."""
+    s = open(P("spec.yaml")).read()
+    s = s.replace("GND:    [J1.2, J2.2, C1.2, C2.2, C4.2, R3.2, U1.5]", "GND:    [J1.2, J2.2, C1.2, C2.2, C4.2, R3.2, U1.2]")
+    s = s.replace("+5V:    [J1.3, R2.1, C4.1, U1.2]", "+5V:    [J1.3, R2.1, C4.1, U1.5]")
+    bad = tmp_path / "wrong_spec.yaml"
+    bad.write_text(s)
+    assert main(["check", str(bad), P("opamp_buffer.net")]) == 1
+    out = capsys.readouterr().out
+    assert out.count("[moved_pin]") == 2 and "U1.2" in out and "U1.5" in out
