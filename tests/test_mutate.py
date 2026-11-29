@@ -547,13 +547,11 @@ def test_every_operator_output_reparses_cleanly_to_identical_model(mutants):
         seen_ops.add(m.operator)
         if m.design is not None:
             reparsed = parse_netlist(serialize_design(m.design))
-            assert reparsed.parts == m.design.parts
-            assert reparsed.pins == m.design.pins
+            assert reparsed == m.design
         else:
             assert m.board is not None
             reparsed = parse_pcb(serialize_board(m.board))
-            assert reparsed.footprints == m.board.footprints
-            assert reparsed.pads == m.board.pads
+            assert reparsed == m.board
     assert seen_ops == set(NETLIST_OPERATORS) | set(BOARD_OPERATORS)
 
 
@@ -567,12 +565,10 @@ def test_example_mutants_all_reparse_cleanly():
     for m in generate(d, b, seed=0, cap=60):
         if m.design is not None:
             rep = parse_netlist(serialize_design(m.design))
-            assert rep.pins == m.design.pins
-            assert {r: (p.value, p.footprint) for r, p in rep.parts.items()} == {r: (p.value, p.footprint) for r, p in m.design.parts.items()}
+            assert rep == m.design
         else:
             rep = parse_pcb(serialize_board(m.board))
-            assert rep.footprints == m.board.footprints
-            assert rep.pads == m.board.pads
+            assert rep == m.board
 
 
 # ---- Classes 5 & 6: electrical equivalence and multi-source polarity classification

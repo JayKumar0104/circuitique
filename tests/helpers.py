@@ -51,7 +51,8 @@ def make_pcb(footprints, version="20260206", legacy=False):
 
 def serialize_design(design):
     """Render an in-memory ``Design`` back to a KiCad s-expression netlist so mutants can be re-parsed."""
-    out = [f'(export (version "E") (design (source "x.kicad_sch") (tool {q(design.tool or "Eeschema 10.0.8")})) (components']
+    tool = f" (tool {q(design.tool)})" if design.tool is not None else ""
+    out = [f'(export (version "E") (design (source "x.kicad_sch"){tool}) (components']
     for ref, p in sorted(design.parts.items()):
         ls = ""
         if p.lib is not None or p.libpart is not None or p.description is not None:
@@ -79,9 +80,18 @@ def serialize_design(design):
 
 def serialize_board(board):
     """Render an in-memory ``Board`` back to a KiCad 10 s-expression board so mutants can be re-parsed."""
-    out = [f'(kicad_pcb (version {board.version or "20260206"}) (generator "pcbnew")']
+    ver = f" (version {board.version})" if board.version is not None else ""
+    out = [f'(kicad_pcb{ver} (generator "pcbnew")']
     for ref, fpid in sorted(board.footprints.items()):
         out.append(f'(footprint {q(fpid)} (layer "F.Cu") (property "Reference" {q(ref)} (at 0 0 0))')
+        if ref in board.values:
+            out.append(f'(property "Value" {q(board.values[ref])} (at 0 0 0))')
+        if ref in board.descriptions:
+            out.append(f'(property "Description" {q(board.descriptions[ref])} (at 0 0 0))')
+        if ref in board.descr:
+            out.append(f'(descr {q(board.descr[ref])})')
+        if ref in board.tags:
+            out.append(f'(tags {q(board.tags[ref])})')
         for (r, num), nets in sorted(board.pads.items()):
             if r != ref:
                 continue
