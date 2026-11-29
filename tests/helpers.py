@@ -1,0 +1,49 @@
+"""Builders for small synthetic KiCad-style netlists and boards (test fixtures only)."""
+
+
+def q(s):
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def make_net(parts, nets, tool="Eeschema 10.0.8"):
+    """parts: {ref: (value, footprint)}; nets: {name: [(ref, pin), ...]} -> KiCad-style netlist text."""
+    out = [f'(export (version "E") (design (source "x.kicad_sch") (tool {q(tool)})) (components']
+    for ref, (val, fp) in parts.items():
+        out.append(f"(comp (ref {q(ref)}) (value {q(val)}) (footprint {q(fp)}) (libsource (lib \"L\") (part \"P\")))")
+    out.append(") (nets")
+    for i, (name, nodes) in enumerate(nets.items(), 1):
+        out.append(f'(net (code {q(str(i))}) (name {q(name)}) (class "Default")')
+        for ref, pin in nodes:
+            out.append(f'(node (ref {q(ref)}) (pin {q(pin)}) (pintype "passive"))')
+        out.append(")")
+    out.append("))")
+    return "\n".join(out)
+
+
+def make_pcb(footprints, version="20260206", legacy=False):
+    """footprints: {ref: (fpid, {padnum: netname_or_None})} -> KiCad 10 style .kicad_pcb text.
+
+    legacy=True writes the KiCad 8 style ``(net N "name")`` pads and a net table.
+    """
+    names = []
+    for _, (_, pads) in footprints.items():
+        for n in pads.values():
+            if n and n not in names:
+                names.append(n)
+    out = [f'(kicad_pcb (version {version}) (generator "pcbnew")']
+    if legacy:
+        out.append('(net 0 "")')
+        for i, n in enumerate(names, 1):
+            out.append(f"(net {i} {q(n)})")
+    for ref, (fpid, pads) in footprints.items():
+        out.append(f"(footprint {q(fpid)} (layer \"F.Cu\") (property \"Reference\" {q(ref)} (at 0 0 0)) (property \"Value\" \"v\" (at 0 0 0))")
+        for num, net in pads.items():
+            if net is None:
+                out.append(f"(pad {q(num)} smd rect (at 0 0) (size 1 1) (layers \"F.Cu\"))")
+            elif legacy:
+                out.append(f"(pad {q(num)} smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net {names.index(net) + 1} {q(net)}))")
+            else:
+                out.append(f"(pad {q(num)} smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net {q(net)}))")
+        out.append(")")
+    out.append(")")
+    return "\n".join(out)

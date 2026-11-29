@@ -1,0 +1,70 @@
+"""In-memory connectivity model shared by the netlist loader, the checks and the mutation engine."""
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, field
+
+Pin = tuple  # (ref, pin_number_as_string)
+
+
+class LoadError(ValueError):
+    """Raised when an input file cannot be read or does not have the expected structure."""
+
+
+def norm_net(name: str | None) -> str | None:
+    """Normalise a KiCad net name: strip the leading '/' that KiCad adds for the root sheet.
+
+    Unconnected-pin nets ("unconnected-(U1-NC-Pad4)") and empty names map to None.
+    """
+    if name is None:
+        return None
+    if name == "" or name.startswith("unconnected-"):
+        return None
+    return name[1:] if name.startswith("/") else name
+
+
+@dataclass
+class Part:
+    ref: str
+    value: str | None = None
+    footprint: str | None = None
+
+
+@dataclass
+class Design:
+    """Parts plus the net of every netlist node. ``pins`` maps (ref, pin) to the RAW net name."""
+
+    parts: dict = field(default_factory=dict)   # ref -> Part
+    pins: dict = field(default_factory=dict)    # (ref, pin) -> raw net name
+    tool: str | None = None
+
+    def connected_pins(self) -> dict:
+        """(ref, pin) -> normalised net name, only for pins that are on a real net."""
+        out = {}
+        for p, n in self.pins.items():
+            nn = norm_net(n)
+            if nn is not None:
+                out[p] = nn
+        return out
+
+    def nets(self) -> dict:
+        """normalised net name -> frozenset of (ref, pin), real nets only."""
+        d: dict = {}
+        for p, n in self.connected_pins().items():
+            d.setdefault(n, set()).add(p)
+        return {k: frozenset(v) for k, v in d.items()}
+
+    def clone(self) -> "Design":
+        return copy.deepcopy(self)
+
+
+@dataclass
+class Board:
+    """Footprints and pad nets read from a .kicad_pcb."""
+
+    footprints: dict = field(default_factory=dict)  # ref -> footprint id (library:name)
+    pads: dict = field(default_factory=dict)        # (ref, pad number) -> list of raw net names (None = no net)
+    version: str | None = None
+
+    def clone(self) -> "Board":
+        return copy.deepcopy(self)
