@@ -64,6 +64,8 @@ for k, (ref, val, fpid, ts) in enumerate(sorted(comps)):
     lib, name = fpid.split(":")
     fp = pcbnew.FootprintLoad(f"{FPDIR}/{lib}.pretty", name)
     fp.SetFPID(pcbnew.LIB_ID(lib, name))
+    fp.SetLibDescription("")   # drop library description / keywords (they carry reference URLs)
+    fp.SetKeywords("")
     fp.SetReference(ref)
     fp.SetValue(val)
     fp.SetPath(pcbnew.KIID_PATH("/" + ts))   # link to the schematic symbol, as Update PCB from Schematic does

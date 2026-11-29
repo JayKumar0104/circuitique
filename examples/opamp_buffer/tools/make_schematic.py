@@ -72,6 +72,9 @@ def need(lib, name):
         if sexp.find1(s, "extends"):
             raise SystemExit(f"{key} extends another symbol; pick a self-contained one")
         s = [s[0], '"' + key + '"'] + s[2:]
+        for prop_node in sexp.find(s, "property"):          # do not embed datasheet links from the stock library
+            if sexp.uq(prop_node[1]) == "Datasheet" and sexp.uq(prop_node[2]).startswith("http"):
+                prop_node[2] = '"~"'
         used_libs[key] = s
     return key
 
