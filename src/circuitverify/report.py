@@ -70,6 +70,7 @@ def mutate_report(result, summary, identity, stats, compare_net_names, with_boar
         "seed": result["seed"], "cap_per_operator": result["cap_per_operator"],
         "options": {"compare_net_names": compare_net_names, "board_operators": with_board},
         "stats": stats, "summary": summary,
+        "skipped_pads": result.get("skipped_pads", []),
         "undetected": [m for m in result["mutants"] if not m["detected"]],
         "mutants": result["mutants"],
         "identity": identity, "scope": MUTATION_SCOPE,
@@ -90,6 +91,8 @@ def mutate_text(rep: dict) -> str:
         lines.append(f"  {op:26s}{v['total']:8d}{v['detected']:10d}{v['total'] - v['detected']:12d}")
     pct = "n/a" if s["score"] is None else f"{100 * s['score']:.1f}%"
     lines.append(f"Mutation score: {s['detected']}/{s['total']} detected ({pct})")
+    if rep.get("skipped_pads"):
+        lines.append("Board pads left out of the board operators (several physical pads share one number): " + ", ".join(rep["skipped_pads"]))
     if rep["undetected"]:
         lines.append("Undetected mutants:")
         for m in rep["undetected"]:

@@ -183,3 +183,101 @@ def test_an_empty_spec_check_would_miss_everything():
 def test_change_value_always_differs(old):
     from circuitverify.values import values_equal
     assert not values_equal(change_value(old), old)
+
+
+# ---- Review A6: every operator produces exactly the fault it reports
+
+from circuitverify.mutate import board_skipped  # noqa: E402
+from circuitverify.values import parse_value  # noqa: E402
+
+
+def _small(extra_nets=None, extra_parts=None):
+    parts = {"R1": ("10k", "R"), "R2": ("1k", "R")}
+    parts.update(extra_parts or {})
+    nets = {"A": [("R1", "1"), ("R2", "1")], "B": [("R1", "2"), ("R2", "2")]}
+    nets.update(extra_nets or {})
+    return parse_netlist(make_net(parts, nets))
+
+
+def test_net_split_uses_a_fresh_net_name_even_if_the_obvious_one_exists():
+    d = _small(extra_parts={"R3": ("1k", "R")}, extra_nets={"CV_SPLIT_A": [("R3", "1")]})
+    splits = [m for m in generate(d, None, seed=0, cap=100) if m.operator == "net_split"]
+    a_split = next(m for m in splits if "split net A:" in m.description)
+    before, after = d.nets(), a_split.design.nets()
+    assert after["CV_SPLIT_A"] == before["CV_SPLIT_A"]                       # the existing net is untouched
+    assert len(after) == len(before) + 1
+    assert sorted(map(sorted, after.values())) != sorted(map(sorted, before.values()))
+    moved = {p for p in d.pins if a_split.design.pins[p] != d.pins[p]}
+    new_net = {a_split.design.pins[p] for p in moved}
+    assert len(new_net) == 1 and new_net.isdisjoint(set(d.pins.values()))     # one fresh name, not an existing one
+    assert {d.pins[p] for p in moved} == {"A"} and 0 < len(moved) < 2
+
+
+def test_part_added_never_overwrites_an_existing_part():
+    d = _small(extra_parts={"CVX1": ("keep", "F"), "CVX2": ("keep2", "F")}, extra_nets={"C": [("CVX1", "1"), ("CVX2", "1")]})
+    ms = [m for m in generate(d, None, seed=0, cap=100) if m.operator == "part_added"]
+    assert ms
+    for m in ms:
+        assert len(m.design.parts) == len(d.parts) + 1
+        assert m.design.parts["CVX1"] == d.parts["CVX1"] and m.design.parts["CVX2"] == d.parts["CVX2"]
+        new = set(m.design.parts) - set(d.parts)
+        assert len(new) == 1 and new.pop() not in d.parts
+
+
+@pytest.mark.parametrize("old", ["4k7", "2R2", "1u5", "4.7k", "100nF", "10kΩ", "0.1uF", "47", "1M"])
+def test_change_value_multiplies_numbers_by_exactly_ten(old):
+    assert parse_value(change_value(old)) == pytest.approx(10 * parse_value(old), rel=1e-9)
+
+
+def test_change_value_4k7_is_47k_not_40k7():
+    assert parse_value(change_value("4k7")) == pytest.approx(47000)
+
+
+@pytest.mark.parametrize("old,new", [("MCP6001R", "MCP6001"), ("X", "XX"), ("74HC595", "74HC59")])
+def test_change_value_text_values(old, new):
+    assert change_value(old) == new
+
+
+def _two_pad_board():
+    fp = lambda ref, pads: f'(footprint "L:F" (property "Reference" "{ref}") {pads})'
+    pad = lambda n, net: f'(pad "{n}" smd rect (net "{net}"))' if net else f'(pad "{n}" smd rect)'
+    return parse_pcb("(kicad_pcb " + fp("R1", pad("1", "A") + pad("1", "A") + pad("2", "B")) + fp("R2", pad("1", "A") + pad("2", "B"))
+                     + fp("R3", pad("1", None) + pad("2", "B")) + ")")
+
+
+def test_board_operators_act_on_single_physical_pads_and_report_the_skipped_ones():
+    d = parse_netlist(make_net({"R1": ("1k", "L:F"), "R2": ("1k", "L:F"), "R3": ("1k", "L:F")},
+                               {"A": [("R1", "1"), ("R2", "1")], "B": [("R1", "2"), ("R2", "2"), ("R3", "2")]}))
+    b = _two_pad_board()
+    assert board_skipped(b) == [("R1", "1", 2)]
+    ms = [m for m in generate(d, b, seed=0, cap=1000) if m.board is not None]
+    for m in ms:
+        # multiplicities are preserved by every operator that is not a footprint removal or pad removal
+        if m.operator in ("pad_net_changed", "pad_net_cleared", "pad_swap"):
+            assert {k: len(v) for k, v in m.board.pads.items()} == {k: len(v) for k, v in b.pads.items()}
+        if m.operator != "board_footprint_removed":
+            assert m.board.pads[("R1", "1")] == b.pads[("R1", "1")]           # the two-pad key is never edited
+    cleared = [m for m in ms if m.operator == "pad_net_cleared"]
+    assert not any("R3.1" in m.description for m in cleared)          # R3.1 has no net on the board: cannot be "cleared"
+    removed = [m for m in ms if m.operator == "pad_removed"]
+    for m in removed:
+        gone = set(b.pads) - set(m.board.pads)
+        assert len(gone) == 1 and all(len(b.pads[k]) == 1 for k in gone)
+
+
+def test_pad_swap_exchanges_exactly_two_single_pads():
+    d = parse_netlist(make_net({"R1": ("1k", "L:F"), "R2": ("1k", "L:F"), "R3": ("1k", "L:F")},
+                               {"A": [("R1", "1"), ("R2", "1")], "B": [("R1", "2"), ("R2", "2"), ("R3", "2")]}))
+    b = _two_pad_board()
+    for m in (m for m in generate(d, b, seed=0, cap=1000) if m.operator == "pad_swap"):
+        changed = [k for k in b.pads if m.board.pads[k] != b.pads[k]]
+        assert len(changed) == 2 and changed[0][0] == changed[1][0]
+        assert m.board.pads[changed[0]] == b.pads[changed[1]] and m.board.pads[changed[1]] == b.pads[changed[0]]
+
+
+def test_skipped_pads_are_reported():
+    d = parse_netlist(make_net({"R1": ("1k", "L:F")}, {"A": [("R1", "1")], "B": [("R1", "2")]}))
+    b = parse_pcb('(kicad_pcb (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net "A")) (pad "1" smd rect (net "A")) '
+                  '(pad "2" smd rect (net "B"))))')
+    r = run_mutation(parse_spec({"nets": {"A": ["R1.1"], "B": ["R1.2"]}}), d, b, cap=100)
+    assert r["skipped_pads"] == ["R1.1 (2 physical pads share the number)"]
