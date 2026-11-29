@@ -61,3 +61,58 @@ def test_binary_file_is_an_error_not_a_traceback(tmp_path):
     p.write_bytes(b"\xff\xfe\x00\x80")
     with pytest.raises(SpecError):
         load_spec(str(p))
+
+
+# ---- Review A5: duplicate keys, key collisions and option types
+
+def _load(tmp_path, text):
+    from circuitverify.spec import load_spec
+    p = tmp_path / "s.yaml"
+    p.write_text(text)
+    return load_spec(str(p))
+
+
+@pytest.mark.parametrize("text", [
+    "nets:\n  A: [R1.1, R2.1]\n  A: [R1.1]\n",                                     # reviewer's repro: last list silently won
+    "nets:\n  A: [R1.1]\nnets:\n  B: [R1.1]\n",
+    "parts:\n  R1: {value: 1k}\n  R1: {value: 2k}\nnets:\n  A: [R1.1]\n",
+    "parts:\n  R1: {value: 1k, value: 2k}\nnets:\n  A: [R1.1]\n",
+    "nets:\n  A: [R1.1]\noptions:\n  compare_net_names: true\n  compare_net_names: false\n",
+])
+def test_duplicate_yaml_keys_are_rejected(tmp_path, text):
+    with pytest.raises(SpecError, match="duplicate"):
+        _load(tmp_path, text)
+
+
+def test_keys_that_collide_after_conversion_are_rejected(tmp_path):
+    with pytest.raises(SpecError, match="same|collide|twice"):
+        _load(tmp_path, "nets:\n  1: [R1.1]\n  '1': [R2.1]\n")
+    with pytest.raises(SpecError, match="same|collide|twice"):
+        _load(tmp_path, "parts:\n  1: {}\n  '1': {}\nnets:\n  A: [R1.1]\n")
+
+
+@pytest.mark.parametrize("opt", ["compare_net_names: 'false'", "compare_net_names: 0", "compare_net_names: [true]",
+                                 "compare_net_names: yes_please", "ignore_parts: FID*", "ignore_pins: [1]", "ignore_parts: [[a]]"])
+def test_option_types_are_validated(tmp_path, opt):
+    with pytest.raises(SpecError):
+        _load(tmp_path, f"nets:\n  A: [R1.1]\noptions:\n  {opt}\n")
+
+
+def test_valid_boolean_option_is_accepted(tmp_path):
+    assert _load(tmp_path, "nets:\n  A: [R1.1]\noptions:\n  compare_net_names: true\n").compare_net_names is True
+
+
+@pytest.mark.parametrize("text", [
+    "nets:\n  A: [1.2]\n",                         # a YAML float, silently REF '1' pin '2'
+    "nets:\n  A: [[R1.1]]\n",
+    "parts:\n  R1: {value: true}\nnets:\n  A: [R1.1]\n",
+    "parts:\n  R1: {value: [1]}\nnets:\n  A: [R1.1]\n",
+    "parts:\n  R1: {footprint: 5}\nnets:\n  A: [R1.1]\n",
+])
+def test_non_text_entries_are_rejected(tmp_path, text):
+    with pytest.raises(SpecError):
+        _load(tmp_path, text)
+
+
+def test_numeric_value_text_is_kept(tmp_path):
+    assert _load(tmp_path, "parts:\n  R1: {value: 100}\nnets:\n  A: [R1.1]\n").parts["R1"]["value"] == "100"

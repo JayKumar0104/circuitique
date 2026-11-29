@@ -40,6 +40,27 @@ class Spec:
         return {p: n for n, pins in self.nets.items() for p in pins}
 
 
+class _StrictLoader(yaml.SafeLoader):
+    """SafeLoader that rejects a mapping key that appears twice (plain PyYAML silently keeps the last one)."""
+
+    def construct_mapping(self, node, deep=False):
+        if isinstance(node, yaml.MappingNode):
+            seen = set()
+            for knode, _ in node.value:
+                if knode.tag == "tag:yaml.org,2002:merge":
+                    continue
+                try:
+                    key = self.construct_object(knode, deep=True)
+                    hash(key)
+                except TypeError:
+                    continue   # unhashable keys are reported by the base class
+                if key in seen:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, f"duplicate key {key!r}", knode.start_mark)
+                seen.add(key)
+        return super().construct_mapping(node, deep)
+
+
 def _key(k, where):
     """Mapping keys must be text; YAML 1.1 turns bare yes / no / on / off / y / n into booleans."""
     if isinstance(k, bool) or k is None:
@@ -59,7 +80,7 @@ def split_pin(s: str, where: str) -> tuple:
 def load_spec(path: str) -> Spec:
     try:
         with open(path, encoding="utf-8") as fh:
-            data = yaml.safe_load(fh)
+            data = yaml.load(fh, Loader=_StrictLoader)
     except (OSError, UnicodeDecodeError) as e:
         raise SpecError(f"cannot read spec {path}: {e}") from e
     except yaml.YAMLError as e:
@@ -67,12 +88,14 @@ def load_spec(path: str) -> Spec:
     return parse_spec(data)
 
 
-def _as_str_or_none(v, where):
+def _as_str_or_none(v, where, numbers=True):
     if v is None:
         return None
-    if isinstance(v, (str, int, float)):
-        return str(v)
-    raise SpecError(f"{where}: expected a string")
+    if not numbers and not isinstance(v, str):
+        raise SpecError(f"{where}: expected text")
+    if isinstance(v, bool) or not isinstance(v, (str, int, float)):
+        raise SpecError(f"{where}: expected text (or a plain number for a value)")
+    return str(v)
 
 
 def parse_spec(data) -> Spec:
@@ -97,7 +120,7 @@ def parse_spec(data) -> Spec:
             raise SpecError(f"net {name}: expected a non-empty list of REF.PIN")
         lst = []
         for s in pins:
-            ref, pin = split_pin(s if isinstance(s, str) else str(s), f"net {name}")
+            ref, pin = split_pin(s, f"net {name}")
             if (ref, pin) in seen:
                 raise SpecError(f"pin {ref}.{pin} listed in net {name} and in net {seen[(ref, pin)]}")
             seen[(ref, pin)] = name
@@ -108,17 +131,22 @@ def parse_spec(data) -> Spec:
         raise SpecError("'parts' must be a mapping REF -> {value, footprint}")
     for ref, attrs in parts.items():
         ref = _key(ref, "parts")
+        if ref in sp.parts:
+            raise SpecError(f"part {ref!r} is listed twice (two keys become the same text)")
         attrs = attrs or {}
         if not isinstance(attrs, dict) or set(attrs) - {"value", "footprint"}:
             raise SpecError(f"part {ref}: expected a mapping with optional keys value, footprint")
         sp.parts[ref] = {"value": _as_str_or_none(attrs.get("value"), f"part {ref} value"),
-                         "footprint": _as_str_or_none(attrs.get("footprint"), f"part {ref} footprint")}
+                         "footprint": _as_str_or_none(attrs.get("footprint"), f"part {ref} footprint", numbers=False)}
     for ref, _pin in seen:
         sp.parts.setdefault(ref, {"value": None, "footprint": None})
     opts = data.get("options") or {}
     if not isinstance(opts, dict) or set(opts) - {"compare_net_names", "ignore_parts", "ignore_pins"}:
         raise SpecError("options: allowed keys are compare_net_names, ignore_parts, ignore_pins")
-    sp.compare_net_names = bool(opts.get("compare_net_names", False))
+    cmp_names = opts.get("compare_net_names", False)
+    if not isinstance(cmp_names, bool):
+        raise SpecError(f"options.compare_net_names: expected true or false, found {cmp_names!r}")
+    sp.compare_net_names = cmp_names
     for k in ("ignore_parts", "ignore_pins"):
         v = opts.get(k, [])
         if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
