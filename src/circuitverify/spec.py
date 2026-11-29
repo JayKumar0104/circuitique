@@ -18,13 +18,20 @@ Parts that appear only in ``nets`` are expected parts too.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation, localcontext
 import math
+import re
 
 import yaml
 
 from .model import LoadError, decode_input, norm_net, read_input
+from .values import DEC_CTX, format_decimal
 
 _MAX_INT = 10**18 - 1   # 18 decimal digits: rejects absurd / 4301-digit YAML numerals before int()/str()
+_MAX_FLOAT_EXP = 18
+_MIN_FLOAT_MAG = Decimal("1e-18")
+_MAX_FLOAT_MAG = Decimal("1e18")
+_DECIMAL_FLOAT = re.compile(r"^[+-]?(?:[0-9]+\.[0-9]*|\.[0-9]+|[0-9]+)(?:[eE]([+-]?[0-9]+))?\Z")
 
 
 class SpecError(LoadError):
@@ -84,10 +91,32 @@ class _StrictLoader(yaml.SafeLoader):
         if len(raw) > 64:
             raise yaml.constructor.ConstructorError(
                 None, None, f"oversized float literal ({len(raw)} characters)", node.start_mark)
-        val = super().construct_yaml_float(node)
-        if not math.isfinite(val):
+        m = _DECIMAL_FLOAT.match(raw)
+        if not m:
+            raise yaml.constructor.ConstructorError(
+                None, None, f"unsupported or non-finite float literal {raw!r}; put non-decimal text in quotes", node.start_mark)
+        exp_str = m.group(1)
+        if exp_str is not None and (len(exp_str.lstrip("+-")) > 6 or abs(int(exp_str)) > _MAX_FLOAT_EXP):
+            raise yaml.constructor.ConstructorError(
+                None, None,
+                f"float literal {raw!r} has an out-of-range exponent (supported: 1e-{_MAX_FLOAT_EXP} .. 1e{_MAX_FLOAT_EXP})",
+                node.start_mark,
+            )
+        try:
+            with localcontext(DEC_CTX):
+                val = Decimal(raw)
+        except InvalidOperation as e:
+            raise yaml.constructor.ConstructorError(
+                None, None, f"invalid float literal {raw!r}: {e}", node.start_mark) from e
+        if not val.is_finite():
             raise yaml.constructor.ConstructorError(
                 None, None, f"non-finite float literal {raw!r} is not allowed", node.start_mark)
+        if val != 0 and not (_MIN_FLOAT_MAG <= abs(val) <= _MAX_FLOAT_MAG):
+            raise yaml.constructor.ConstructorError(
+                None, None,
+                f"float literal {raw!r} is outside supported magnitude range (1e-{_MAX_FLOAT_EXP} .. 1e{_MAX_FLOAT_EXP})",
+                node.start_mark,
+            )
         return val
 
 
@@ -142,9 +171,17 @@ def _as_str_or_none(v, where, numbers=True):
         return v
     if isinstance(v, int):
         return _check_int(v, where)
+    if isinstance(v, Decimal):
+        if not v.is_finite():
+            raise SpecError(f"{where}: non-finite number {v!r} is not allowed")
+        if v != 0 and not (_MIN_FLOAT_MAG <= abs(v) <= _MAX_FLOAT_MAG):
+            raise SpecError(f"{where}: number {v!r} is outside supported magnitude range")
+        return format_decimal(v)
     if isinstance(v, float):
         if not math.isfinite(v):
             raise SpecError(f"{where}: non-finite number {v!r} is not allowed")
+        if v != 0.0 and not (1e-18 <= abs(v) <= 1e18):
+            raise SpecError(f"{where}: number {v!r} is outside supported magnitude range")
         return str(v)
     raise SpecError(f"{where}: expected text (or a plain number for a value)")
 
