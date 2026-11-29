@@ -269,6 +269,8 @@ def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
     for r in _sample(refs, cap, rng):
         b = board.clone()
         del b.footprints[r]
+        b.values.pop(r, None)
+        b.descriptions.pop(r, None)
         b.pads = {k: v for k, v in b.pads.items() if k[0] != r}
         add("board_footprint_removed", f"remove footprint {r} from the board", b)
     for k in _sample(numbered, cap, rng):
@@ -279,30 +281,115 @@ def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
 
 
 GENUINE, EQUIVALENT, INVALID = "genuine", "equivalent", "invalid"
-_SYMMETRIC_PREFIXES = ("R", "C", "L", "FB")   # two-terminal parts whose pins are assumed interchangeable (a polarised C is not)
+_SYMMETRIC_PREFIXES = ("R", "C", "L", "FB")   # two-terminal passives eligible for equivalence (polarised parts are never equivalent)
+
+_POLAR_FP = re.compile(
+    r"(?i)(?:^|[:_\-/])CP(?:[_0-9\-]|$)"
+    r"|(?<!un)(?<!non)(?<!non-)polari[sz]ed"
+    r"|tantalum|electrolytic|supercap|niobium"
+    r"|(?:^|[:_\-/])(?:pol|polar|elec)(?:$|[:_\-/])"
+)
+_POLAR_TEXT = re.compile(
+    r"(?i)(?<!un)(?<!non)(?<!non-)\bpolari[sz]ed\b"
+    r"|\btantalum\b|\btant\b|\belectrolytic\b|\bal-?elec\b|\bsupercap\b|\bpolar\b|\bniobium\b"
+)
+_POLAR_LIBPART = re.compile(r"(?i)^(?:C_Polari[sz]ed|CP(?:[0-9_]|$))")
+
+_NONPOLAR_FP = re.compile(
+    r"(?i)(?:^|[:_\-/])C_(?:0\d0\d|1\d0\d|2\d0\d|Disc|Rect|Axial|Radial|Trimmer|Film|Ceramic|MLCC)"
+    r"|(?:^|[:_\-/])(?:MLCC|Ceramic|Film)(?:$|[:_\-/])"
+    r"|\bunpolari[sz]ed\b|\bnon-?polari[sz]ed\b"
+)
+_NONPOLAR_TEXT = re.compile(
+    r"(?i)\bunpolari[sz]ed\b|\bnon-?polari[sz]ed\b|\bceramic\b|\bmlcc\b|\bfilm\b"
+    r"|\bnp0\b|\bc0g\b|\bx7r\b|\bx5r\b|\bx7s\b|\bx8r\b"
+)
+_NONPOLAR_LIBPART = re.compile(r"(?i)^C(?:_Small)?\Z")
 
 
-_POLAR_FP = re.compile(r"(?i)(^|[:_])CP[_0-9]|polari[sz]ed|tantalum|electrolytic|_Pol\b")
+def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec | None, ref: str) -> tuple[bool, str]:
+    """Decide electrically whether swapping the two terminals of ``ref`` is equivalent.
 
-
-def _two_terminal_passive(design: Design, ref: str) -> bool:
-    """A non-polarised two-terminal R, C, L or FB: its two pins are electrically interchangeable. A capacitor whose
-    footprint name says polarised / tantalum / electrolytic / ``CP_`` is excluded; a polarised capacitor with an
-    ordinary-looking footprint cannot be recognised here and would be wrongly called equivalent (listed by name)."""
+    Returns ``(is_equivalent, reason)``.
+    - Only two-terminal R, C, L, FB parts can ever be equivalent (diodes, LEDs, ICs, connectors, etc. are always genuine).
+    - Polarity is decided from ALL available evidence: netlist footprint / value / description / libpart,
+      board footprint / value / description, and spec polarity / footprint / value.
+    - When any evidence indicates polarity, or evidence conflicts, or a capacitor lacks positive non-polarised
+      evidence, the swap is classified as genuine with an explicit reason.
+    """
     prefix = re.match(r"[A-Za-z]*", ref).group(0).upper()
-    if prefix not in _SYMMETRIC_PREFIXES or len({p for (r, p) in design.pins if r == ref}) != 2:
-        return False
+    if prefix not in _SYMMETRIC_PREFIXES:
+        return False, ""
+    design_pins = {p for (r, p) in design.pins if r == ref}
+    if len(design_pins) != 2:
+        return False, ""
+    if board is not None and ref in board.footprints:
+        board_pads = {n for (r, n) in board.pads if r == ref}
+        if len(board_pads) != 2 or board_pads != design_pins:
+            return False, ""
+
+    polar: list[str] = []
+    nonpolar: list[str] = []
+
+    def check_fp(src: str, fp: str | None) -> None:
+        if not fp:
+            return
+        if _POLAR_FP.search(fp):
+            polar.append(f"{src} footprint {fp!r}")
+        elif _NONPOLAR_FP.search(fp):
+            nonpolar.append(f"{src} footprint {fp!r}")
+
+    def check_text(src: str, txt: str | None) -> None:
+        if not txt:
+            return
+        if _POLAR_TEXT.search(txt):
+            polar.append(f"{src} {txt!r}")
+        if _NONPOLAR_TEXT.search(txt):
+            nonpolar.append(f"{src} {txt!r}")
+
     part = design.parts.get(ref)
-    return not (prefix == "C" and part is not None and part.footprint and _POLAR_FP.search(part.footprint))
+    if part is not None:
+        check_fp("netlist", part.footprint)
+        check_text("netlist value", part.value)
+        check_text("netlist description", part.description)
+        if part.libpart:
+            if _POLAR_LIBPART.match(part.libpart):
+                polar.append(f"netlist symbol {part.libpart!r}")
+            elif _NONPOLAR_LIBPART.match(part.libpart):
+                nonpolar.append(f"netlist symbol {part.libpart!r}")
+
+    if board is not None:
+        check_fp("board", board.footprints.get(ref))
+        check_text("board value", board.values.get(ref))
+        check_text("board description", board.descriptions.get(ref))
+
+    if spec is not None:
+        if ref in spec.polarized:
+            if spec.polarized[ref]:
+                polar.append("spec polarized=true")
+            else:
+                nonpolar.append("spec polarized=false")
+        sp_part = spec.parts.get(ref)
+        if sp_part is not None:
+            check_fp("spec", sp_part.get("footprint"))
+            check_text("spec value", sp_part.get("value"))
+
+    if polar:
+        if nonpolar:
+            return False, f"polarity evidence for {ref} conflicts ({'; '.join(polar)} vs {'; '.join(nonpolar)}); treated as genuine"
+        return False, f"{ref} is polarised ({'; '.join(polar)})"
+    if prefix == "C" and not nonpolar:
+        return False, f"missing polarity evidence for capacitor {ref}; treated as genuine"
+    return True, ""
 
 
-def classify_mutant(design: Design, board: Board | None, m: Mutant) -> tuple:
+def classify_mutant(design: Design, board: Board | None, m: Mutant, spec: Spec | None = None) -> tuple:
     """(classification, reason) for one mutant. The classification is electrical and does not depend on any check.
 
     invalid     the mutation did not change the model it claims to change;
     equivalent  a ``pin_swap`` (or the matching ``pad_swap``) of the two pins of a non-polarised two-terminal R, C, L or FB:
-                the circuit is the same, so the mutant is not a fault. (The polarity test is by footprint name only; a
-                polarised capacitor that looks ordinary would be mislabelled, which is why equivalents are listed by name.)
+                the circuit is the same, so the mutant is not a fault. Polarity is checked across all available evidence
+                (netlist, board, value/description and spec); conflicts or missing evidence on capacitors are treated as genuine.
     genuine     every other change, including a swap that keeps the partition into nets on a multi-pin or polarised part.
     Equivalent and invalid mutants are listed and left out of the score; an equivalent mutant that the (pin-specific)
     checks flag is reported as a false alarm, not as a detection.
@@ -312,25 +399,29 @@ def classify_mutant(design: Design, board: Board | None, m: Mutant) -> tuple:
             return INVALID, "the mutation left the netlist model unchanged"
         if m.operator == "pin_swap":
             ref = next(p[0] for p in m.design.pins if m.design.pins[p] != design.pins.get(p))
-            if _two_terminal_passive(design, ref):
+            ok, reason = _assess_passive_equivalence(design, board, spec, ref)
+            if ok:
                 return EQUIVALENT, f"swap of the two pins of two-terminal part {ref}: the circuit is the same"
+            return GENUINE, reason
     elif m.board is not None and board is not None:
         if m.board.pads == board.pads and m.board.footprints == board.footprints:
             return INVALID, "the mutation left the board model unchanged"
         if m.operator == "pad_swap":
             ref = next(k[0] for k in board.pads if m.board.pads.get(k) != board.pads[k])
-            if _two_terminal_passive(design, ref):
+            ok, reason = _assess_passive_equivalence(design, board, spec, ref)
+            if ok:
                 return EQUIVALENT, f"swap of the two pads of two-terminal part {ref}: the circuit is the same"
+            return GENUINE, reason
     return GENUINE, ""
 
 
-def generate(design: Design, board: Board | None, seed: int = 0, cap: int = 60) -> list:
+def generate(design: Design, board: Board | None, seed: int = 0, cap: int = 60, spec: Spec | None = None) -> list:
     ms = netlist_mutants(design, seed, cap)
     if board is not None:
         ms += board_mutants(design, board, seed, cap)
     counters: dict = {}
     for m in ms:
-        m.classification, m.reason = classify_mutant(design, board, m)
+        m.classification, m.reason = classify_mutant(design, board, m, spec=spec)
         counters[m.operator] = counters.get(m.operator, 0) + 1
         m.id = f"{m.operator}-{counters[m.operator]:03d}"
     return ms
@@ -351,7 +442,7 @@ def run_mutation(spec: Spec, design: Design, board: Board | None, seed: int = 0,
                     "skipped_pads": [f"{r}.{n} ({c} physical pads share the number)" for r, n, c in board_skipped(board)] if board is not None else []}
     if base:
         return result
-    for m in generate(design, board, seed, cap):
+    for m in generate(design, board, seed, cap, spec=spec):
         fs = evaluate(spec, design, board, m, compare_net_names)
         result["mutants"].append({"id": m.id, "operator": m.operator, "description": m.description,
                                   "detected": bool(fs), "finding_kinds": sorted({f.kind for f in fs}),

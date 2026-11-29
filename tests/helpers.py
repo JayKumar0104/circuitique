@@ -51,11 +51,28 @@ def make_pcb(footprints, version="20260206", legacy=False):
 
 def serialize_design(design):
     """Render an in-memory ``Design`` back to a KiCad s-expression netlist so mutants can be re-parsed."""
-    parts = {r: (p.value or "", p.footprint or "") for r, p in sorted(design.parts.items())}
+    out = [f'(export (version "E") (design (source "x.kicad_sch") (tool {q(design.tool or "Eeschema 10.0.8")})) (components']
+    for ref, p in sorted(design.parts.items()):
+        ls = ""
+        if p.libpart is not None or p.description is not None:
+            parts_ls = ['(lib "L")']
+            if p.libpart is not None:
+                parts_ls.append(f"(part {q(p.libpart)})")
+            if p.description is not None:
+                parts_ls.append(f"(description {q(p.description)})")
+            ls = " (libsource " + " ".join(parts_ls) + ")"
+        out.append(f"(comp (ref {q(ref)}) (value {q(p.value or '')}) (footprint {q(p.footprint or '')}){ls})")
+    out.append(") (nets")
     nets = {}
     for (ref, pin), raw in sorted(design.pins.items()):
         nets.setdefault(raw, []).append((ref, pin))
-    return make_net(parts, nets, tool=design.tool or "Eeschema 10.0.8")
+    for i, (name, nodes) in enumerate(nets.items(), 1):
+        out.append(f'(net (code {q(str(i))}) (name {q(name)}) (class "Default")')
+        for ref, pin in nodes:
+            out.append(f'(node (ref {q(ref)}) (pin {q(pin)}) (pintype "passive"))')
+        out.append(")")
+    out.append("))")
+    return "\n".join(out)
 
 
 def serialize_board(board):

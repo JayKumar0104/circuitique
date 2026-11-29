@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .model import Design, LoadError, Part, decode_input, read_input
 from .reader import NetRegistry, one, parse_nonneg_int, text
-from .sexp import ParseError, find, parse
+from .sexp import ParseError, find, parse, uq
 
 
 def load_netlist(path: str, data: bytes | None = None) -> Design:
@@ -43,7 +43,33 @@ def parse_netlist(text_: str) -> Design:
         if ref in d.parts:
             raise LoadError(f"duplicate reference {ref} in netlist")
         fp = text(comp, "footprint", f"component {ref}")
-        d.parts[ref] = Part(ref, text(comp, "value", f"component {ref}"), fp if fp else None)
+        val = text(comp, "value", f"component {ref}")
+        libpart = None
+        descs: list[str] = []
+        ls = one(comp, "libsource", f"component {ref}")
+        if ls is not None:
+            libpart = text(ls, "part", f"component {ref} libsource") or None
+            ls_desc = text(ls, "description", f"component {ref} libsource")
+            if ls_desc:
+                descs.append(ls_desc)
+        fields_sec = one(comp, "fields", f"component {ref}")
+        if fields_sec is not None:
+            for fld in find(fields_sec, "field"):
+                fname = text(fld, "name", f"component {ref} field")
+                if fname is not None and fname.lower() == "description" and len(fld) >= 3:
+                    if not isinstance(fld[2], str):
+                        raise LoadError(f"component {ref}: malformed Description field value")
+                    fval = uq(fld[2])
+                    if fval and fval not in descs:
+                        descs.append(fval)
+        for prop in find(comp, "property"):
+            pname = text(prop, "name", f"component {ref} property")
+            if pname is not None and pname.lower() == "description":
+                pval = text(prop, "value", f"component {ref} property Description")
+                if pval and pval not in descs:
+                    descs.append(pval)
+        desc = "; ".join(descs) if descs else None
+        d.parts[ref] = Part(ref, val, fp if fp else None, description=desc, libpart=libpart)
     codes: set[int] = set()
     net_reg = NetRegistry("netlist")
     for n, net in enumerate(find(nets, "net"), 1):

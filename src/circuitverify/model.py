@@ -46,6 +46,8 @@ class Part:
     ref: str
     value: str | None = None
     footprint: str | None = None
+    description: str | None = None
+    libpart: str | None = None
 
 
 @dataclass
@@ -83,6 +85,8 @@ class Board:
     footprints: dict = field(default_factory=dict)  # ref -> footprint id (library:name)
     pads: dict = field(default_factory=dict)        # (ref, pad number) -> list of raw net names (None = no net)
     version: str | None = None
+    values: dict = field(default_factory=dict)       # ref -> board Value text (when present)
+    descriptions: dict = field(default_factory=dict) # ref -> board Description text (when present)
 
     def clone(self) -> "Board":
         return copy.deepcopy(self)

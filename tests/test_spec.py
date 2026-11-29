@@ -200,3 +200,18 @@ def test_reported_malformed_specs_exit_2_without_traceback(tmp_path, capsys):
         s.write_text(body)
         assert main(["check", str(s), str(n)]) == 2
         assert "error:" in capsys.readouterr().err
+
+
+# ---- Class 6: optional polarized / polarised boolean field on spec parts
+
+def test_spec_polarized_field_accepted_and_validated(tmp_path):
+    sp = _load(tmp_path, "nets:\n  A: [C1.1, C2.1]\nparts:\n  C1: {value: 10uF, polarized: true}\n  C2: {polarised: false}\n")
+    assert sp.polarized == {"C1": True, "C2": False}
+    assert sp.parts["C1"] == {"value": "10uF", "footprint": None}
+    for bad in (
+        "nets:\n  A: [C1.1]\nparts:\n  C1: {polarized: 'true'}\n",
+        "nets:\n  A: [C1.1]\nparts:\n  C1: {polarized: 1}\n",
+        "nets:\n  A: [C1.1]\nparts:\n  C1: {polarized: true, polarised: false}\n",
+    ):
+        with pytest.raises(SpecError):
+            _load(tmp_path, bad)
