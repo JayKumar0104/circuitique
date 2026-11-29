@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Privacy / licensing scan of the tracked working tree and of the whole git repository (every commit diff, commit
-message including trailers, author / committer field, file name, ref name, and unreachable object).
+"""Privacy / licensing scan of the tracked working tree and of the whole git repository (every commit header and
+message including trailers, every blob and path reachable from every ref including branches, tags and notes,
+every annotated tag object, every ref name, and every unreachable object).
 
 Usage: python tools/release_scan.py [--term TEXT ...] [--allow-email ADDR ...] [--show-text]
 
@@ -8,8 +9,11 @@ Nothing identifying is stored in this file. Local identifiers (user name, home-d
 the machine the scan runs on and searched for; further private terms can be given with --term or the environment
 variable CIRCUITVERIFY_SCAN_TERMS (comma separated). The only e-mail addresses accepted are the Anthropic no-reply
 address, the GitHub no-reply form "<digits>+<handle>@users.noreply.github.com" (the documented commit identity) and
-addresses given with --allow-email. The one accepted trailer line is "Co-Authored-By: Claude <model> <noreply@anthropic.com>";
-every other trailer is scanned like any other text.
+addresses given with --allow-email. The only accepted attribution trailer lines are exact Claude / Gemini co-author
+trailers; every other trailer is scanned like any other text.
+
+Objects are read directly from Git via ``git cat-file --batch`` (no printable in-band record delimiters), so text
+inside commit messages such as ``@@DIFF`` or ``@@MSG`` can never evade scanning.
 
 Output: per scope and group, the number of hits and the distinct (location, pattern) pairs. Text of a hit is printed only
 with --show-text (so the output can be pasted into a report without reproducing private content). Exit code 1 if any hit
@@ -18,6 +22,7 @@ match its own patterns.
 """
 import argparse
 import getpass
+import io
 import os
 import re
 import socket
@@ -38,11 +43,41 @@ GROUPS = {
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 ANTHROPIC = "noreply@anthropic.com"
 GITHUB_NOREPLY = re.compile(r"^\d+\+[A-Za-z0-9-]+@users\.noreply\.github\.com$")
-ATTRIBUTION = re.compile(r"^Co-Authored-By: Claude [A-Za-z0-9. ]+ <noreply@anthropic\.com>$")
+ATTRIBUTION = re.compile(
+    r"^Co-Authored-By: (?:Claude [A-Za-z0-9. ]+ <noreply@anthropic\.com>|Gemini [A-Za-z0-9. ]+ <noreply@google\.com>)$"
+)
 
 
 def git(*a, check=True):
-    return subprocess.run(["git", *a], capture_output=True, text=True, errors="replace", check=check).stdout
+    return subprocess.run(["git", "-c", "core.quotepath=false", *a], capture_output=True, text=True, errors="replace", check=check).stdout
+
+
+def git_bytes(*a, input_bytes=None, check=True):
+    return subprocess.run(["git", "-c", "core.quotepath=false", *a], input=input_bytes, capture_output=True, check=check).stdout
+
+
+def cat_objects(shas):
+    """Fetch raw ``(sha, kind, payload_bytes)`` tuples for ``shas`` using ``git cat-file --batch``."""
+    unique = list(dict.fromkeys(shas))
+    if not unique:
+        return []
+    req = ("\n".join(unique) + "\n").encode("ascii")
+    raw = git_bytes("cat-file", "--batch", input_bytes=req, check=False)
+    buf = io.BytesIO(raw)
+    out = []
+    while True:
+        hdr = buf.readline()
+        if not hdr:
+            break
+        parts = hdr.rstrip(b"\r\n").split()
+        if len(parts) == 3:
+            sha = parts[0].decode("ascii", errors="replace")
+            kind = parts[1].decode("ascii", errors="replace")
+            size = int(parts[2])
+            payload = buf.read(size)
+            buf.read(1)  # trailing LF
+            out.append((sha, kind, payload))
+    return out
 
 
 def local_terms(extra):
@@ -75,47 +110,120 @@ class Scanner:
                 if m not in self.allow and not GITHUB_NOREPLY.match(m):
                     self.hits.setdefault(scope, {}).setdefault("e-mail addresses", []).append((loc, i, "email", m))
 
+    def payload(self, scope, loc, raw_bytes, skip_attribution=False):
+        try:
+            text = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            self.unreadable(scope, loc)
+            text = raw_bytes.decode("utf-8", errors="replace")
+        self.text(scope, loc, text, skip_attribution=skip_attribution)
+
     def unreadable(self, scope, loc):
         self.hits.setdefault(scope, {}).setdefault("binary / unreadable files", []).append((loc, 0, "", ""))
 
 
 def scan_tree(sc):
     scope = "HEAD tree (tracked files, as on disk)"
-    for f in git("ls-files").splitlines():
+    raw = git_bytes("ls-files", "-z")
+    files = [p.decode("utf-8", errors="surrogateescape") for p in raw.split(b"\x00") if p]
+    for f in files:
         sc.text(scope, f"file name {f}", f)
         try:
-            with open(f, encoding="utf-8") as fh:
-                sc.text(scope, f, fh.read())
-        except (UnicodeDecodeError, OSError):
+            with open(f, "rb") as fh:
+                data = fh.read()
+        except OSError:
             sc.unreadable(scope, f)
+            continue
+        sc.payload(scope, f, data)
+
+
+def _scan_commit_bytes(sc, scope, label, raw_bytes):
+    text = raw_bytes.decode("utf-8", errors="replace")
+    header, _, msg = text.partition("\n\n")
+    sc.text(scope, f"{label} header", header)
+    sc.text(scope, f"{label} message", msg, skip_attribution=True)
 
 
 def scan_history(sc):
     scope = "history (all refs)"
-    fmt = "@@COMMIT %h%n@@AUTHOR %an <%ae>%n@@COMMITTER %cn <%ce>%n@@MSG%n%B@@DIFF"
-    for h in git("rev-list", "--all").split():
-        out = git("show", "--no-color", "--first-parent", f"--format={fmt}", h)
-        head, _, rest = out.partition("@@DIFF")
-        short = head.split("\n", 1)[0].replace("@@COMMIT ", "").strip()
-        meta, _, msg = head.partition("@@MSG\n")
-        sc.text(scope, f"commit {short} author/committer", meta)
-        sc.text(scope, f"commit {short} message", msg, skip_attribution=True)
-        added = "\n".join(l[1:] for l in rest.splitlines() if l.startswith("+") and not l.startswith("+++"))
-        sc.text(scope, f"commit {short} diff", added)
-        for name in git("show", "--no-color", "--name-only", "--format=", h).splitlines():
-            sc.text(scope, f"commit {short} file name", name)
-    for ref in git("for-each-ref", "--format=%(refname)").splitlines() + git("tag", "-l").splitlines():
+    scanned_shas = set()
+
+    # 1. All ref names and annotated tag objects (including nested annotated tags)
+    tag_labels = {}   # tag sha -> label
+    tag_queue = []
+    for line in git("for-each-ref", "--format=%(objecttype) %(objectname) %(refname)").splitlines():
+        parts = line.split(" ", 2)
+        if len(parts) != 3:
+            continue
+        kind, sha, ref = parts
         sc.text(scope, "ref name", ref)
-    # annotated tags: the tag object (tagger, message) is not a commit, so rev-list does not reach it; notes refs are
-    # ordinary commits and are covered by rev-list --all above
-    for line in git("for-each-ref", "--format=%(objecttype) %(refname)", "refs/tags").splitlines():
-        kind, _, ref = line.partition(" ")
         if kind == "tag":
-            sc.text(scope, f"annotated {ref.replace('refs/', '', 1)}", git("cat-file", "tag", ref, check=False))
+            tag_labels[sha] = f"annotated {ref.replace('refs/', '', 1)}"
+            tag_queue.append(sha)
+
+    while tag_queue:
+        batch = [s for s in tag_queue if s not in scanned_shas]
+        tag_queue = []
+        for sha, kind, payload in cat_objects(batch):
+            scanned_shas.add(sha)
+            if kind == "tag":
+                label = tag_labels.get(sha, f"annotated tag {sha[:7]}")
+                sc.payload(scope, label, payload)
+                # Follow nested tag -> tag chains if present
+                text = payload.decode("utf-8", errors="replace")
+                hdr, _, _ = text.partition("\n\n")
+                target_sha, target_type = None, None
+                for hline in hdr.splitlines():
+                    if hline.startswith("object "):
+                        target_sha = hline.split(" ", 1)[1].strip()
+                    elif hline.startswith("type "):
+                        target_type = hline.split(" ", 1)[1].strip()
+                if target_type == "tag" and target_sha and target_sha not in scanned_shas:
+                    tag_labels.setdefault(target_sha, f"nested tag {target_sha[:7]}")
+                    tag_queue.append(target_sha)
+
+    # 2. All objects (commits, blobs, tags) and paths reachable from EVERY ref (branches, tags, notes, etc.)
+    obj_shas = []
+    obj_paths = {}
+    seen_paths = set()
+    for line in git("rev-list", "--all", "--objects").splitlines():
+        if not line:
+            continue
+        sha, _, path = line.partition(" ")
+        if path and path not in seen_paths:
+            seen_paths.add(path)
+            sc.text(scope, f"history path {path}", path)
+        if sha not in scanned_shas:
+            obj_shas.append(sha)
+            if path and sha not in obj_paths:
+                obj_paths[sha] = path
+
+    for sha, kind, payload in cat_objects(obj_shas):
+        scanned_shas.add(sha)
+        short = sha[:7]
+        if kind == "commit":
+            _scan_commit_bytes(sc, scope, f"commit {short}", payload)
+        elif kind == "blob":
+            path = obj_paths.get(sha, "")
+            loc = f"blob {short} ({path})" if path else f"blob {short}"
+            sc.payload(scope, loc, payload)
+        elif kind == "tag":
+            sc.payload(scope, f"annotated tag {short}", payload)
+
+    # 3. All unreachable objects (blobs, commits, tags)
+    unreach = []
     for line in git("fsck", "--unreachable", "--no-reflogs", "--no-progress", check=False).splitlines():
         parts = line.split()
         if len(parts) == 3 and parts[0] == "unreachable" and parts[1] in ("blob", "commit", "tag"):
-            sc.text(scope, f"unreachable {parts[1]} {parts[2][:7]}", git("cat-file", "-p", parts[2], check=False))
+            if parts[2] not in scanned_shas:
+                unreach.append(parts[2])
+    for sha, kind, payload in cat_objects(unreach):
+        scanned_shas.add(sha)
+        short = sha[:7]
+        if kind == "commit":
+            _scan_commit_bytes(sc, scope, f"unreachable commit {short}", payload)
+        elif kind in ("blob", "tag"):
+            sc.payload(scope, f"unreachable {kind} {short}", payload)
 
 
 def main(argv=None):
@@ -145,7 +253,8 @@ def main(argv=None):
                     print(f"      {loc}:{i} [{label}]" + (f" {line}" if a.show_text else ""))
             if hits and grp != "other URLs":
                 bad += 1
-    print("files tracked:", len(git("ls-files").splitlines()), " commits:", len(git("rev-list", "--all").splitlines()),
+    tracked = [p for p in git_bytes("ls-files", "-z").split(b"\x00") if p]
+    print("files tracked:", len(tracked), " commits:", len(git("rev-list", "--all").splitlines()),
           " local terms searched:", len(sc.groups["local identifiers"]))
     return 1 if bad else 0
 
