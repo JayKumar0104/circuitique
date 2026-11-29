@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from .model import LoadError
+from .model import LoadError, norm_net
 
 
 class SpecError(LoadError):
@@ -87,6 +87,12 @@ def parse_spec(data) -> Spec:
     seen: dict = {}
     for name, pins in data["nets"].items():
         name = _key(name, "nets")
+        shown = norm_net(name)
+        if shown is None:
+            raise SpecError(f"net name {name!r} is empty or begins with 'unconnected-', which means 'no net'")
+        if shown in sp.nets:
+            raise SpecError(f"net names {name!r} and {shown!r} are the same net name once a leading '/' is removed")
+        name = shown   # normalised exactly like the netlist's names
         if not isinstance(pins, list) or not pins:
             raise SpecError(f"net {name}: expected a non-empty list of REF.PIN")
         lst = []

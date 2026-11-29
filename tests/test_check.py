@@ -224,3 +224,74 @@ def test_run_checks_combines():
     nets["unconnected-(C1-Pad1)"] = [("C1", "1")]
     fs = run_checks(SP, parse_netlist(make_net(PARTS, nets)), board(fp))
     assert "missing_pin" in kinds(fs) and "pad_net_mismatch" in kinds(fs)
+
+
+# ---- Review A3: net identity, name normalisation, singleton merges
+
+def _spec(nets, **opt):
+    return parse_spec({"nets": nets, "options": opt} if opt else {"nets": nets})
+
+
+def test_distinct_nets_a_and_slash_a_are_rejected_not_merged_by_normalisation():
+    """Spec A: [U1.1, U2.1] used to PASS against two different net records named A and /A."""
+    from circuitverify.model import LoadError
+    parts = {"U1": ("x", ""), "U2": ("x", "")}
+    with pytest.raises(LoadError, match="ambiguous"):
+        parse_netlist(make_net(parts, {"A": [("U1", "1")], "/A": [("U2", "1")]}))
+
+
+def test_two_net_records_with_one_name_or_one_code_are_rejected():
+    from circuitverify.model import LoadError
+    parts = {"U1": ("x", ""), "U2": ("x", "")}
+    txt = make_net(parts, {"A": [("U1", "1")], "B": [("U2", "1")]})
+    with pytest.raises(LoadError, match="more than one"):
+        parse_netlist(txt.replace('(name "B")', '(name "A")'))
+    with pytest.raises(LoadError, match="code"):
+        parse_netlist(txt.replace('(code "2")', '(code "1")'))
+
+
+def test_spec_names_are_normalised_like_netlist_names():
+    nets = {"/A": [("R1", "1"), ("R2", "1")], "GND": [("R1", "2")]}
+    parts = {"R1": ("1k", ""), "R2": ("1k", "")}
+    spec = _spec({"/A": ["R1.1", "R2.1"], "GND": ["R1.2"]}, compare_net_names=True)
+    assert check_design(spec, parse_netlist(make_net(parts, nets))) == []
+    spec2 = _spec({"A": ["R1.1", "R2.1"], "GND": ["R1.2"]}, compare_net_names=True)
+    assert check_design(spec2, parse_netlist(make_net(parts, nets))) == []
+
+
+def test_spec_names_that_collide_after_normalisation_are_rejected():
+    from circuitverify.model import LoadError
+    with pytest.raises(LoadError):
+        _spec({"A": ["R1.1"], "/A": ["R2.1"]})
+    with pytest.raises(LoadError):
+        _spec({"unconnected-x": ["R1.1"]})
+
+
+def test_complete_singleton_spec_net_merged_into_a_larger_net_is_a_merge():
+    parts = {"R1": ("1k", ""), "R2": ("1k", ""), "R3": ("1k", "")}
+    spec = _spec({"X": ["R1.1"], "Y": ["R2.1", "R3.1"]})
+    nets = {"Y": [("R1", "1"), ("R2", "1"), ("R3", "1")]}
+    fs = check_design(spec, parse_netlist(make_net(parts, nets)))
+    assert kinds(fs) == ["merged_nets"] and fs[0].items == ["X", "Y"]
+
+
+def test_one_pin_of_a_larger_net_moving_is_still_moved_pin():
+    parts = {"R1": ("1k", ""), "R2": ("1k", ""), "R3": ("1k", "")}
+    spec = _spec({"X": ["R1.1", "R2.1"], "Y": ["R3.1"], "Z": ["R3.2"]})
+    nets = {"X": [("R1", "1")], "Y": [("R3", "1"), ("R2", "1")], "Z": [("R3", "2")]}
+    assert kinds(check_design(spec, parse_netlist(make_net(parts, nets)))) == ["moved_pin"]
+
+
+def test_fragment_of_a_split_that_joins_a_larger_net_is_reported_as_moved_pins_and_fails():
+    parts = {f"R{i}": ("1k", "") for i in range(1, 8)}
+    spec = _spec({"S": ["R1.1", "R2.1", "R3.1", "R4.1"], "T": ["R5.1", "R6.1", "R7.1"]})
+    nets = {"S": [("R1", "1"), ("R2", "1")], "T": [("R3", "1"), ("R4", "1"), ("R5", "1"), ("R6", "1"), ("R7", "1")]}
+    fs = check_design(spec, parse_netlist(make_net(parts, nets)))
+    assert kinds(fs) == ["moved_pin", "moved_pin"] and sorted(f.items[0] for f in fs) == ["R3.1", "R4.1"]
+
+
+def test_board_pad_names_are_normalised_like_netlist_names():
+    fp = {"R1": (R, {"1": "A", "2": "GND"}), "R2": (R, {"1": "/A", "2": "GND"})}
+    nets = {"/A": [("R1", "1"), ("R2", "1")], "GND": [("R1", "2"), ("R2", "2")]}
+    d = parse_netlist(make_net({"R1": ("1k", R), "R2": ("1k", R)}, nets))
+    assert check_board(_spec({"A": ["R1.1", "R2.1"], "GND": ["R1.2", "R2.2"]}), d, parse_pcb(make_pcb(fp))) == []

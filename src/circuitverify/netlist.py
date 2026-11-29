@@ -1,7 +1,7 @@
 """Read a KiCad s-expression netlist (.net, as written by `kicad-cli sch export netlist --format kicadsexpr`)."""
 from __future__ import annotations
 
-from .model import Design, LoadError, Part
+from .model import Design, LoadError, Part, norm_net
 from .reader import one, text
 from .sexp import ParseError, find, parse
 
@@ -38,8 +38,25 @@ def parse_netlist(text_: str) -> Design:
             raise LoadError(f"duplicate reference {ref} in netlist")
         fp = text(comp, "footprint", f"component {ref}")
         d.parts[ref] = Part(ref, text(comp, "value", f"component {ref}"), fp if fp else None)
+    codes: set = set()
+    raw_names: set = set()
+    display: dict = {}   # display name (leading '/' stripped) -> the raw name that owns it
     for n, net in enumerate(find(nets, "net"), 1):
         name = text(net, "name", f"net #{n}", required=True)
+        code = text(net, "code", f"net {name!r}")
+        if code is not None:
+            if code in codes:
+                raise LoadError(f"net code {code!r} is used by more than one net record")
+            codes.add(code)
+        shown = norm_net(name)
+        if shown is not None:
+            if name in raw_names:
+                raise LoadError(f"net name {name!r} is used by more than one net record")
+            if shown in display:
+                raise LoadError(f"ambiguous net names {display[shown]!r} and {name!r}: two different nets would be called {shown!r} "
+                                f"once the leading '/' is removed, so they cannot be compared by name")
+            raw_names.add(name)
+            display[shown] = name
         for node in find(net, "node"):
             ref = text(node, "ref", f"node in net {name!r}", required=True)
             pin = text(node, "pin", f"node in net {name!r}", required=True)

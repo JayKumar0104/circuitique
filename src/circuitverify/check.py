@@ -89,10 +89,11 @@ def check_design(spec: Spec, design: Design, compare_net_names: bool | None = No
 
     common = sorted(set(spec_pin) & set(act_pin))
     groups: dict = {}      # actual net -> spec net -> set(pins)
-    spec_count: dict = {}  # spec net -> number of common pins
+    spec_count: dict = {}  # spec net -> number of its pins that are compared (parts present, not ignored)
+    for n in spec_pin.values():
+        spec_count[n] = spec_count.get(n, 0) + 1
     for p in common:
         groups.setdefault(act_pin[p], {}).setdefault(spec_pin[p], set()).add(p)
-        spec_count[spec_pin[p]] = spec_count.get(spec_pin[p], 0) + 1
 
     def dominant(anet):
         g = groups[anet]
@@ -108,7 +109,7 @@ def check_design(spec: Spec, design: Design, compare_net_names: bool | None = No
         for s in sorted(g):
             if s == own:
                 continue
-            if len(g[s]) == spec_count[s] and spec_count[s] >= 2:
+            if len(g[s]) == spec_count[s]:   # the whole spec net, even a single pin, joined another net
                 merged.append(s)
             else:
                 moved.extend((p, s) for p in sorted(g[s]))
