@@ -45,4 +45,4 @@ Short hashes are as of this run. Each category lists the commits whose added lin
 
 ## Functional checks
 
-See [TEST_RESULTS.md](TEST_RESULTS.md): fresh-environment installs and the full suite (347 / 349 passed, 1 skipped; see TEST_RESULTS) on Python 3.12, 3.13 and 3.14 at 0.1.0 (3.10 and 3.11 at the earlier suite only); quick-start commands from the installed console script; wheel and sdist contents (and the `MANIFEST.in` fix); `regenerate.sh` with `kicad-cli` 10.0.8. `.github/workflows/test.yml` is written but has not been run on GitHub.
+See [TEST_RESULTS.md](TEST_RESULTS.md): fresh-environment installs and the full suite (349 passed, 1 skipped) on Python 3.12, 3.13 and 3.14 at 0.1.0 (3.10 and 3.11 at the earlier suite only); quick-start commands from the installed console script; wheel and sdist contents (and the `MANIFEST.in` fix); `regenerate.sh` with `kicad-cli` 10.0.8. `.github/workflows/test.yml` is written but has not been run on GitHub.

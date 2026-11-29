@@ -3,7 +3,7 @@
 Results of running the test suite and the mutation test on the bundled example. They describe the tool exercised on synthetic fixtures and one small example design; they say nothing about any hardware. The suite was extended after the independent review of 2026-11-28 (commits beginning "Review") and again after its targeted re-review (commits beginning "Re-review"); each finding has regression tests.
 
 - Date: 2026-11-28 (local time)
-- Package version: **0.1.0**. Code state tested: the commit that precedes this file's update (`5dc39f3`; documentation-only commits follow it)
+- Package version: **0.1.0**. Code state tested: the commit `Re-review A9: classify equivalence electrically, not by detection` (documentation-only commits may follow it)
 - Platform: macOS, KiCad 10.0.8 installed (used to create the example and in the optional regeneration test)
 - Python versions **actually tested at 0.1.0** (a fresh virtual environment each, `pip install ".[dev]"` from a clean local clone, `circuitverify --version` printing `circuitverify 0.1.0`, then the full suite): **3.12.14, 3.13.9, 3.14.7**, all `347 passed, 1 skipped` at commit `5dc39f3` (before the last classification change); the final 349-test suite was run on Python 3.13.9 only. Python 3.10 and 3.11 were not available for this last run; they passed the previous suite (`299 passed, 1 skipped`, 3.10.22 and 3.11.18, before the re-review fixes) and have **not** been re-run at 0.1.0. The GitHub Actions workflow lists 3.10-3.13 but has **not been run** anywhere.
 
