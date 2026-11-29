@@ -30,7 +30,7 @@ A net is a set of pins that are electrically common. `check` compares the **part
 | Finding | Meaning |
 |---|---|
 | `missing_part` / `extra_part` | part in the spec but not the netlist, or the reverse (except `ignore_parts`) |
-| `value_mismatch`, `footprint_mismatch` | stated value or footprint differs (values are compared tolerantly: `4k7` = `4.7k`, `100nF` = `0.1uF`; a footprint with no library prefix in the spec matches on the name part) |
+| `value_mismatch`, `footprint_mismatch` | stated value or footprint differs (values are compared tolerantly: `4k7` = `4.7k`, `100nF` = `0.1uF`; a unit stated on both sides must agree, so `4.7kF` differs from `4.7kΩ`, while `4.7kΩ` equals `4.7k`; numbers beyond 1e-15..1e15 are compared as text; a footprint with no library prefix in the spec matches on the name part) |
 | `missing_pin` | a pin the spec puts on a net is unconnected (open) in the netlist |
 | `extra_pin` | a pin the spec lists nowhere is connected in the netlist |
 | `moved_pin` | a pin is on a different net from the spec's, in a net that belongs to other pins |
@@ -44,7 +44,7 @@ How the differences are labelled is a diagnostic heuristic; the check fails when
 
 Net identity: a netlist whose net records repeat a name or a code, or whose two different nets would both be called `A` once the leading `/` is removed (`A` and `/A`), is rejected as ambiguous (exit 2) instead of being compared. Spec net names are normalised in the same way as netlist names (`/A` and `A` are the same name).
 
-With `--pcb`, the board is compared with the netlist: every numbered pad's net against the netlist's net for that pin (`pad_net_mismatch`, `pad_missing`), footprints present on one side only (`board_missing_part`, `board_extra_part`), and footprint identifiers (`board_footprint_mismatch`). Mounting holes and fiducials, which have no numbered netted pads, are ignored automatically. This is the same idea as KiCad's schematic-parity DRC, applied to files rather than a live project, and stamped with file hashes.
+With `--pcb`, the board is compared with the netlist: every numbered pad's net against the netlist's net for that pin (`pad_net_mismatch`, `pad_missing`), footprints present on one side only (`board_missing_part`, `board_extra_part`), and footprint identifiers (`board_footprint_mismatch`). Exemptions, all tested: a board-only footprint is reported (`board_extra_part`) only if one of its numbered pads carries a net, so mounting holes and fiducials are ignored automatically; a netlist part whose footprint field is empty gets no footprint-identifier comparison; pads without a number are skipped; a part matched by `ignore_parts` is exempt from the board comparison **unless the spec names it** (a specified `U1` missing from the board is reported even with `ignore_parts: ['U*']`); `ignore_pins` exempts the matching pads. This is the same idea as KiCad's schematic-parity DRC, applied to files rather than a live project, and stamped with file hashes.
 
 ## 3. Design identity
 

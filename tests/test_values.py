@@ -23,3 +23,25 @@ def test_parse_value():
     assert parse_value("4k7") == pytest.approx(4700)
     assert parse_value("1uF") == pytest.approx(1e-6)
     assert parse_value("abc") is None
+
+
+# ---- Review A4: explicit units must match; non-finite / absurd numbers are not numbers
+
+@pytest.mark.parametrize("a,b", [("4.7kF", "4.7kΩ"), ("4.7kF", "4.7kohm"), ("10uF", "10uH"), ("10R", "10F"), ("1H", "1F"), ("4.7kΩ", "4.7kF")])
+def test_explicit_different_units_are_not_equal(a, b):
+    assert not values_equal(a, b)
+
+
+@pytest.mark.parametrize("a,b", [("4.7kΩ", "4.7k"), ("10R", "10Ω"), ("10R", "10ohm"), ("100nF", "100n"), ("100nF", "0.1uF"), ("1uH", "1µH")])
+def test_one_sided_or_matching_units_still_match(a, b):
+    assert values_equal(a, b)
+
+
+def test_huge_and_nonfinite_numbers_are_text_not_numbers():
+    huge = "1" + "0" * 319
+    assert parse_value(huge) is None
+    assert not values_equal(huge, "1")
+    assert not values_equal(huge + "k", "1")
+    assert not values_equal("1" + "0" * 40, "1" + "0" * 41)     # beyond any component value: compared as text
+    assert values_equal(huge, huge)                               # identical text is still equal
+    assert parse_value("nan") is None and parse_value("inf") is None

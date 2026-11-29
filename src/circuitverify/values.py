@@ -2,10 +2,12 @@
 
 Deliberately small: exact text (after trimming) always matches; otherwise both sides must
 parse as a number with an optional SI prefix and optional unit and be equal to 9 significant digits.
-Anything that does not parse is compared as text. No unit conversion beyond the SI prefix.
+Anything that does not parse is compared as text. No unit conversion beyond the SI prefix. Units stated on both
+sides (ohm, F, H) must agree; a unit stated on one side only is accepted. Non-finite or absurd magnitudes are text.
 """
 from __future__ import annotations
 
+import math
 import re
 
 _PREFIX = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "": 1.0,
@@ -16,24 +18,43 @@ _PLAIN = re.compile(r"^([0-9]*\.?[0-9]+)\s*([pnuµμmkKMG]?)\s*(ohm|Ohm|OHM|Ω|F
 _RKM = re.compile(r"^([0-9]+)([pnuµμmkKMGR])([0-9]+)$")
 
 
-def parse_value(s: str):
-    """Return a float for values that look like numbers with an SI prefix, else None."""
+_UNIT = {"ohm": "ohm", "Ohm": "ohm", "OHM": "ohm", "Ω": "ohm", "R": "ohm", "F": "F", "f": "F", "H": "H", "h": "H"}
+_LIMITS = (1e-15, 1e15)   # magnitudes outside this range are not component values; such strings are compared as text
+
+
+def parse_quantity(s: str):
+    """Return (number, unit) for values that look like numbers with an SI prefix and an optional unit, else None.
+
+    ``unit`` is "ohm", "F" or "H" when the text states one, else None (``4.7k`` and ``4k7`` state none).
+    Non-finite or absurdly large / small numbers are not quantities (they compare as text).
+    """
     s = s.strip()
     m = _RKM.match(s)
     if m:
-        return float(f"{m.group(1)}.{m.group(3)}") * _PREFIX[m.group(2)]
-    m = _PLAIN.match(s)
-    if m:
-        pre = m.group(2)
-        # "10R" parses as unit R with no prefix; "m" alone with unit F/H is milli, with ohm too
-        return float(m.group(1)) * _PREFIX[pre]
-    return None
+        v, unit = float(f"{m.group(1)}.{m.group(3)}") * _PREFIX[m.group(2)], None
+    else:
+        m = _PLAIN.match(s)
+        if not m:
+            return None
+        v, unit = float(m.group(1)) * _PREFIX[m.group(2)], _UNIT.get(m.group(3))
+    if not math.isfinite(v) or (v != 0 and not _LIMITS[0] <= abs(v) <= _LIMITS[1]):
+        return None
+    return v, unit
+
+
+def parse_value(s: str):
+    """The numeric part of ``parse_quantity``, or None."""
+    q = parse_quantity(s)
+    return None if q is None else q[0]
 
 
 def values_equal(a: str, b: str) -> bool:
+    """Equal text, or equal numbers whose explicitly stated units agree (a unit stated on only one side is allowed)."""
     if a.strip() == b.strip():
         return True
-    fa, fb = parse_value(a), parse_value(b)
-    if fa is None or fb is None:
+    qa, qb = parse_quantity(a), parse_quantity(b)
+    if qa is None or qb is None:
         return False
-    return abs(fa - fb) <= 1e-9 * max(abs(fa), abs(fb))
+    if qa[1] is not None and qb[1] is not None and qa[1] != qb[1]:
+        return False
+    return abs(qa[0] - qb[0]) <= 1e-9 * max(abs(qa[0]), abs(qb[0]))
