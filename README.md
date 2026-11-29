@@ -34,7 +34,7 @@ pip install .            # from a clone of this repository; not published to PyP
 cd examples/opamp_buffer
 circuitverify check  spec.yaml opamp_buffer.net --pcb opamp_buffer.kicad_pcb
 circuitverify mutate spec.yaml opamp_buffer.net --pcb opamp_buffer.kicad_pcb --seed 0
-circuitverify hash   spec.yaml opamp_buffer.net opamp_buffer.kicad_pcb -o manifest.json
+circuitverify hash   spec.yaml opamp_buffer.net opamp_buffer.kicad_pcb -o identity.json
 ```
 
 The first command should print `Result: PASS`. The second prints a table of mutants per operator and lists the mutants that were **not** detected; on the bundled example these are two value changes on connectors, because the specification deliberately states no connector values (see [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)). That is the tool working as intended: a fault the specification does not describe cannot be detected.
