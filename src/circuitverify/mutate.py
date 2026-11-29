@@ -272,6 +272,8 @@ def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
         del b.footprints[r]
         b.values.pop(r, None)
         b.descriptions.pop(r, None)
+        b.descr.pop(r, None)
+        b.tags.pop(r, None)
         b.pads = {k: v for k, v in b.pads.items() if k[0] != r}
         add("board_footprint_removed", f"remove footprint {r} from the board", b)
     for k in _sample(numbered, cap, rng):
@@ -288,13 +290,18 @@ _POLAR_FP = re.compile(
     r"(?i)(?:^|[:_\-/])CP(?:[_0-9\-]|$)"
     r"|(?<!un)(?<!non)(?<!non-)polari[sz]ed"
     r"|tantalum|electrolytic|supercap|niobium"
-    r"|(?:^|[:_\-/])(?:pol|polar|elec)(?:$|[:_\-/])"
+    r"|(?:^|[:_\-/])(?:pol|polar|elec|diode|led|zener|schottky)(?:$|[:_\-/])"
 )
 _POLAR_TEXT = re.compile(
     r"(?i)(?<!un)(?<!non)(?<!non-)\bpolari[sz]ed\b"
     r"|\btantalum\b|\btant\b|\belectrolytic\b|\bal-?elec\b|\bsupercap\b|\bpolar\b|\bniobium\b"
+    r"|\bdiode\b|\bzener\b|\bschottky\b|\btvs\b|\bphotodiode\b|\banode\b|\bcathode\b|\bcp\b"
 )
-_POLAR_LIBPART = re.compile(r"(?i)^(?:C_Polari[sz]ed|CP(?:[0-9_]|$))")
+_POLAR_LIBPART = re.compile(
+    r"(?i)^(?:C_Polari[sz]ed(?:_|$)|CP(?:[0-9_]|$)|D(?:_|$)|LED(?:_|$)"
+    r"|Battery(?:_|$)|Buzzer(?:_|$)|Photodiode(?:_|$)|Zener(?:_|$)|Schottky(?:_|$))"
+)
+_POLAR_LIB = re.compile(r"(?i)^(?:Diode|LED)(?:_|$)")
 
 _NONPOLAR_FP = re.compile(
     r"(?i)(?:^|[:_\-/])C_(?:0\d0\d|1\d0\d|2\d0\d|Disc|Rect|Axial|Radial|Trimmer|Film|Ceramic|MLCC)"
@@ -313,8 +320,9 @@ def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec 
 
     Returns ``(is_equivalent, reason)``.
     - Only two-terminal R, C, L, FB parts can ever be equivalent (diodes, LEDs, ICs, connectors, etc. are always genuine).
-    - Polarity is decided from ALL available evidence: netlist footprint / value / description / libpart,
-      board footprint / value / description, and spec polarity / footprint / value.
+    - Polarity is decided from: netlist footprint, value, description, and libsource (lib and part, including stock
+      diode / LED / polarised symbols regardless of reference prefix); board footprint, Value property, Description
+      property, footprint (descr ...) and (tags ...); and spec polarized/polarised flag, footprint, and value.
     - When any evidence indicates polarity, or evidence conflicts, or a capacitor lacks positive non-polarised
       evidence, the swap is classified as genuine with an explicit reason.
     """
@@ -353,16 +361,18 @@ def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec 
         check_fp("netlist", part.footprint)
         check_text("netlist value", part.value)
         check_text("netlist description", part.description)
-        if part.libpart:
-            if _POLAR_LIBPART.match(part.libpart):
-                polar.append(f"netlist symbol {part.libpart!r}")
-            elif _NONPOLAR_LIBPART.match(part.libpart):
-                nonpolar.append(f"netlist symbol {part.libpart!r}")
+        sym_label = f"{part.lib}:{part.libpart}" if part.lib and part.libpart else (part.libpart or part.lib)
+        if (part.lib and _POLAR_LIB.match(part.lib)) or (part.libpart and _POLAR_LIBPART.match(part.libpart)):
+            polar.append(f"netlist symbol {sym_label!r}")
+        elif part.libpart and _NONPOLAR_LIBPART.match(part.libpart):
+            nonpolar.append(f"netlist symbol {sym_label!r}")
 
     if board is not None:
         check_fp("board", board.footprints.get(ref))
         check_text("board value", board.values.get(ref))
         check_text("board description", board.descriptions.get(ref))
+        check_text("board descr", board.descr.get(ref))
+        check_text("board tags", board.tags.get(ref))
 
     if spec is not None:
         if ref in spec.polarized:

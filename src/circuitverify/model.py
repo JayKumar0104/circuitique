@@ -54,6 +54,7 @@ class Part:
     footprint: str | None = None
     description: str | None = None
     libpart: str | None = None
+    lib: str | None = None
 
 
 @dataclass
@@ -112,7 +113,9 @@ class Board:
     pads: dict = field(default_factory=dict)        # (ref, pad number) -> list of raw net names (None = no net)
     version: str | None = None
     values: dict = field(default_factory=dict)       # ref -> board Value text (when present)
-    descriptions: dict = field(default_factory=dict) # ref -> board Description text (when present)
+    descriptions: dict = field(default_factory=dict) # ref -> board Description property text (when present)
+    descr: dict = field(default_factory=dict)        # ref -> board footprint (descr ...) text (when present)
+    tags: dict = field(default_factory=dict)         # ref -> board footprint (tags ...) text (when present)
 
     def shared_unconnected_nets(self) -> frozenset[str]:
         """Stripped ``unconnected-*`` net names shared by two or more distinct (ref, pad) terminals."""

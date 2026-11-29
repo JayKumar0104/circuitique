@@ -54,8 +54,10 @@ def serialize_design(design):
     out = [f'(export (version "E") (design (source "x.kicad_sch") (tool {q(design.tool or "Eeschema 10.0.8")})) (components']
     for ref, p in sorted(design.parts.items()):
         ls = ""
-        if p.libpart is not None or p.description is not None:
-            parts_ls = ['(lib "L")']
+        if p.lib is not None or p.libpart is not None or p.description is not None:
+            parts_ls = []
+            if p.lib is not None:
+                parts_ls.append(f"(lib {q(p.lib)})")
             if p.libpart is not None:
                 parts_ls.append(f"(part {q(p.libpart)})")
             if p.description is not None:
