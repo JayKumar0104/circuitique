@@ -11,8 +11,8 @@ SCAN = os.path.join(os.path.dirname(__file__), "..", "tools", "release_scan.py")
 
 
 def run_git(repo, *args, env=None):
-    e = dict(os.environ, GIT_AUTHOR_NAME="T", GIT_AUTHOR_EMAIL="1+handle@users.noreply.github.com",
-             GIT_COMMITTER_NAME="T", GIT_COMMITTER_EMAIL="1+handle@users.noreply.github.com")
+    e = dict(os.environ, GIT_AUTHOR_NAME="T", GIT_AUTHOR_EMAIL="1+handle@" + "users.noreply." + "github.com",
+             GIT_COMMITTER_NAME="T", GIT_COMMITTER_EMAIL="1+handle@" + "users.noreply." + "github.com")
     e.update(env or {})
     subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, env=e)
 
@@ -32,7 +32,9 @@ def scan(repo, *extra):
     return r.returncode, r.stdout
 
 
+# fixture strings are assembled from pieces so that this file does not match the scan patterns it tests
 GOOD = "Co-Authored-By: Claude Son" + "net 5.5 <noreply@" + "anthropic.com>"
+EXAMPLE_ORG = "example" + ".org"
 
 
 def test_clean_repo_with_the_attribution_trailer_passes(tmp_path):
@@ -42,18 +44,19 @@ def test_clean_repo_with_the_attribution_trailer_passes(tmp_path):
 
 
 def test_foreign_address_in_a_coauthor_trailer_is_flagged(tmp_path):
-    repo = make_repo(tmp_path, {"a.txt": "hello\n"}, "Add a\n\nCo-Authored-By: Someone <someone@" + "example.invalid>")
+    repo = make_repo(tmp_path, {"a.txt": "hello\n"}, "Add a\n\nCo-Authored-By: Someone <someone@" + EXAMPLE_ORG + ">")
     code, out = scan(repo)
     assert code == 1 and "e-mail addresses: 1" in out
 
 
 def test_configured_git_address_is_not_trusted_automatically(tmp_path):
-    env = {"GIT_AUTHOR_EMAIL": "me@" + "example.invalid", "GIT_COMMITTER_EMAIL": "me@" + "example.invalid"}
+    me = "me@" + EXAMPLE_ORG
+    env = {"GIT_AUTHOR_EMAIL": me, "GIT_COMMITTER_EMAIL": me}
     repo = make_repo(tmp_path, {"a.txt": "x\n"}, "Add a", env=env)
-    run_git(repo, "config", "user.email", "me@" + "example.invalid")
+    run_git(repo, "config", "user.email", me)
     code, out = scan(repo)
     assert code == 1 and "e-mail addresses: 2" in out
-    code, out = scan(repo, "--allow-email", "me@" + "example.invalid")
+    code, out = scan(repo, "--allow-email", me)
     assert code == 0
 
 
