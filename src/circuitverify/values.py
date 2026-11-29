@@ -149,6 +149,22 @@ def format_quantity(value: Decimal, unit: str | None, *, prefix: str = "", unit_
     return f"{format_decimal(scaled)}{prefix}{suffix}"
 
 
+def mutate_quantity(s: str) -> str | None:
+    """If ``s`` parses as a quantity, return a mutated string that re-parses with the same explicit unit
+    and a different magnitude (x10, /10 if x10 would exceed 1e15, or 10 in the original prefix when zero).
+    Returns ``None`` if ``s`` is not a numeric quantity."""
+    q = normalise_quantity(s)
+    if q is None:
+        return None
+    if q.value == 0:
+        new_val = Decimal("10") * _PREFIX_DEC[q.prefix]
+    elif q.value * 10 <= _MAX_VAL:
+        new_val = q.value * 10
+    else:
+        new_val = q.value / 10
+    return format_quantity(new_val, q.unit, prefix=q.prefix, unit_text=q.unit_text)
+
+
 def parse_quantity(s: str) -> tuple[float, str | None] | None:
     """Return ``(float_value, unit)`` for values that parse as a valid quantity, else ``None``.
 

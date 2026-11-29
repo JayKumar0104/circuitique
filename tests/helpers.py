@@ -47,3 +47,30 @@ def make_pcb(footprints, version="20260206", legacy=False):
         out.append(")")
     out.append(")")
     return "\n".join(out)
+
+
+def serialize_design(design):
+    """Render an in-memory ``Design`` back to a KiCad s-expression netlist so mutants can be re-parsed."""
+    parts = {r: (p.value or "", p.footprint or "") for r, p in sorted(design.parts.items())}
+    nets = {}
+    for (ref, pin), raw in sorted(design.pins.items()):
+        nets.setdefault(raw, []).append((ref, pin))
+    return make_net(parts, nets, tool=design.tool or "Eeschema 10.0.8")
+
+
+def serialize_board(board):
+    """Render an in-memory ``Board`` back to a KiCad 10 s-expression board so mutants can be re-parsed."""
+    out = [f'(kicad_pcb (version {board.version or "20260206"}) (generator "pcbnew")']
+    for ref, fpid in sorted(board.footprints.items()):
+        out.append(f'(footprint {q(fpid)} (layer "F.Cu") (property "Reference" {q(ref)} (at 0 0 0))')
+        for (r, num), nets in sorted(board.pads.items()):
+            if r != ref:
+                continue
+            for net in nets:
+                if net is None:
+                    out.append(f'(pad {q(num)} smd rect (at 0 0) (size 1 1) (layers "F.Cu"))')
+                else:
+                    out.append(f'(pad {q(num)} smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net {q(net)}))')
+        out.append(")")
+    out.append(")")
+    return "\n".join(out)

@@ -20,7 +20,7 @@ from typing import Callable
 from .check import check_board, check_design
 from .model import Board, Design, Part, norm_net
 from .spec import Spec
-from .values import parse_value, values_equal
+from .values import mutate_quantity, values_equal
 
 NETLIST_OPERATORS = (
     "pin_swap", "pin_moved", "pin_open", "nets_merged", "net_split",
@@ -84,36 +84,18 @@ def _sample(items: list, cap: int, rng: Rng) -> list:
     return [items[i] for i in keep]
 
 
-_RKM_CODE = re.compile(r"^([0-9]+)([pnuµμmkKMGR])([0-9]+)$")
-
-
-def _times_ten(digits: str) -> str:
-    """The decimal text ``digits`` ("123", "0.5", ".5", "4.7") multiplied by exactly ten, by moving the decimal point
-    (no float formatting: no exponent notation, no lost digits)."""
-    whole, _, frac = digits.partition(".")
-    frac = frac or "0"
-    whole = (whole + frac[0]).lstrip("0") or "0"
-    return whole + ("." + frac[1:] if frac[1:] else "")
-
-
 def change_value(v: str) -> str:
-    """A value that is certainly different: a number is multiplied by exactly ten (``4k7`` becomes ``47k``,
-    ``100nF`` becomes ``1000nF``, ``1234567`` becomes ``12345670``), written in plain decimal digits that the value
-    comparator reads as a number; other text loses its last character (a one-character text gets an ``X``)."""
+    """A value that is certainly different and semantically valid: numeric quantities are multiplied by ten
+    (or divided by ten near the 1e15 ceiling, or changed from 0 to 10 in the same prefix/unit) while preserving
+    their explicit unit (``4k7`` -> ``47kΩ``, ``4n7`` -> ``47nF``, ``0R`` -> ``10R``, ``1234567`` -> ``12345670``);
+    other text loses its last character (a one-character text gets an ``X``)."""
+    mutated = mutate_quantity(v)
+    if mutated is not None:
+        return mutated
     t = v.strip()
-    m = _RKM_CODE.match(t)
-    if m and parse_value(t) is not None:
-        new = f"{_times_ten(m.group(1) + '.' + m.group(3))}{m.group(2)}"
-    else:
-        m = re.match(r"^([0-9]*\.?[0-9]+)(.*)$", t)
-        if m and parse_value(t) is not None:
-            new = f"{_times_ten(m.group(1))}{m.group(2)}"
-        elif len(v) > 1:
-            new = v[:-1]
-        else:
-            new = v + "X"
+    new = t[:-1] if len(t) > 1 else t + "X"
     if values_equal(new, v):
-        new = v + "X"
+        new = t + "X"
     return new
 
 
@@ -168,9 +150,10 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
         add("pin_moved", f"move pin {p[0]}.{p[1]} from {conn[p]} to {tgt}", d)
 
     # pin_open: one pin disconnected
+    existing_raw_nets = set(design.pins.values())
     for p in _sample(pin_list, cap, rng):
         d = design.clone()
-        d.pins[p] = f"unconnected-({p[0]}-Pad{p[1]})"
+        d.pins[p] = _fresh(f"unconnected-({p[0]}-Pad{p[1]})", existing_raw_nets)
         add("pin_open", f"open pin {p[0]}.{p[1]} (was on {conn[p]})", d)
 
     # nets_merged: two nets joined
@@ -200,7 +183,7 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
         add("net_split", f"split net {n}: {', '.join(f'{r}.{x}' for r, x in moved)} moved to a new net {new}", d)
 
     # value_changed
-    refs = sorted(r for r, p in design.parts.items() if p.value)
+    refs = sorted(r for r, p in design.parts.items() if p.value and p.value.strip())
     for r in _sample(refs, cap, rng):
         d = design.clone()
         new = change_value(design.parts[r].value)
@@ -248,7 +231,13 @@ def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
     out: list = []
     # single physical pads that carry a real net (a pad whose net is empty or "unconnected-..." is not connected)
     numbered = sorted(k for k, nets in board.pads.items() if len(nets) == 1 and norm_net(nets[0]) is not None)
-    netnames = sorted({norm_net(n) for nets in board.pads.values() for n in nets if norm_net(n)})
+    raw_by_norm: dict[str, str] = {}
+    for nets in board.pads.values():
+        for n in nets:
+            nn = norm_net(n)
+            if nn is not None:
+                raw_by_norm.setdefault(nn, n)
+    netnames = sorted(raw_by_norm)
 
     def add(op, desc, b):
         out.append(Mutant("", op, desc, board=b))
@@ -261,7 +250,7 @@ def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
             cands.append((k, rng.choice(others)))
     for k, tgt in _sample(cands, cap, rng):
         b = board.clone()
-        b.pads[k] = [tgt]
+        b.pads[k] = [raw_by_norm[tgt]]
         add("pad_net_changed", f"board pad {k[0]}.{k[1]}: net {norm_net(board.pads[k][0])} -> {tgt}", b)
     for k in _sample(numbered, cap, rng):
         b = board.clone()
