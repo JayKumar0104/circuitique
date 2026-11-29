@@ -277,3 +277,31 @@ def test_pad_reference_by_number_and_name_consistent_with_table():
            '(pad "3" smd rect (net "1")) (pad "4" smd rect (net 2 "1"))))')
     b = parse_pcb(txt)
     assert b.pads == {("U1", "1"): ["VCC"], ("U1", "2"): ["VCC"], ("U1", "3"): ["1"], ("U1", "4"): ["1"]}
+
+
+# ---- Class 2: quoted fp_text reference, conflicting/malformed property & fp_text records
+
+@pytest.mark.parametrize("txt", [
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") (fp_text "reference" "BAD" (at 0 0)) (pad "1" smd rect (net "A"))))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") (fp_text "Reference" "BAD" (at 0 0)) (pad "1" smd rect (net "A"))))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") (property "reference" "BAD") (pad "1" smd rect (net "A"))))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") (fp_text "reference" "R1" (at 0 0)) (pad "1" smd rect (net "A"))))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") (property "Value" (nested)) (pad "1" smd rect)))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") (fp_text "user" (nested)) (pad "1" smd rect)))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") (property "OnlyName") (pad "1" smd rect)))',
+    '(kicad_pcb (footprint',
+])
+def test_quoted_and_malformed_fp_text_or_property_records_rejected(txt):
+    with pytest.raises(LoadError):
+        parse_pcb(txt)
+
+
+def test_quoted_fp_text_reference_conflict_exits_2_end_to_end(tmp_path):
+    """Reported case: matching board with extra (fp_text "reference" "BAD") beside valid Reference."""
+    from circuitverify.cli import main
+    from helpers import make_net
+    spec = tmp_path / "s.yaml"; spec.write_text("nets:\n  A: [R1.1]\n")
+    net = tmp_path / "n.net"; net.write_text(make_net({"R1": ("1k", "L:F")}, {"A": [("R1", "1")]}))
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (footprint "L:F" (property "Reference" "R1") (fp_text "reference" "BAD" (at 0 0)) (pad "1" smd rect (net "A"))))')
+    assert main(["check", str(spec), str(net), "--pcb", str(pcb)]) == 2

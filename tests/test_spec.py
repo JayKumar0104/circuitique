@@ -141,3 +141,62 @@ def test_merge_key_is_exit_2(tmp_path):
     s.write_text("nets:\n  A: [R1.1, R1.2]\nparts:\n  <<: {R1: {value: 99k}, R1: {}}\n")
     n = tmp_path / "n.net"; n.write_text(make_net({"R1": ("1k", "")}, {"A": [("R1", "1"), ("R1", "2")]}))
     assert main(["check", str(s), str(n)]) == 2
+
+
+# ---- Class 2: wrong falsy types and oversized / non-finite YAML numerals
+
+@pytest.mark.parametrize("text", [
+    "nets:\n  A: [R1.1]\nparts:\n  R1: []\n",
+    "nets:\n  A: [R1.1]\nparts:\n  R1: false\n",
+    "nets:\n  A: [R1.1]\nparts:\n  R1: 0\n",
+    "nets:\n  A: [R1.1]\nparts:\n  R1: ''\n",
+    "nets:\n  A: [R1.1]\nparts: []\n",
+    "nets:\n  A: [R1.1]\nparts: false\n",
+    "nets:\n  A: [R1.1]\nparts: 0\n",
+    "nets:\n  A: [R1.1]\noptions: false\n",
+    "nets:\n  A: [R1.1]\noptions: []\n",
+    "nets:\n  A: [R1.1]\noptions: 0\n",
+    "nets:\n  A: [R1.1]\noptions: ''\n",
+    "nets:\n  A: [R1.1]\nparts:\n  '': {}\n",
+    "nets:\n  2026-01-01: [R1.1]\n",
+    "nets:\n  1.5: [R1.1]\n",
+    "nets:\n  A: [R1.1]\nparts:\n  R1: {value: .inf}\n",
+    "nets:\n  A: [R1.1]\nparts:\n  R1: {value: -.inf}\n",
+    "nets:\n  A: [R1.1]\nparts:\n  R1: {value: .nan}\n",
+    "nets:\n  A: [R1.1]\nparts:\n  R1: {value: 1.0e+9999}\n",
+    f"nets:\n  A: [R1.1]\nparts:\n  R1: {{value: {'1' * 4301}}}\n",
+    f"nets:\n  {'1' * 4301}: [R1.1]\n",
+    f"nets:\n  A: [R1.1]\nparts:\n  R1: {{value: 0x{'f' * 4301}}}\n",
+    "nets:\n  A: [R1.1]\nparts:\n  R1: {value: 1000000000000000000}\n",
+])
+def test_wrong_types_and_oversized_or_nonfinite_yaml_numerals_rejected(tmp_path, text):
+    with pytest.raises(SpecError):
+        _load(tmp_path, text)
+
+
+def test_null_parts_or_options_still_treated_as_empty_mapping(tmp_path):
+    sp = _load(tmp_path, "nets:\n  A: [R1.1]\nparts:\n  R1:\noptions:\n")
+    assert sp.parts["R1"] == {"value": None, "footprint": None}
+    assert sp.compare_net_names is False
+
+
+def test_oversized_python_int_in_parse_spec_is_specerror():
+    huge = 10**4301
+    with pytest.raises(SpecError):
+        parse_spec({"nets": {"A": ["R1.1"]}, "parts": {"R1": {"value": huge}}})
+    with pytest.raises(SpecError):
+        parse_spec({"nets": {huge: ["R1.1"]}})
+
+
+def test_reported_malformed_specs_exit_2_without_traceback(tmp_path, capsys):
+    from circuitverify.cli import main
+    from helpers import make_net
+    n = tmp_path / "n.net"; n.write_text(make_net({"R1": ("1k", "")}, {"A": [("R1", "1")]}))
+    for body in (
+        "nets:\n  A: [R1.1]\nparts:\n  R1: []\noptions: false\n",
+        f"nets:\n  A: [R1.1]\nparts:\n  R1: {{value: {'9' * 4301}}}\n",
+    ):
+        s = tmp_path / "s.yaml"
+        s.write_text(body)
+        assert main(["check", str(s), str(n)]) == 2
+        assert "error:" in capsys.readouterr().err

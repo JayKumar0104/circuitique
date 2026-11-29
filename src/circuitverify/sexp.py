@@ -13,6 +13,7 @@ class ParseError(ValueError):
 
 _tok = re.compile(r'\s*(\(|\)|"(?:\\.|[^"\\])*"|[^\s()"]+)', re.S)
 _ws_end = re.compile(r"\s*\Z")
+MAX_DEPTH = 256
 
 
 def _line(text, pos):
@@ -21,9 +22,12 @@ def _line(text, pos):
 
 def parse(text):
     """Parse one top-level S-expression and return it as nested lists of str."""
+    if not isinstance(text, str):
+        raise ParseError("input must be text")
     stack, cur = [], []
     pos = 0
     top = None
+    n = len(text)
     while True:
         m = _tok.match(text, pos)
         if m is None:
@@ -35,6 +39,8 @@ def parse(text):
         if top is not None:
             raise ParseError(f"line {_line(text, m.start(1))}: content after the top-level expression")
         if t == "(":
+            if len(stack) >= MAX_DEPTH:
+                raise ParseError(f"line {_line(text, m.start(1))}: nesting depth exceeds {MAX_DEPTH}")
             stack.append(cur)
             cur = []
         elif t == ")":
@@ -48,6 +54,15 @@ def parse(text):
         else:
             if not stack:
                 raise ParseError(f"line {_line(text, m.start(1))}: atom outside any expression")
+            if is_quoted(t):
+                if pos < n and text[pos] not in " \t\r\n()":
+                    raise ParseError(f"line {_line(text, pos)}: unexpected character after quoted string")
+                try:
+                    uq(t)
+                except ParseError as e:
+                    raise ParseError(f"line {_line(text, m.start(1))}: {e}") from e
+            elif pos < n and text[pos] == '"':
+                raise ParseError(f"line {_line(text, pos)}: unexpected '\"' adjacent to atom")
             cur.append(t)
     if stack:
         raise ParseError(f"unbalanced: {len(stack)} unclosed '(' at end of input")
@@ -57,15 +72,20 @@ def parse(text):
 
 
 _SIMPLE = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
-_ESC = re.compile(r"\\(x[0-9a-fA-F]{1,2}|[0-7]{1,3}|.)", re.S)
+_ESC = re.compile(r"\\(x[0-9a-fA-F]{1,2}|x|[0-7]{1,3}|.)", re.S)
 
 
 def _unescape(m):
     e = m.group(1)
-    if e[0] == "x" and len(e) > 1:
+    if e[0] == "x":
+        if len(e) == 1:
+            raise ParseError("incomplete \\x escape in quoted string")
         return chr(int(e[1:], 16))
     if e[0] in "01234567":
-        return chr(int(e, 8))
+        val = int(e, 8)
+        if val > 0xFF:
+            raise ParseError(f"octal escape \\{e} exceeds 0o377")
+        return chr(val)
     return _SIMPLE.get(e, e)   # \\ and \" and any other escaped character stand for themselves
 
 
