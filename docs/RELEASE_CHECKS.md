@@ -1,48 +1,45 @@
 # Release checks (pre-publication, run locally)
 
-Re-run on 2026-11-29 (local time) at package version 0.1.0 after the fixes for the independent review and its re-review (commits beginning "Review" and "Re-review"). Nothing has been published, tagged, pushed or uploaded. History has **not** been rewritten; what to do about the history hits below is the maintainer's decision. Re-run before any publication.
+Re-run on 2026-11-29 (local time) at package version 0.1.0 after the defect-class correctness pass. Nothing has been published, tagged, pushed or uploaded. History has **not** been rewritten; what to do about the pre-existing history hits below is the maintainer's decision. Re-run before any publication.
 
 ## Privacy and licensing scan
 
-Command (repository root): `python tools/release_scan.py --term <private word> ...` (the private words used for this run are deliberately not recorded here; local user, home-directory and host names were read from the machine at run time and are not stored in the scanner). What it covers: every tracked file at HEAD (contents and names); for every commit on every ref, the author and committer fields, the full message including every trailer (the only exempt line is the exact Anthropic attribution line), the added lines of its diff (the scanner's own diffs included) and the file names it touches; ref names and tags, including the tagger and message of every annotated tag; and every unreachable git object. Accepted e-mail addresses: the Anthropic no-reply address, the GitHub no-reply form used by the commit identity, and addresses given with `--allow-email`; the configured git address is no longer trusted automatically. Pattern groups: home-directory paths, host / user names, IPv4 addresses, tokens and keys, supplier and datasheet pages, other URLs, project-private notes (cost, planning and agent / model-name remarks), local identifiers, e-mail addresses, non-text files.
+Command (repository root): `python tools/release_scan.py` (extra private words can be added with `--term`; local user, home-directory and host names are read from the machine at run time and are never stored in the scanner). What it covers: every tracked file at HEAD (NUL-separated `git ls-files -z`, contents and names); every commit header and full message (including trailers, read directly with `git cat-file --batch` so no in-band delimiter such as `@@DIFF` can evade scanning); every blob and file path reachable from every ref (`git rev-list --all --objects`, covering all branches, tags and git notes, including binary blobs); every annotated tag object (including nested annotated tags) and ref name; and every unreachable git object (`git fsck --unreachable --no-reflogs`). Accepted e-mail addresses: the Anthropic no-reply address, the GitHub no-reply form used by the commit identity, and addresses given with `--allow-email`; the only exempt trailer lines are exact Claude and Gemini co-author attribution lines.
 
-Result at the commit that precedes this file (63 commits, 49 tracked files, one branch, no tags, no remote; run with extra private words for the earlier project, which are not recorded here. Adding the author's public handle or the reviewing tool's name as a term produces two more HEAD hits, the intended attribution in `NOTICE` and `README.md`):
+Result at the commit preceding this documentation update (75 commits, 50 tracked files, one branch, no tags, no remote; default machine local identifiers, 2 terms searched):
 
-| Group | HEAD tree | Full history (distinct commits) |
+| Group | HEAD tree | Full history (all refs, objects & commits) |
 |---|---:|---|
-| home paths | 0 | 3 hits in 2 commits |
+| home paths | 0 | 3 hits (2 historical blobs) |
 | host names / usernames | 0 | 0 |
 | IPv4 addresses | 0 | 0 |
-| tokens / keys | 0 | 1 hit in 1 commit |
-| supplier / datasheet pages | 0 | 16 hits in 4 commits |
-| other URLs | 1 (the KiCad libraries licence link in `NOTICE`, intended) | 14 hits in 3 commits |
-| project-private notes | 0 | 10 hits in 5 commits |
-| local identifiers (this machine, plus the private words) | 0 | 9 hits in 3 commits |
-| e-mail addresses (not accepted) | 0 | 5 hits in 1 commit |
-| binary / unreadable tracked files | 0 | 0 |
+| tokens / keys | 0 | 1 hit (1 historical blob) |
+| supplier / datasheet pages | 0 | 16 hits (6 historical blobs) |
+| other URLs | 1 (the KiCad libraries licence link in `NOTICE`, intended) | 14 hits (5 historical blobs) |
+| project-private notes | 0 | 11 hits (2 historical commit messages, 6 historical blobs) |
+| local identifiers (this machine) | 0 | 0 |
+| e-mail addresses (not accepted) | 0 | 5 hits (1 historical blob) |
+| binary / unreadable files | 0 | 0 |
 
-Author and committer on all 63 commits: the single GitHub no-reply identity; all 63 messages end with the exact `Co-Authored-By` attribution line.
+### Pre-existing history hits (history not rewritten)
 
-### History hits by category and commit (history not rewritten)
+All history hits come from earlier pre-pass commits and blobs; the defect-class correctness pass commits add **0** hits on HEAD and **0** hits in history.
 
-Short hashes are as of this run. Each category lists the commits whose added lines, message or file names still contain it; hit text is not reproduced here.
+- **Earlier scanner versions** (`blob 2e5512b`, `tools/release_scan.py`): earlier pattern strings spelled out without character classes (home paths, token prefixes, supplier names). Replaced at HEAD.
+- **Earlier scanner test fixtures** (`blob b2fb8d7`, `tests/test_release_scan.py`): literal fixture strings before they were reassembled from fragments at HEAD.
+- **Example's first KiCad files** (`blobs 9ed1f49`, `1da2613`, `345a7e7`): manufacturer datasheet / standards links embedded by KiCad before removal at HEAD.
+- **Earlier wording in docs, code comments and commit messages** (`commits 9b0504b`, `b869af1`; `blobs 416ca3f`, `14340c0`, `86103e3`, `4994ca6`): ordinary words matching the project-private-notes patterns.
 
-- **Earlier scanner versions that spelled their patterns out** (`b869af1` first scanner; `4153762` character-class version): home-path, token and supplier pattern strings, and strings from which this machine's user and host names can be recovered (local identifiers). Both are replaced at HEAD by a scanner that stores nothing local.
-- **Earlier HISTORY.md** (`05cb3d5`): the private project's name, a summary file name and project metrics, which no pattern can detect, plus local-identifier hits for the private words. Redacted at HEAD by the commit `Review A10 ...`; the old text remains in that commit.
-- **Example's first KiCad files** (`53ca2ae`): a manufacturer datasheet link and standards-document links that KiCad copies from its stock libraries (links, not copies of documents); removed at HEAD earlier by `Example: remove datasheet links ...`.
-- **Wording in earlier documents and messages** (`ae21056`, `813bea8`, `b869af1` message): ordinary words that match the project-private-notes patterns (a cost word, the word for the maintainer in a code comment and a commit message).
-- **Commits from this review pass** (`21aa3b2` the new scanner test with literal fixture strings, later made fragment-built; `9b0504b` a commit message and a test comment using the word for the maintainer; `c78cf83` the KiCad licence link): fixture strings, wording, and an intended link. The fixtures were reassembled from fragments at HEAD in the following commit.
-- **Unreachable objects**: 3 commits and 4 trees left behind by a dropped local stash during this work; 0 hits. They are local only (they would not be pushed) and disappear with `git gc --prune=now`, which was not run.
-
-**HEAD is clean; the history is unchanged by the re-review pass (the hit counts are the same as before it; the new commits add none).** **Decision for the maintainer:** the history contains the categories above, chiefly the early scanner versions, the first HISTORY.md and the example's library links. Publishing from a fresh squashed history would remove all of them; this was not done because the work instructions forbid rewriting history.
+**HEAD is clean** (0 non-URL hits; only the intended KiCad libraries licence URL in `NOTICE`). Publishing from a fresh squashed history would remove the pre-existing history hits above; history was not rewritten here because the repository rules forbid rewriting history.
 
 ### Other checks of the tree
 
+- **S-expression parser inspection (`src/circuitverify/sexp.py`)**: inspected in full (112 lines, Python standard-library `re` only). It was derived from the maintainer's own earlier project code, is MIT-licensed by him (Jay Kumar, as stated in `NOTICE`), and **contains no third-party code**.
+- **Historical record (`docs/HISTORY.md`)**: retains the earlier project's aggregate 124 / 127 result, the three named missed capacitor-rating mutants and the source summary's SHA-256 per the maintainer's decision.
 - No KiCad library files (`.kicad_sym`, `.kicad_mod`, `.pretty`), datasheet documents, SPICE libraries or archives are tracked. The example schematic and board embed only symbol / footprint data that KiCad itself writes into project files; `NOTICE` states this and links the KiCad libraries licence and its exception.
-- Example files contain no absolute paths (enforced by `tests/test_example.py`, which now recognises more path forms); the default `kicad-cli` install location in `regenerate.sh` is a generic application path.
-- Licence: MIT (`LICENSE`, `pyproject.toml`, `NOTICE`); the only runtime dependency is PyYAML (MIT; not bundled).
-- The parser in `src/circuitverify/sexp.py` was adapted from the author's earlier private project; `docs/HISTORY.md` quotes only the aggregate 124 / 127 result, the three named capacitor-rating mutants and the summary's hash. Rights to the adapted parser and clearance to publish the history details remain for the maintainer to confirm.
+- Example files contain no absolute paths (enforced by `tests/test_example.py`); the default `kicad-cli` install location in `regenerate.sh` is a generic application path.
+- Licence: MIT (`LICENSE`, `pyproject.toml`, `NOTICE`); the only runtime dependency is PyYAML (MIT; not bundled). Development-only dependencies are `pytest` and `hypothesis`.
 
 ## Functional checks
 
-See [TEST_RESULTS.md](TEST_RESULTS.md): fresh-environment installs and the full suite (349 passed, 1 skipped) on Python 3.12, 3.13 and 3.14 at 0.1.0 (3.10 and 3.11 at the earlier suite only); quick-start commands from the installed console script; wheel and sdist contents (and the `MANIFEST.in` fix); `regenerate.sh` with `kicad-cli` 10.0.8. `.github/workflows/test.yml` is written but has not been run on GitHub.
+See [TEST_RESULTS.md](TEST_RESULTS.md): editable install (`pip install -e ".[dev]"`) in `.venv-neon/` on **Python 3.13.9 only** (`circuitverify 0.1.0`), full suite **539 passed, 1 skipped** (the skipped test requires `CIRCUITVERIFY_TEST_KICAD=1` and `kicad-cli`, not on `PATH` for this run); `check` (PASS) and `mutate` (233 / 235 genuine detected, 99.1%, 16 equivalent all flagged as false alarms, 0 invalid, 2 genuine misses) verified on `examples/opamp_buffer`. `.github/workflows/test.yml` is written but has not been run on GitHub.
