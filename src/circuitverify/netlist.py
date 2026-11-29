@@ -14,7 +14,7 @@ def load_netlist(path: str) -> Design:
     try:
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         raise LoadError(f"cannot read netlist {path}: {e}") from e
     try:
         return parse_netlist(text)

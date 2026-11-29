@@ -43,3 +43,21 @@ def test_invalid_yaml_and_missing_file(tmp_path):
         load_spec(str(p))
     with pytest.raises(SpecError):
         load_spec(str(tmp_path / "missing.yaml"))
+
+
+def test_yaml_boolean_looking_net_name_is_rejected(tmp_path):
+    from circuitverify.spec import load_spec
+    p = tmp_path / "s.yaml"
+    p.write_text("nets:\n  ON: [R1.1, R2.1]\n")
+    with pytest.raises(SpecError, match="quotes"):
+        load_spec(str(p))
+    p.write_text("nets:\n  'ON': [R1.1, R2.1]\n")
+    assert list(load_spec(str(p)).nets) == ["ON"]
+
+
+def test_binary_file_is_an_error_not_a_traceback(tmp_path):
+    from circuitverify.spec import load_spec
+    p = tmp_path / "b.yaml"
+    p.write_bytes(b"\xff\xfe\x00\x80")
+    with pytest.raises(SpecError):
+        load_spec(str(p))

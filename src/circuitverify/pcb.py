@@ -14,7 +14,7 @@ def load_pcb(path: str) -> Board:
     try:
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         raise LoadError(f"cannot read board {path}: {e}") from e
     try:
         return parse_pcb(text)

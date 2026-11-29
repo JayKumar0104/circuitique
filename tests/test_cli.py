@@ -152,3 +152,12 @@ def test_mutate_fail_under(tmp_path):
 def test_mutate_usage_and_input_errors(tmp_path):
     assert main(["mutate", SPEC]) == 2
     assert main(["mutate", SPEC, str(tmp_path / "nope.net")]) == 2
+
+
+def test_binary_netlist_and_board_exit_2(tmp_path, capsys):
+    b = tmp_path / "bin.net"
+    b.write_bytes(b"\xff\xfe\x00\x80\x81")
+    assert main(["check", SPEC, str(b)]) == 2
+    assert main(["check", SPEC, NET, "--pcb", str(b)]) == 2
+    assert capsys.readouterr().err.count("error:") == 2
+    assert main(["check", SPEC, str(tmp_path)]) == 2          # a directory

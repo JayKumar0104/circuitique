@@ -40,6 +40,13 @@ class Spec:
         return {p: n for n, pins in self.nets.items() for p in pins}
 
 
+def _key(k, where):
+    """Mapping keys must be text; YAML 1.1 turns bare yes / no / on / off / y / n into booleans."""
+    if isinstance(k, bool) or k is None:
+        raise SpecError(f"{where}: key {k!r} was read as a YAML boolean / null; put it in quotes")
+    return str(k)
+
+
 def split_pin(s: str, where: str) -> tuple:
     if not isinstance(s, str) or "." not in s:
         raise SpecError(f"{where}: {s!r} is not of the form REF.PIN")
@@ -53,7 +60,7 @@ def load_spec(path: str) -> Spec:
     try:
         with open(path, encoding="utf-8") as fh:
             data = yaml.safe_load(fh)
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         raise SpecError(f"cannot read spec {path}: {e}") from e
     except yaml.YAMLError as e:
         raise SpecError(f"spec {path}: invalid YAML: {e}") from e
@@ -79,7 +86,7 @@ def parse_spec(data) -> Spec:
     sp = Spec()
     seen: dict = {}
     for name, pins in data["nets"].items():
-        name = str(name)
+        name = _key(name, "nets")
         if not isinstance(pins, list) or not pins:
             raise SpecError(f"net {name}: expected a non-empty list of REF.PIN")
         lst = []
@@ -94,7 +101,7 @@ def parse_spec(data) -> Spec:
     if not isinstance(parts, dict):
         raise SpecError("'parts' must be a mapping REF -> {value, footprint}")
     for ref, attrs in parts.items():
-        ref = str(ref)
+        ref = _key(ref, "parts")
         attrs = attrs or {}
         if not isinstance(attrs, dict) or set(attrs) - {"value", "footprint"}:
             raise SpecError(f"part {ref}: expected a mapping with optional keys value, footprint")
