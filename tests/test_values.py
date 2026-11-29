@@ -54,6 +54,54 @@ def test_resistor_infix_code_does_not_equal_another_unit(a, b):
     assert not values_equal(a, b) and not values_equal(b, a)
 
 
-@pytest.mark.parametrize("a,b", [("2R2", "2.2R"), ("4k7", "4.7kohm"), ("4k7", "4.7k"), ("2R2", "2.2"), ("4n7", "4.7nF"), ("1u5", "1.5uF"), ("4n7", "4.7nH")])
+@pytest.mark.parametrize("a,b", [("2R2", "2.2R"), ("4k7", "4.7kohm"), ("4k7", "4.7k"), ("2R2", "2.2"), ("4n7", "4.7nF"), ("1u5", "1.5uF"), ("4n7", "4.7n")])
 def test_infix_codes_still_equal_compatible_notation(a, b):
     assert values_equal(a, b) and values_equal(b, a)
+
+
+# ---- Class 3: unified normaliser, capacitor infix (n/u/p), exact Decimal, absurd/underflow rejection
+
+from circuitverify.values import normalise_quantity, parse_quantity  # noqa: E402
+
+
+@pytest.mark.parametrize("text,want_unit", [
+    ("2R2", "ohm"), ("4k7", "ohm"), ("4K7", "ohm"), ("1M5", "ohm"), ("2G2", "ohm"),
+    ("0R", "ohm"), ("10R", "ohm"), ("100mR", "ohm"), ("10kΩ", "ohm"), ("10k\u2126", "ohm"), ("10kohm", "ohm"),
+    ("2p2", "F"), ("4n7", "F"), ("1u5", "F"), ("1µ5", "F"), ("1μ5", "F"), ("100nF", "F"), ("10pf", "F"),
+    ("10uH", "H"), ("4n7H", "H"), ("1u5H", "H"),
+    ("10", None), ("10k", None), ("100n", None), ("4m7", None),
+])
+def test_explicit_and_implied_units(text, want_unit):
+    q = normalise_quantity(text)
+    assert q is not None and q.unit == want_unit
+
+
+@pytest.mark.parametrize("a,b", [
+    ("4n7", "4.7nH"), ("1u5", "1.5uH"), ("2p2", "2.2pH"),
+    ("4n7", "4.7nΩ"), ("1u5", "1.5uohm"), ("2p2", "2.2pR"),
+    ("0R", "0F"), ("0R", "0H"), ("0F", "0H"),
+    ("2G2", "2.2GF"), ("2G2", "2.2GH"),
+])
+def test_different_explicit_or_implied_units_never_equal(a, b):
+    assert not values_equal(a, b) and not values_equal(b, a)
+
+
+@pytest.mark.parametrize("bad", [
+    "2R2F", "2R2H", "4k7F", "4k7H", "1M5F", "4n7Ω",
+    "0." + "0" * 500 + "1",          # underflows float to 0.0; must NOT equal "0"
+    "0.00000000000000000001",        # 1e-20 < 1e-15 limit
+    "1" + "0" * 16,                  # 1e16 > 1e15 limit
+    "1" + "0" * 4301,                # oversized numeral
+    "nan", "inf", "-inf", "-10k",
+])
+def test_contradictory_underflow_and_absurd_values_rejected_as_quantities(bad):
+    assert normalise_quantity(bad) is None
+    assert parse_quantity(bad) is None
+    assert not values_equal(bad, "0")
+    assert not values_equal(bad, "1")
+
+
+def test_exact_decimal_distinguishes_close_large_integers():
+    assert not values_equal("10000000000", "10000000001")
+    assert values_equal("100nF", "0.1uF")
+    assert values_equal("0R", "0Ω") and values_equal("0R", "0")
