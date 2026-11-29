@@ -49,7 +49,10 @@ def _load_inputs(args):
     paths = [args.spec, args.netlist] + ([args.pcb] if args.pcb else [])
     if args.json:
         _refuse_output_over_input([args.json], paths)
-    data = {p: read_input(p) for p in paths}   # each input is read exactly once; parsed and hashed from these bytes
+    data = {}
+    for p in paths:
+        if p not in data:
+            data[p] = read_input(p)   # each input is read exactly once; parsed and hashed from these bytes
     spec = load_spec(args.spec, data[args.spec])
     design = load_netlist(args.netlist, data[args.netlist])
     board = load_pcb(args.pcb, data[args.pcb]) if args.pcb else None

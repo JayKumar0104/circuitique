@@ -29,7 +29,8 @@ def check_report(findings, identity, stats, compare_net_names, with_board) -> di
 
 
 def identity_lines(identity) -> list:
-    out = [f"  tool: circuitverify {identity['tool_version']}   kicad-cli: {identity.get('kicad_cli_version') or 'not found'}   time: {identity['created_utc']}"]
+    py = f"   python: {identity['python_version']}" if identity.get("python_version") else ""
+    out = [f"  tool: circuitverify {identity['tool_version']}{py}   kicad-cli: {identity.get('kicad_cli_version') or 'not found'}   time: {identity['created_utc']}"]
     for f in identity["files"]:
         out.append(f"  {f.get('role', 'file'):8s} {f['path']}  sha256 {f['sha256']}")
     return out
