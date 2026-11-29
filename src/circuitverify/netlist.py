@@ -16,7 +16,10 @@ def load_netlist(path: str, data: bytes | None = None) -> Design:
 
 
 def parse_netlist(text_: str) -> Design:
-    root = parse(text_)
+    try:
+        root = parse(text_)
+    except ParseError as e:
+        raise LoadError(str(e)) from e
     if not root or root[0] != "export":
         raise LoadError("not a KiCad netlist: top-level form is not (export ...)")
     d = Design()
@@ -27,6 +30,12 @@ def parse_netlist(text_: str) -> Design:
     nets = one(root, "nets", "netlist")
     if comps is None or nets is None:
         raise LoadError("netlist has no (components ...) or no (nets ...) section")
+    for item in comps[1:]:
+        if not isinstance(item, list) or not item or item[0] != "comp":
+            raise LoadError("netlist (components ...): unexpected entry; expected (comp ...)")
+    for item in nets[1:]:
+        if not isinstance(item, list) or not item or item[0] != "net":
+            raise LoadError("netlist (nets ...): unexpected entry; expected (net ...)")
     for n, comp in enumerate(find(comps, "comp"), 1):
         ref = text(comp, "ref", f"component #{n}", required=True)
         if ref == "":

@@ -168,3 +168,17 @@ def test_empty_or_slash_only_netlist_names_rejected(bad_name):
            f'(nets (net (code "1") (name "{bad_name}") (node (ref "R1") (pin "1")))))')
     with pytest.raises(LoadError):
         parse_netlist(txt)
+
+
+# ---- Class 2: unexpected entries in components/nets and syntax errors as LoadError
+
+@pytest.mark.parametrize("txt", [
+    '(export (components (component (ref "R1"))) (nets))',
+    '(export (components junk) (nets))',
+    '(export (components (comp (ref "R1"))) (nets (wire (name "A"))))',
+    '(export (components (comp (ref "R1"))) (nets junk))',
+    '(export (components',
+])
+def test_unexpected_section_entries_and_syntax_errors_raise_loaderror(txt):
+    with pytest.raises(LoadError):
+        parse_netlist(txt)

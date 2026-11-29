@@ -18,10 +18,13 @@ Parts that appear only in ``nets`` are expected parts too.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 
 import yaml
 
 from .model import LoadError, decode_input, norm_net, read_input
+
+_MAX_INT = 10**18 - 1   # 18 decimal digits: rejects absurd / 4301-digit YAML numerals before int()/str()
 
 
 class SpecError(LoadError):
@@ -41,7 +44,7 @@ class Spec:
 
 
 class _StrictLoader(yaml.SafeLoader):
-    """SafeLoader that rejects a mapping key that appears twice (plain PyYAML silently keeps the last one) and any merge key."""
+    """SafeLoader that rejects duplicate mapping keys, merge keys, oversized numerals and non-finite floats."""
 
     def construct_mapping(self, node, deep=False):
         if isinstance(node, yaml.MappingNode):
@@ -61,12 +64,51 @@ class _StrictLoader(yaml.SafeLoader):
                 seen.add(key)
         return super().construct_mapping(node, deep)
 
+    def construct_yaml_int(self, node):
+        raw = self.construct_scalar(node).replace("_", "")
+        if len(raw) > 64:
+            raise yaml.constructor.ConstructorError(
+                None, None, f"oversized integer literal ({len(raw)} characters); put non-numeric text in quotes", node.start_mark)
+        try:
+            val = super().construct_yaml_int(node)
+        except ValueError as e:
+            raise yaml.constructor.ConstructorError(None, None, f"invalid integer literal: {e}", node.start_mark) from e
+        if not isinstance(val, int) or val.bit_length() > 60 or abs(val) > _MAX_INT:
+            raise yaml.constructor.ConstructorError(
+                None, None, "integer literal exceeds maximum supported magnitude (18 digits); put text in quotes", node.start_mark)
+        return val
+
+    def construct_yaml_float(self, node):
+        raw = self.construct_scalar(node).replace("_", "")
+        if len(raw) > 64:
+            raise yaml.constructor.ConstructorError(
+                None, None, f"oversized float literal ({len(raw)} characters)", node.start_mark)
+        val = super().construct_yaml_float(node)
+        if not math.isfinite(val):
+            raise yaml.constructor.ConstructorError(
+                None, None, f"non-finite float literal {raw!r} is not allowed", node.start_mark)
+        return val
+
+
+_StrictLoader.add_constructor("tag:yaml.org,2002:int", _StrictLoader.construct_yaml_int)
+_StrictLoader.add_constructor("tag:yaml.org,2002:float", _StrictLoader.construct_yaml_float)
+
+
+def _check_int(v: int, where: str) -> str:
+    if v.bit_length() > 60 or abs(v) > _MAX_INT:
+        raise SpecError(f"{where}: integer exceeds maximum supported magnitude (18 digits)")
+    return str(v)
+
 
 def _key(k, where):
-    """Mapping keys must be text; YAML 1.1 turns bare yes / no / on / off / y / n into booleans."""
+    """Mapping keys must be text (or a small integer); YAML 1.1 turns bare yes / no / on / off / y / n into booleans."""
     if isinstance(k, bool) or k is None:
         raise SpecError(f"{where}: key {k!r} was read as a YAML boolean / null; put it in quotes")
-    return str(k)
+    if isinstance(k, str):
+        return k
+    if isinstance(k, int):
+        return _check_int(k, where)
+    raise SpecError(f"{where}: key must be text, found {type(k).__name__}")
 
 
 def split_pin(s: str, where: str) -> tuple:
@@ -83,7 +125,7 @@ def load_spec(path: str, data: bytes | None = None) -> Spec:
     text = decode_input(read_input(path, SpecError) if data is None else data, path, "spec", SpecError)
     try:
         loaded = yaml.load(text, Loader=_StrictLoader)
-    except yaml.YAMLError as e:
+    except (yaml.YAMLError, ValueError, RecursionError) as e:
         raise SpecError(f"spec {path}: invalid YAML: {e}") from e
     return parse_spec(loaded)
 
@@ -93,9 +135,17 @@ def _as_str_or_none(v, where, numbers=True):
         return None
     if not numbers and not isinstance(v, str):
         raise SpecError(f"{where}: expected text")
-    if isinstance(v, bool) or not isinstance(v, (str, int, float)):
+    if isinstance(v, bool):
         raise SpecError(f"{where}: expected text (or a plain number for a value)")
-    return str(v)
+    if isinstance(v, str):
+        return v
+    if isinstance(v, int):
+        return _check_int(v, where)
+    if isinstance(v, float):
+        if not math.isfinite(v):
+            raise SpecError(f"{where}: non-finite number {v!r} is not allowed")
+        return str(v)
+    raise SpecError(f"{where}: expected text (or a plain number for a value)")
 
 
 def parse_spec(data) -> Spec:
@@ -126,21 +176,25 @@ def parse_spec(data) -> Spec:
             seen[(ref, pin)] = name
             lst.append((ref, pin))
         sp.nets[name] = lst
-    parts = data.get("parts") or {}
+    raw_parts = data.get("parts")
+    parts = {} if raw_parts is None else raw_parts
     if not isinstance(parts, dict):
         raise SpecError("'parts' must be a mapping REF -> {value, footprint}")
-    for ref, attrs in parts.items():
+    for ref, raw_attrs in parts.items():
         ref = _key(ref, "parts")
+        if ref == "":
+            raise SpecError("parts: empty component reference")
         if ref in sp.parts:
             raise SpecError(f"part {ref!r} is listed twice (two keys become the same text)")
-        attrs = attrs or {}
+        attrs = {} if raw_attrs is None else raw_attrs
         if not isinstance(attrs, dict) or set(attrs) - {"value", "footprint"}:
             raise SpecError(f"part {ref}: expected a mapping with optional keys value, footprint")
         sp.parts[ref] = {"value": _as_str_or_none(attrs.get("value"), f"part {ref} value"),
                          "footprint": _as_str_or_none(attrs.get("footprint"), f"part {ref} footprint", numbers=False)}
     for ref, _pin in seen:
         sp.parts.setdefault(ref, {"value": None, "footprint": None})
-    opts = data.get("options") or {}
+    raw_opts = data.get("options")
+    opts = {} if raw_opts is None else raw_opts
     if not isinstance(opts, dict) or set(opts) - {"compare_net_names", "ignore_parts", "ignore_pins"}:
         raise SpecError("options: allowed keys are compare_net_names, ignore_parts, ignore_pins")
     cmp_names = opts.get("compare_net_names", False)

@@ -196,6 +196,7 @@ def test_undeclared_ref_in_net_exits_2_not_pass(tmp_path, capsys):
 
 @pytest.mark.parametrize("extra", [
     ["--max-per-operator", "-1"], ["--max-per-operator", "0"], ["--max-per-operator", "x"],
+    ["--max-per-operator", "1" * 4301], ["--seed", "1" * 4301], ["--seed", "abc"],
     ["--fail-under", "nan"], ["--fail-under", "inf"], ["--fail-under", "-1"], ["--fail-under", "100.5"], ["--fail-under", "abc"],
 ])
 def test_invalid_mutate_arguments_exit_2(extra, capsys):

@@ -125,6 +125,12 @@ def _positive_int(text: str) -> int:
     return int(text)
 
 
+def _seed_int(text: str) -> int:
+    if not re.fullmatch(r"-?[0-9]{1,18}", text):
+        raise argparse.ArgumentTypeError(f"{text[:40]!r} is not an integer seed (up to 18 digits)")
+    return int(text)
+
+
 def _add_inputs(p):
     p.add_argument("spec", help="specification YAML (independently written)")
     p.add_argument("netlist", help="KiCad netlist (.net, s-expression)")
@@ -144,7 +150,7 @@ def build_parser() -> argparse.ArgumentParser:
     m = sub.add_parser("mutate", help="inject deterministic single faults and report how many the checks detect")
     _add_inputs(m)
     m.add_argument("--compare-net-names", action="store_true", help="as for check")
-    m.add_argument("--seed", type=int, default=0, help="seed for the sampled choices (default 0)")
+    m.add_argument("--seed", type=_seed_int, default=0, help="seed for the sampled choices (default 0)")
     m.add_argument("--max-per-operator", type=_positive_int, default=60, metavar="N", help="at most N mutants per operator (default 60)")
     m.add_argument("--fail-under", type=_percent, metavar="PCT",
                    help="exit 1 if the mutation score is below PCT percent (0-100, exact comparison); exit 2 if no mutant was generated")

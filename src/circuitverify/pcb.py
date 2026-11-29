@@ -23,18 +23,14 @@ def load_pcb(path: str, data: bytes | None = None) -> Board:
 def _footprint_ref(fp, where):
     refs = []
     for p in find(fp, "property"):
-        if len(p) < 2 or not isinstance(p[1], str):
-            raise LoadError(f"{where}: malformed (property ...): the property name must be a text token")
-        if uq(p[1]) == "Reference":
-            if len(p) < 3 or not isinstance(p[2], str):
-                raise LoadError(f"{where}: malformed (property \"Reference\" ...)")
+        if len(p) < 3 or not isinstance(p[1], str) or not isinstance(p[2], str):
+            raise LoadError(f"{where}: malformed (property ...): expected name and value text tokens")
+        if uq(p[1]).lower() == "reference":
             refs.append(uq(p[2]))
     for t in find(fp, "fp_text"):
-        if len(t) < 2 or not isinstance(t[1], str):
-            raise LoadError(f"{where}: malformed (fp_text ...): the text kind must be a text token")
-        if t[1] == "reference":
-            if len(t) < 3 or not isinstance(t[2], str):
-                raise LoadError(f"{where}: malformed (fp_text reference ...)")
+        if len(t) < 3 or not isinstance(t[1], str) or not isinstance(t[2], str):
+            raise LoadError(f"{where}: malformed (fp_text ...): expected kind and text tokens")
+        if uq(t[1]).lower() == "reference":
             refs.append(uq(t[2]))
     if len(refs) > 1:
         raise LoadError(f"{where}: more than one Reference ({', '.join(map(repr, refs))})")
@@ -98,7 +94,10 @@ def _pad_net(pad, table, where):
 
 
 def parse_pcb(text: str) -> Board:
-    root = parse(text)
+    try:
+        root = parse(text)
+    except ParseError as e:
+        raise LoadError(str(e)) from e
     if not root or root[0] != "kicad_pcb":
         raise LoadError("not a KiCad board: top-level form is not (kicad_pcb ...)")
     b = Board()
@@ -106,7 +105,7 @@ def parse_pcb(text: str) -> Board:
     if v is not None:
         if len(v) != 2 or not isinstance(v[1], str):
             raise LoadError("board: malformed (version ...)")
-        b.version = v[1]
+        b.version = uq(v[1])
     net_reg = NetRegistry("board")
     table = _net_table(root, net_reg)
     for n, fp in enumerate(find(root, "footprint"), 1):

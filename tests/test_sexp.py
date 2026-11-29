@@ -63,3 +63,24 @@ def test_unquote_kicad_escapes(raw, want):
 
 def test_r_escape_is_not_the_letter_r():
     assert sexp.uq(r'"A\rB"') != sexp.uq('"ArB"')
+
+
+# ---- Class 2: nesting limit, adjacent quote tokens, malformed escapes
+
+def test_excessive_nesting_raises_parseerror():
+    depth = sexp.MAX_DEPTH + 10
+    with pytest.raises(sexp.ParseError, match="nesting depth"):
+        sexp.parse("(" * depth + "a" + ")" * depth)
+
+
+@pytest.mark.parametrize("bad", [
+    '(a "b"c)',
+    '(a b"c")',
+    r'(a "\x")',
+    r'(a "\xZZ")',
+    r'(a "\400")',
+    r'(a "\777")',
+])
+def test_malformed_tokens_and_escapes_raise_parseerror(bad):
+    with pytest.raises(sexp.ParseError):
+        sexp.parse(bad)
