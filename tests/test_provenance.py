@@ -53,3 +53,41 @@ def test_missing_file(tmp_path):
 
 def test_utc_now_format():
     assert len(utc_now()) == 20 and utc_now().endswith("Z")
+
+
+# ---- Review 3: robust kicad-cli version probe
+
+def test_kicad_cli_version_handles_non_utf8_bytes_timeout_and_failures(tmp_path, monkeypatch):
+    import stat
+    import subprocess
+    from circuitverify import provenance
+
+    # Non-UTF-8 byte 0xFF from a real shim on PATH must not raise UnicodeDecodeError
+    shim = tmp_path / "kicad-cli"
+    shim.write_text("#!/bin/sh\nprintf '\\377\\n'\n")
+    shim.chmod(shim.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    ver = provenance.kicad_cli_version()
+    assert isinstance(ver, str) and ver != ""
+
+    # Non-zero exit -> "unknown"
+    shim.write_text("#!/bin/sh\necho 10.0.8\nexit 1\n")
+    assert provenance.kicad_cli_version() == "unknown"
+
+    # Empty output -> "unknown"
+    shim.write_text("#!/bin/sh\nexit 0\n")
+    assert provenance.kicad_cli_version() == "unknown"
+
+    # Timeout -> "unknown"
+    def boom_timeout(*a, **kw):
+        raise subprocess.TimeoutExpired(cmd=["kicad-cli", "--version"], timeout=15)
+
+    monkeypatch.setattr(provenance.subprocess, "run", boom_timeout)
+    assert provenance.kicad_cli_version() == "unknown"
+
+    # OSError -> "unknown"
+    def boom_oserror(*a, **kw):
+        raise OSError("exec format error")
+
+    monkeypatch.setattr(provenance.subprocess, "run", boom_oserror)
+    assert provenance.kicad_cli_version() == "unknown"

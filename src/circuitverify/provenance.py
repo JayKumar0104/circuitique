@@ -23,17 +23,20 @@ def sha256_file(path: str) -> tuple:
     return sha256_bytes(read_input(path))
 
 
-def kicad_cli_version():
-    """Version string of ``kicad-cli`` if it is on PATH, else None. Never required."""
+def kicad_cli_version() -> str | None:
+    """Version string of ``kicad-cli`` if it is on PATH, else None; returns ``"unknown"`` if the probe fails."""
     exe = shutil.which("kicad-cli")
     if not exe:
         return None
     try:
-        r = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=15)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    out = (r.stdout or "").strip().splitlines()
-    return out[0].strip() if r.returncode == 0 and out else None
+        r = subprocess.run([exe, "--version"], capture_output=True, text=False, timeout=15)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return "unknown"
+    if r.returncode != 0:
+        return "unknown"
+    text = (r.stdout or b"").decode("utf-8", errors="replace")
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return lines[0] if lines else "unknown"
 
 
 def utc_now() -> str:

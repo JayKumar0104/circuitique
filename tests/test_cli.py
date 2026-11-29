@@ -100,6 +100,23 @@ def test_no_kicad_cli_is_fine(tmp_path, monkeypatch):
     assert json.loads(out.read_text())["kicad_cli_version"] is None
 
 
+def test_non_utf8_kicad_cli_shim_never_crashes_hash_check_or_mutate(tmp_path, monkeypatch):
+    """Codex review 3: a kicad-cli shim emitting byte 0xFF must not crash hash, check, or mutate."""
+    fake = tmp_path / "kicad-cli"
+    fake.write_text("#!/bin/sh\nprintf '\\377'\n")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    out_h = tmp_path / "h.json"
+    out_c = tmp_path / "c.json"
+    out_m = tmp_path / "m.json"
+    assert main(["hash", SPEC, "-o", str(out_h)]) == 0
+    assert main(["check", SPEC, NET, "--pcb", PCB, "--json", str(out_c)]) == 0
+    assert main(["mutate", SPEC, NET, "--max-per-operator", "1", "--json", str(out_m)]) == 0
+    assert isinstance(json.loads(out_h.read_text())["kicad_cli_version"], str)
+    assert isinstance(json.loads(out_c.read_text())["identity"]["kicad_cli_version"], str)
+    assert isinstance(json.loads(out_m.read_text())["identity"]["kicad_cli_version"], str)
+
+
 def test_mutate_on_example(tmp_path, capsys):
     out = tmp_path / "m.json"
     assert main(["mutate", SPEC, NET, "--pcb", PCB, "--json", str(out)]) == 0
