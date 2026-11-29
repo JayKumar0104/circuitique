@@ -119,3 +119,91 @@ def test_clean_annotated_tag_passes(tmp_path):
     repo = make_repo(tmp_path, {"a.txt": "clean\n"}, f"Add\n\n{GOOD}")
     run_git(repo, "tag", "-a", "v0.0.1", "-m", "First release")
     assert scan(repo)[0] == 0
+
+
+# ---- Class 8: adversarial commit messages, git notes, non-HEAD refs, nested tags, binary blobs
+
+GOOD_GEMINI = "Co-Authored-By: Gemini 4 Neon <noreply@" + "google.com>"
+
+
+def test_adversarial_diff_marker_in_commit_message_does_not_evade_scan(tmp_path):
+    """Reported case: text after @@DIFF inside a commit message must still be scanned."""
+    msg = f"Normal subject\n\n@@DIFF\nZebrafish\n\n{GOOD_GEMINI}"
+    repo = make_repo(tmp_path, {"a.txt": "clean\n"}, msg)
+    assert scan(repo)[0] == 0
+    code, out = scan(repo, "--term", "Zebrafish")
+    hist = out.split("== history")[1]
+    assert code == 1 and "local identifiers: 1" in hist and "message:" in hist
+    assert "Zebrafish" not in out
+
+
+@pytest.mark.parametrize("msg", [
+    f"Subject\n\n@@MSG\n@@DIFF\n+++ b/a.txt\nZebrafish\n\n{GOOD}",
+    f"Subject\n\n@@COMMIT deadbee\n@@AUTHOR x\n@@DIFF\nZebrafish\n\n{GOOD_GEMINI}",
+    f"Subject\n\n{GOOD} Zebrafish",
+    f"Subject\n\n{GOOD_GEMINI} Zebrafish",
+])
+def test_adversarial_markers_and_spoofed_attribution_trailers_are_caught(tmp_path, msg):
+    repo = make_repo(tmp_path, {"a.txt": "clean\n"}, msg)
+    code, out = scan(repo, "--term", "Zebrafish")
+    assert code == 1 and "local identifiers: 1" in out.split("== history")[1]
+
+
+def test_gemini_attribution_trailer_accepted_only_in_exact_form(tmp_path):
+    r1 = tmp_path / "r1"; r1.mkdir()
+    repo = make_repo(r1, {"a.txt": "clean\n"}, f"Add a\n\n{GOOD_GEMINI}")
+    assert scan(repo)[0] == 0
+    r2 = tmp_path / "r2"; r2.mkdir()
+    repo2 = make_repo(r2, {"a.txt": "clean\n"}, "Add a\n\nCo-Authored-By: Gemini 4 Neon <other@" + "google.com>")
+    code, out = scan(repo2)
+    assert code == 1 and "e-mail addresses: 1" in out
+
+
+def test_git_notes_and_other_branches_and_nested_tags_are_scanned(tmp_path):
+    # Git notes
+    r1 = tmp_path / "notes"
+    r1.mkdir()
+    make_repo(r1, {"a.txt": "clean\n"}, f"Init\n\n{GOOD_GEMINI}")
+    run_git(r1, "notes", "add", "-m", "secret Zebrafish in git note")
+    assert scan(r1)[0] == 0
+    code, out = scan(r1, "--term", "Zebrafish")
+    assert code == 1 and "local identifiers: 1" in out.split("== history")[1]
+
+    # Non-HEAD branch blob
+    r2 = tmp_path / "branch"
+    r2.mkdir()
+    make_repo(r2, {"a.txt": "clean\n"}, f"Init\n\n{GOOD_GEMINI}")
+    run_git(r2, "checkout", "-q", "-b", "side")
+    (r2 / "side.txt").write_text("Zebrafish on side branch\n")
+    run_git(r2, "add", "side.txt")
+    run_git(r2, "commit", "-q", "-m", f"Side\n\n{GOOD_GEMINI}")
+    run_git(r2, "checkout", "-q", "-")
+    code, out = scan(r2, "--term", "Zebrafish")
+    assert code == 1 and "local identifiers: 0" in out.split("== history")[0]
+    assert "local identifiers: 1" in out.split("== history")[1]
+
+    # Nested annotated tag (v2 -> v1 -> commit)
+    r3 = tmp_path / "nested_tag"
+    r3.mkdir()
+    make_repo(r3, {"a.txt": "clean\n"}, f"Init\n\n{GOOD_GEMINI}")
+    run_git(r3, "tag", "-a", "v1", "-m", "inner tag Zebrafish")
+    run_git(r3, "tag", "-a", "v2", "v1", "-m", "outer tag clean")
+    run_git(r3, "tag", "-d", "v1")
+    code, out = scan(r3, "--term", "Zebrafish")
+    assert code == 1 and "local identifiers: 1" in out.split("== history")[1]
+
+
+def test_binary_blob_in_history_is_flagged_as_unreadable_and_scanned(tmp_path):
+    r = tmp_path / "bin"
+    r.mkdir()
+    run_git(r, "init", "-q")
+    (r / "blob.bin").write_bytes(b"\xff\xfe\x00Zebrafish\n")
+    run_git(r, "add", "blob.bin")
+    run_git(r, "commit", "-q", "-m", f"Add bin\n\n{GOOD_GEMINI}")
+    run_git(r, "rm", "-q", "blob.bin")
+    (r / "clean.txt").write_text("ok\n")
+    run_git(r, "add", "clean.txt")
+    run_git(r, "commit", "-q", "-m", f"Remove bin\n\n{GOOD_GEMINI}")
+    code, out = scan(r, "--term", "Zebrafish")
+    hist = out.split("== history")[1]
+    assert code == 1 and "binary / unreadable files: 1" in hist and "local identifiers: 1" in hist
