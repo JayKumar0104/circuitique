@@ -27,11 +27,13 @@ import yaml
 from .model import LoadError, decode_input, norm_net, read_input
 from .values import DEC_CTX, format_decimal
 
-_MAX_INT = 10**18 - 1   # 18 decimal digits: rejects absurd / 4301-digit YAML numerals before int()/str()
+_MAX_INT = 10**18 - 1   # 18 decimal digits: rejects absurd / 4301-digit Python integers in parse_spec()
 _MAX_FLOAT_EXP = 18
 _MIN_FLOAT_MAG = Decimal("1e-18")
 _MAX_FLOAT_MAG = Decimal("1e18")
-_DECIMAL_FLOAT = re.compile(r"^[+-]?(?:[0-9]+\.[0-9]*|\.[0-9]+|[0-9]+)(?:[eE]([+-]?[0-9]+))?\Z")
+_NONFINITE_FLOAT = re.compile(r"^[+-]?\.(?:inf|Inf|INF|nan|NaN|NAN)\Z")
+_SCI_FLOAT = re.compile(r"^[+-]?(?:[0-9]+\.[0-9]*|\.[0-9]+|[0-9]+)[eE]([+-]?[0-9]+)\Z")
+_PLAIN_NUM = re.compile(r"^[+-]?(?:[0-9_]+|0[xXoObB][0-9a-fA-F_]+|[0-9_]+\.[0-9_]*|\.[0-9_]+)\Z")
 
 
 class SpecError(LoadError):
@@ -51,8 +53,17 @@ class Spec:
         return {p: n for n, pins in self.nets.items() for p in pins}
 
 
-class _StrictLoader(yaml.SafeLoader):
-    """SafeLoader that rejects explicit tags, duplicate mapping keys, merge keys, oversized numerals and non-finite floats."""
+class _StrictLoader(yaml.BaseLoader):
+    """BaseLoader subclass that keeps scalar values as strings, resolving ONLY explicit null and YAML 1.2 true/false.
+
+    All other scalars (ratios like ``1:10``, leading zeros like ``010``, hex/binary-looking text like ``0x10``,
+    YAML 1.1 boolean-looking text like ``yes``/``no``/``on``/``off``, numbers, dates) keep their exact written text
+    and are parsed downstream by the value normaliser. Explicit YAML tags, duplicate mapping keys, merge keys
+    (``<<``), non-finite YAML float tokens, out-of-range plain scientific notation and oversized unquoted numeric
+    literals are rejected with ``SpecError``.
+    """
+
+    yaml_implicit_resolvers = {}
 
     def compose_node(self, parent, index):
         event = self.peek_event()
@@ -66,7 +77,8 @@ class _StrictLoader(yaml.SafeLoader):
         if isinstance(node, yaml.MappingNode):
             seen = set()
             for knode, _ in node.value:
-                if knode.tag == "tag:yaml.org,2002:merge":
+                if (isinstance(knode, yaml.ScalarNode) and knode.style is None and knode.value == "<<") \
+                        or knode.tag == "tag:yaml.org,2002:merge":
                     raise yaml.constructor.ConstructorError(
                         None, None, "YAML merge keys ('<<') are not supported: they can hide duplicate keys", knode.start_mark)
                 try:
@@ -80,59 +92,59 @@ class _StrictLoader(yaml.SafeLoader):
                 seen.add(key)
         return super().construct_mapping(node, deep)
 
-    def construct_yaml_int(self, node):
-        raw = self.construct_scalar(node).replace("_", "")
-        if not raw:
-            raise yaml.constructor.ConstructorError(
-                None, None, "empty integer literal", node.start_mark)
-        if len(raw) > 64:
-            raise yaml.constructor.ConstructorError(
-                None, None, f"oversized integer literal ({len(raw)} characters); put non-numeric text in quotes", node.start_mark)
-        try:
-            val = super().construct_yaml_int(node)
-        except (ValueError, IndexError) as e:
-            raise yaml.constructor.ConstructorError(None, None, f"invalid integer literal: {e}", node.start_mark) from e
-        if not isinstance(val, int) or val.bit_length() > 60 or abs(val) > _MAX_INT:
-            raise yaml.constructor.ConstructorError(
-                None, None, "integer literal exceeds maximum supported magnitude (18 digits); put text in quotes", node.start_mark)
-        return val
+    def construct_yaml_null(self, node):
+        self.construct_scalar(node)
+        return None
 
-    def construct_yaml_float(self, node):
-        raw = self.construct_scalar(node).replace("_", "")
-        if len(raw) > 64:
-            raise yaml.constructor.ConstructorError(
-                None, None, f"oversized float literal ({len(raw)} characters)", node.start_mark)
-        m = _DECIMAL_FLOAT.match(raw)
-        if not m:
-            raise yaml.constructor.ConstructorError(
-                None, None, f"unsupported or non-finite float literal {raw!r}; put non-decimal text in quotes", node.start_mark)
-        exp_str = m.group(1)
-        if exp_str is not None and (len(exp_str.lstrip("+-")) > 6 or abs(int(exp_str)) > _MAX_FLOAT_EXP):
-            raise yaml.constructor.ConstructorError(
-                None, None,
-                f"float literal {raw!r} has an out-of-range exponent (supported: 1e-{_MAX_FLOAT_EXP} .. 1e{_MAX_FLOAT_EXP})",
-                node.start_mark,
-            )
-        try:
-            with localcontext(DEC_CTX):
-                val = Decimal(raw)
-        except InvalidOperation as e:
-            raise yaml.constructor.ConstructorError(
-                None, None, f"invalid float literal {raw!r}: {e}", node.start_mark) from e
-        if not val.is_finite():
-            raise yaml.constructor.ConstructorError(
-                None, None, f"non-finite float literal {raw!r} is not allowed", node.start_mark)
-        if val != 0 and not (_MIN_FLOAT_MAG <= abs(val) <= _MAX_FLOAT_MAG):
-            raise yaml.constructor.ConstructorError(
-                None, None,
-                f"float literal {raw!r} is outside supported magnitude range (1e-{_MAX_FLOAT_EXP} .. 1e{_MAX_FLOAT_EXP})",
-                node.start_mark,
-            )
-        return val
+    def construct_yaml_bool(self, node):
+        return self.construct_scalar(node).lower() == "true"
+
+    def construct_yaml_str(self, node):
+        raw = self.construct_scalar(node)
+        if node.style is None:
+            if _NONFINITE_FLOAT.match(raw):
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"non-finite float literal {raw!r} is not allowed; put literal text in quotes", node.start_mark)
+            m = _SCI_FLOAT.match(raw)
+            if m:
+                exp_str = m.group(1)
+                if len(raw) > 64 or len(exp_str.lstrip("+-")) > 6 or abs(int(exp_str)) > _MAX_FLOAT_EXP:
+                    raise yaml.constructor.ConstructorError(
+                        None, None,
+                        f"scientific notation literal {raw!r} has an out-of-range exponent (supported: 1e-{_MAX_FLOAT_EXP} .. 1e{_MAX_FLOAT_EXP}); put literal text in quotes",
+                        node.start_mark,
+                    )
+                try:
+                    with localcontext(DEC_CTX):
+                        val = Decimal(raw)
+                except InvalidOperation as e:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, f"invalid scientific notation literal {raw!r}: {e}", node.start_mark) from e
+                if not val.is_finite() or (val != 0 and not (_MIN_FLOAT_MAG <= abs(val) <= _MAX_FLOAT_MAG)):
+                    raise yaml.constructor.ConstructorError(
+                        None, None,
+                        f"scientific notation literal {raw!r} is outside supported magnitude range (1e-{_MAX_FLOAT_EXP} .. 1e{_MAX_FLOAT_EXP}); put literal text in quotes",
+                        node.start_mark,
+                    )
+            elif len(raw) > 64 and _PLAIN_NUM.match(raw):
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"oversized numeric literal ({len(raw)} characters); put literal text in quotes", node.start_mark)
+        return raw
 
 
-_StrictLoader.add_constructor("tag:yaml.org,2002:int", _StrictLoader.construct_yaml_int)
-_StrictLoader.add_constructor("tag:yaml.org,2002:float", _StrictLoader.construct_yaml_float)
+_StrictLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:null",
+    re.compile(r"^(?:~|null|Null|NULL|)\Z"),
+    ["~", "n", "N", ""],
+)
+_StrictLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:bool",
+    re.compile(r"^(?:true|True|TRUE|false|False|FALSE)\Z"),
+    ["t", "T", "f", "F"],
+)
+_StrictLoader.add_constructor("tag:yaml.org,2002:null", _StrictLoader.construct_yaml_null)
+_StrictLoader.add_constructor("tag:yaml.org,2002:bool", _StrictLoader.construct_yaml_bool)
+_StrictLoader.add_constructor("tag:yaml.org,2002:str", _StrictLoader.construct_yaml_str)
 
 
 def _check_int(v: int, where: str) -> str:

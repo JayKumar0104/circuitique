@@ -36,10 +36,12 @@ _PREFIX_DEC: dict[str, Decimal] = {
     "R": Decimal("1"),
 }
 
-# Plain notation: 4.7k, 100nF, 10 k, 0.1uF, 10kΩ, 0R, 100mR
-_PLAIN = re.compile(r"^([0-9]*\.?[0-9]+)\s*([pnuµμmkKMG]?)\s*(ohm|Ohm|OHM|Ω|Ω|F|f|H|h|R)?\Z")
+# Plain notation: 4.7k, 100nF, 10 k, 0.1uF, 10kΩ, 0R, 100mR (multi-digit leading zeros like 010 or 007 are text)
+_PLAIN = re.compile(r"^(0(?:\.[0-9]+)?|[1-9][0-9]*(?:\.[0-9]+)?|\.[0-9]+)\s*([pnuµμmkKMG]?)\s*(ohm|Ohm|OHM|Ω|Ω|F|f|H|h|R)?\Z")
+# Scientific notation (no SI prefix): 4.7e+3, 1.0e-6, 1e-9F
+_SCI = re.compile(r"^(0(?:\.[0-9]+)?|[1-9][0-9]*(?:\.[0-9]+)?|\.[0-9]+)[eE]([+-]?[0-9]+)\s*(ohm|Ohm|OHM|Ω|Ω|F|f|H|h|R)?\Z")
 # Infix RKM notation: 4k7, 2R2, 1u5, 4n7, 2p2, optionally with compatible trailing unit suffix
-_RKM = re.compile(r"^([0-9]+)([pnuµμmkKMGR])([0-9]+)(ohm|Ohm|OHM|Ω|Ω|F|f|H|h|R)?\Z")
+_RKM = re.compile(r"^(0|[1-9][0-9]*)([pnuµμmkKMGR])([0-9]+)(ohm|Ohm|OHM|Ω|Ω|F|f|H|h|R)?\Z")
 
 _UNIT_MAP: dict[str, str] = {
     "ohm": "ohm",
@@ -128,17 +130,32 @@ def normalise_quantity(s: str) -> Quantity | None:
         is_infix = True
     else:
         m = _PLAIN.match(t)
-        if not m:
-            return None
-        digits, prefix, trailing = m.groups()
-        try:
-            with localcontext(DEC_CTX):
-                val = Decimal(digits) * _PREFIX_DEC[prefix]
-        except InvalidOperation:
-            return None
-        unit = _UNIT_MAP.get(trailing) if trailing else None
-        unit_text = trailing or ""
-        is_infix = False
+        if m:
+            digits, prefix, trailing = m.groups()
+            try:
+                with localcontext(DEC_CTX):
+                    val = Decimal(digits) * _PREFIX_DEC[prefix]
+            except InvalidOperation:
+                return None
+            unit = _UNIT_MAP.get(trailing) if trailing else None
+            unit_text = trailing or ""
+            is_infix = False
+        else:
+            m = _SCI.match(t)
+            if not m:
+                return None
+            mant, exp_str, trailing = m.groups()
+            if len(exp_str.lstrip("+-")) > 6 or abs(int(exp_str)) > 30:
+                return None
+            try:
+                with localcontext(DEC_CTX):
+                    val = Decimal(f"{mant}e{exp_str}")
+            except InvalidOperation:
+                return None
+            prefix = ""
+            unit = _UNIT_MAP.get(trailing) if trailing else None
+            unit_text = trailing or ""
+            is_infix = False
 
     if not val.is_finite():
         return None
