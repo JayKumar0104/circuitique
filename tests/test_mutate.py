@@ -52,11 +52,17 @@ def test_originals_are_not_modified(mutants):
     assert BD.pads == parse_pcb(make_pcb(FP)).pads
 
 
+def _changed_pins(m):
+    return sorted(p for p in set(NL.pins) | set(m.design.pins) if m.design.pins.get(p) != NL.pins.get(p))
+
+
 def test_pin_swap(mutants):
     for m in by_op(mutants, "pin_swap"):
-        changed = [p for p in NL.pins if m.design.pins[p] != NL.pins[p]]
-        assert len(changed) == 2 and changed[0][0] == changed[1][0]            # two pins of one part
-        assert {m.design.pins[changed[0]], m.design.pins[changed[1]]} == {NL.pins[changed[0]], NL.pins[changed[1]]}
+        a, b = _changed_pins(m)
+        assert a[0] == b[0] and NL.pins[a] != NL.pins[b]                          # two pins of one part, on different nets
+        assert (m.design.pins[a], m.design.pins[b]) == (NL.pins[b], NL.pins[a])   # exactly exchanged
+        assert m.design.parts == NL.parts
+        assert f"{a[0]}.{a[1]}" in m.description and f"{b[0]}.{b[1]}" in m.description
     # J1.1 / J1.2 swap is among them and is found as two moved pins
     m = next(m for m in by_op(mutants, "pin_swap") if "J1.1" in m.description and "J1.2" in m.description)
     assert sorted(f.kind for f in evaluate(SP, NL, BD, m)) == ["moved_pin", "moved_pin"]
@@ -64,84 +70,140 @@ def test_pin_swap(mutants):
 
 def test_pin_moved(mutants):
     for m in by_op(mutants, "pin_moved"):
-        changed = [p for p in NL.pins if m.design.pins[p] != NL.pins[p]]
-        assert len(changed) == 1 and norm_net(m.design.pins[changed[0]]) in set(NL.nets()) - {norm_net(NL.pins[changed[0]])}
+        (p,) = _changed_pins(m)
+        old, new = norm_net(NL.pins[p]), norm_net(m.design.pins[p])
+        assert new in set(NL.nets()) - {old}                                        # an existing, different net
+        assert f"move pin {p[0]}.{p[1]} from {old} to {new}" == m.description
         assert evaluate(SP, NL, BD, m)
 
 
 def test_pin_open(mutants):
     for m in by_op(mutants, "pin_open"):
-        changed = [p for p in NL.pins if m.design.pins[p] != NL.pins[p]]
-        assert len(changed) == 1 and norm_net(m.design.pins[changed[0]]) is None
-        assert "missing_pin" in {f.kind for f in evaluate(SP, NL, BD, m)}
+        (p,) = _changed_pins(m)
+        assert norm_net(m.design.pins[p]) is None and norm_net(NL.pins[p]) is not None
+        assert m.design.parts == NL.parts and f"open pin {p[0]}.{p[1]}" in m.description
+        assert {f.kind for f in evaluate(SP, NL, BD, m)} == {"missing_pin"}
 
 
 def test_nets_merged(mutants):
     for m in by_op(mutants, "nets_merged"):
-        assert len(m.design.nets()) == len(NL.nets()) - 1
-        assert "merged_nets" in {f.kind for f in evaluate(SP, NL, BD, m)}
+        before, after = NL.nets(), m.design.nets()
+        gone = set(before) - set(after)
+        assert len(gone) == 1 and len(after) == len(before) - 1
+        (b,) = gone
+        (a,) = [n for n in after if after[n] == before[n] | before[b]]            # exactly one net absorbed exactly b's pins
+        assert m.description == f"merge net {b} into net {a}"
+        assert {f.kind for f in evaluate(SP, NL, BD, m)} == {"merged_nets"}
 
 
 def test_net_split(mutants):
     assert len(by_op(mutants, "net_split")) == 3          # IN, MID, GND have >= 2 pins
     for m in by_op(mutants, "net_split"):
-        assert len(m.design.nets()) == len(NL.nets()) + 1
-        assert evaluate(SP, NL, BD, m)
+        moved = set(_changed_pins(m))
+        old = {norm_net(NL.pins[p]) for p in moved}
+        assert len(old) == 1                                                           # all moved pins came from one net
+        (n,) = old
+        new = {m.design.pins[p] for p in moved}
+        assert len(new) == 1 and not new & set(NL.pins.values())                       # to one fresh net
+        assert 0 < len(moved) < len(NL.nets()[n])                                      # both halves non-empty
+        assert m.design.nets()[norm_net(new.pop())] == frozenset(moved)
+        assert m.design.nets()[n] == NL.nets()[n] - moved
+        assert {f.kind for f in evaluate(SP, NL, BD, m)} <= {"split_net", "moved_pin"} and evaluate(SP, NL, BD, m)
 
 
 def test_value_changed(mutants):
     for m in by_op(mutants, "value_changed"):
-        ref = next(r for r in NL.parts if NL.parts[r].value != m.design.parts[r].value)
-        assert m.design.parts[ref].value != NL.parts[ref].value
+        diff = [r for r in NL.parts if NL.parts[r].value != m.design.parts[r].value]
+        assert len(diff) == 1 and m.design.pins == NL.pins and set(m.design.parts) == set(NL.parts)
+        (ref,) = diff
+        assert m.description.startswith(f"change value of {ref}:")
+        assert m.design.parts[ref].footprint == NL.parts[ref].footprint
+        old, new = NL.parts[ref].value, m.design.parts[ref].value
+        if parse_value(old) is not None:
+            assert parse_value(new) == pytest.approx(10 * parse_value(old))
     # J1 has no value in the spec: its mutant must be reported as undetected, the others detected
     det = {m.id: bool(evaluate(SP, NL, BD, m)) for m in by_op(mutants, "value_changed")}
     undetected = [m for m in by_op(mutants, "value_changed") if not det[m.id]]
     assert [u.description.split()[3] for u in undetected] == ["J1:"]
+    assert all(det[m.id] for m in by_op(mutants, "value_changed") if "J1:" not in m.description)
 
 
 def test_footprint_changed(mutants):
     for m in by_op(mutants, "footprint_changed"):
-        assert any(m.design.parts[r].footprint != NL.parts[r].footprint for r in NL.parts)
+        diff = [r for r in NL.parts if NL.parts[r].footprint != m.design.parts[r].footprint]
+        assert len(diff) == 1 and m.design.pins == NL.pins
+        (ref,) = diff
+        assert m.design.parts[ref].footprint in {p.footprint for p in NL.parts.values()}   # another footprint already in use
+        assert m.design.parts[ref].value == NL.parts[ref].value
+        assert m.description == f"change footprint of {ref}: {NL.parts[ref].footprint!r} -> {m.design.parts[ref].footprint!r}"
     assert "footprint_mismatch" in {f.kind for m in by_op(mutants, "footprint_changed") for f in evaluate(SP, NL, BD, m)}
 
 
 def test_part_removed(mutants):
     for m in by_op(mutants, "part_removed"):
-        assert len(m.design.parts) == len(NL.parts) - 1
-        assert "missing_part" in {f.kind for f in evaluate(SP, NL, BD, m)}
+        (gone,) = set(NL.parts) - set(m.design.parts)
+        assert set(m.design.parts) == set(NL.parts) - {gone}
+        assert m.design.pins == {p: n for p, n in NL.pins.items() if p[0] != gone}      # its pins, and only its pins, are gone
+        assert m.description == f"remove part {gone}"
+        assert {f.kind for f in evaluate(SP, NL, BD, m)} == {"missing_part"}
 
 
 def test_part_added(mutants):
     for m in by_op(mutants, "part_added"):
-        assert len(m.design.parts) == len(NL.parts) + 1
-        assert "extra_part" in {f.kind for f in evaluate(SP, NL, BD, m)}
+        (new,) = set(m.design.parts) - set(NL.parts)
+        new_pins = {p: n for p, n in m.design.pins.items() if p[0] == new}
+        assert {p: n for p, n in m.design.pins.items() if p[0] != new} == NL.pins        # nothing else changed
+        assert sorted(p[1] for p in new_pins) == ["1", "2"]
+        a, b = norm_net(new_pins[(new, "1")]), norm_net(new_pins[(new, "2")])
+        assert a != b and {a, b} <= set(NL.nets()) and m.description == f"add extra part {new} between {a} and {b}"
+        assert {f.kind for f in evaluate(SP, NL, BD, m)} == {"extra_part"}
+
+
+def _changed_pads(m):
+    return sorted(k for k in set(BD.pads) | set(m.board.pads) if m.board.pads.get(k) != BD.pads.get(k))
 
 
 def test_pad_net_changed(mutants):
     for m in by_op(mutants, "pad_net_changed"):
-        assert m.design is None and m.board is not None
-        assert "pad_net_mismatch" in {f.kind for f in evaluate(SP, NL, BD, m)}
+        assert m.design is None and m.board is not None and m.board.footprints == BD.footprints
+        (k,) = _changed_pads(m)
+        old, new = norm_net(BD.pads[k][0]), norm_net(m.board.pads[k][0])
+        assert len(m.board.pads[k]) == len(BD.pads[k]) and new != old and new in set(NL.nets())
+        assert m.description == f"board pad {k[0]}.{k[1]}: net {old} -> {new}"
+        assert [f.items for f in evaluate(SP, NL, BD, m)] == [[f"{k[0]}.{k[1]}"]]
 
 
 def test_pad_net_cleared(mutants):
     for m in by_op(mutants, "pad_net_cleared"):
-        assert "pad_net_mismatch" in {f.kind for f in evaluate(SP, NL, BD, m)}
+        (k,) = _changed_pads(m)
+        assert m.board.pads[k] == [None] and norm_net(BD.pads[k][0]) is not None
+        assert m.description == f"board pad {k[0]}.{k[1]}: net {norm_net(BD.pads[k][0])} removed"
+        assert [(f.kind, f.items) for f in evaluate(SP, NL, BD, m)] == [("pad_net_mismatch", [f"{k[0]}.{k[1]}"])]
 
 
 def test_pad_swap(mutants):
     assert by_op(mutants, "pad_swap")
     for m in by_op(mutants, "pad_swap"):
-        assert "pad_net_mismatch" in {f.kind for f in evaluate(SP, NL, BD, m)}
+        a, c = _changed_pads(m)
+        assert a[0] == c[0] and (m.board.pads[a], m.board.pads[c]) == (BD.pads[c], BD.pads[a]) and BD.pads[a] != BD.pads[c]
+        assert sorted(f.items[0] for f in evaluate(SP, NL, BD, m)) == sorted([f"{a[0]}.{a[1]}", f"{c[0]}.{c[1]}"])
+        assert m.description == f"board pads {a[0]}.{a[1]} and {c[0]}.{c[1]} exchange nets"
 
 
 def test_board_footprint_removed(mutants):
     for m in by_op(mutants, "board_footprint_removed"):
-        assert "board_missing_part" in {f.kind for f in evaluate(SP, NL, BD, m)}
+        (gone,) = set(BD.footprints) - set(m.board.footprints)
+        assert m.board.pads == {k: v for k, v in BD.pads.items() if k[0] != gone}
+        assert m.description == f"remove footprint {gone} from the board"
+        assert [(f.kind, f.items) for f in evaluate(SP, NL, BD, m)] == [("board_missing_part", [gone])]
 
 
 def test_pad_removed(mutants):
     for m in by_op(mutants, "pad_removed"):
-        assert "pad_missing" in {f.kind for f in evaluate(SP, NL, BD, m)}
+        (k,) = set(BD.pads) - set(m.board.pads)
+        assert m.board.footprints == BD.footprints and {q: v for q, v in BD.pads.items() if q != k} == m.board.pads
+        assert m.description == f"remove board pad {k[0]}.{k[1]}"
+        assert [(f.kind, f.items) for f in evaluate(SP, NL, BD, m)] == [("pad_missing", [f"{k[0]}.{k[1]}"])]
 
 
 def test_without_board_no_board_operators():

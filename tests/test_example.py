@@ -30,7 +30,7 @@ def test_committed_files_match_manifest():
 
 
 def test_no_absolute_paths_in_example_files():
-    bad = re.compile(r"(/Users/|/home/|[A-Za-z]:\\\\)")
+    bad = re.compile(r"(/Users/|/home/|/private/|/var/folders/|/tmp/|/Volumes/|/mnt/|~/|file://|\$HOME|[A-Za-z]:[\\\\/]|\\\\Users)")
     for root, _, files in os.walk(EX):
         for fn in files:
             if fn.endswith((".kicad_sch", ".kicad_pcb", ".kicad_pro", ".net", ".yaml", ".md", ".sh", ".py", ".json")):
@@ -38,9 +38,41 @@ def test_no_absolute_paths_in_example_files():
                 assert not bad.search(text), f"absolute path in {fn}"
 
 
-def test_example_has_a_hand_written_independent_spec():
+def test_example_spec_and_description_are_present_and_the_spec_says_it_was_hand_written():
+    """Presence and self-description only: this is NOT evidence of independence (README and LIMITATIONS say so)."""
     text = re.sub(r"[#\s]+", " ", open(P("spec.yaml")).read())
     assert "NOT generated" in text and os.path.exists(P("DESCRIPTION.md"))
+
+
+def _example_summary(with_board=True, blank=False):
+    import copy
+    from circuitverify.mutate import run_mutation, summarise
+    from circuitverify.netlist import load_netlist
+    from circuitverify.pcb import load_pcb
+    from circuitverify.spec import load_spec
+    spec = load_spec(P("spec.yaml"))
+    if blank:
+        spec = copy.deepcopy(spec)
+        for part in spec.parts.values():
+            part["value"] = part["footprint"] = None
+    board = load_pcb(P("opamp_buffer.kicad_pcb")) if with_board else None
+    return summarise(run_mutation(spec, load_netlist(P("opamp_buffer.net")), board, seed=0))
+
+
+def test_example_mutation_score_is_exactly_the_documented_one():
+    s = _example_summary()
+    assert (s["detected"], s["total"], s["all_total"], s["all_detected"]) == (233, 235, 251, 249)
+    assert s["undetected_ids"] == ["value_changed-005", "value_changed-006"]
+    assert sorted({e["id"].rsplit("-", 1)[0] for e in s["equivalent"]}) == ["pad_swap", "pin_swap"] and len(s["equivalent"]) == 16
+    assert s["invalid"] == [] and len(s["trivially_detected"]) == 7
+
+
+def test_example_mutation_score_netlist_only_and_with_a_value_free_spec():
+    s = _example_summary(with_board=False)
+    assert (s["detected"], s["total"], s["all_total"], len(s["equivalent"])) == (131, 133, 141, 8)
+    s = _example_summary(with_board=False, blank=True)
+    assert (s["detected"], s["total"]) == (111, 133)                     # all 11 value and 11 footprint mutants are missed
+    assert s["per_operator"]["value_changed"]["detected"] == 0 and s["per_operator"]["footprint_changed"]["detected"] == 0
 
 
 @pytest.mark.skipif(not os.environ.get("CIRCUITVERIFY_TEST_KICAD"), reason="set CIRCUITVERIFY_TEST_KICAD=1 (needs kicad-cli on PATH)")
