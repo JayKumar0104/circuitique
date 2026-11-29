@@ -116,3 +116,28 @@ def test_non_text_entries_are_rejected(tmp_path, text):
 
 def test_numeric_value_text_is_kept(tmp_path):
     assert _load(tmp_path, "parts:\n  R1: {value: 100}\nnets:\n  A: [R1.1]\n").parts["R1"]["value"] == "100"
+
+
+# ---- Re-review A5: YAML merge keys can hide duplicate keys, so they are rejected
+
+def test_merge_key_smuggling_a_duplicate_part_is_rejected(tmp_path):
+    p = tmp_path / "s.yaml"
+    p.write_text("nets:\n  A: [U1.1, U1.2]\nparts:\n  <<: {U1: {value: 99k}, U1: {}}\n")
+    with pytest.raises(SpecError):
+        load_spec(str(p))
+
+
+def test_any_merge_key_is_rejected(tmp_path):
+    p = tmp_path / "s.yaml"
+    p.write_text("base: &b {value: 1k}\nnets:\n  A: [R1.1, R1.2]\nparts:\n  R1: {<<: *b}\n")
+    with pytest.raises(SpecError, match="merge"):
+        load_spec(str(p))
+
+
+def test_merge_key_is_exit_2(tmp_path):
+    from circuitverify.cli import main
+    from helpers import make_net
+    s = tmp_path / "s.yaml"
+    s.write_text("nets:\n  A: [R1.1, R1.2]\nparts:\n  <<: {R1: {value: 99k}, R1: {}}\n")
+    n = tmp_path / "n.net"; n.write_text(make_net({"R1": ("1k", "")}, {"A": [("R1", "1"), ("R1", "2")]}))
+    assert main(["check", str(s), str(n)]) == 2
