@@ -50,6 +50,8 @@ def parse_netlist(text: str) -> Design:
             ref, pin = _val(node, "ref"), _val(node, "pin")
             if ref is None or pin is None:
                 raise LoadError(f"malformed node in net {name!r}")
+            if d.pins.get((ref, pin)) == name:
+                continue   # the same node listed twice in one net (e.g. stacked pins with one number)
             if (ref, pin) in d.pins:
                 raise LoadError(f"pin {ref}.{pin} appears in two nets ({d.pins[(ref, pin)]!r} and {name!r})")
             d.pins[(ref, pin)] = name

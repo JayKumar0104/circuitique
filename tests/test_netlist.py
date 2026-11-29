@@ -68,3 +68,8 @@ def test_syntax_error_reported_as_loaderror(tmp_path):
     p.write_text("(export (components")
     with pytest.raises(LoadError):
         load_netlist(str(p))
+
+
+def test_same_node_twice_in_one_net_is_accepted():
+    d = parse_netlist(make_net({"U1": ("x", "")}, {"A": [("U1", "1"), ("U1", "1")]}))
+    assert d.nets() == {"A": frozenset({("U1", "1")})}
