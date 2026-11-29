@@ -7,11 +7,33 @@ comes from ``(property "Reference" ...)`` (KiCad 8+) or ``(fp_text reference ...
 from __future__ import annotations
 
 from .model import Board, LoadError, decode_input, read_input
-from .reader import NetRegistry, one, parse_nonneg_int, text as field_text
+from .reader import NetRegistry, check_records, one, parse_nonneg_int, text as field_text
 from .sexp import ParseError, find, is_quoted, parse, uq
 
 _PAD_TYPES = frozenset({"thru_hole", "smd", "connect", "np_thru_hole"})
 _PAD_SHAPES = frozenset({"circle", "rect", "oval", "trapezoid", "roundrect", "custom"})
+_FOOTPRINT_CHILDREN = frozenset({
+    "version", "generator", "generator_version", "layer", "tedit", "tstamp", "uuid", "at", "descr", "tags", "path",
+    "autoplace_cost90", "autoplace_cost180", "solder_mask_margin", "solder_paste_margin", "solder_paste_ratio",
+    "clearance", "zone_connect", "thermal_width", "thermal_gap", "attr",
+    "property", "fp_text", "fp_text_box", "fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve",
+    "dimension", "pad", "zone", "group", "model", "net_tie_pad_groups", "private_layers",
+    "duplicate_pad_numbers_are_jumpers", "embedded_fonts", "embedded_files",
+    "locked", "placed", "sheetname", "sheetfile", "allow_soldermask_bridges",
+    "component_classes", "teardrops", "image", "table", "rule_area",
+})
+_FOOTPRINT_BARE = frozenset({"locked", "placed"})
+_PAD_CHILDREN = frozenset({
+    "at", "size", "drill", "layers", "net", "uuid", "tstamp", "property",
+    "roundrect_rratio", "chamfer_ratio", "chamfer", "rect_delta", "die_length",
+    "solder_mask_margin", "solder_paste_margin", "solder_paste_margin_ratio", "solder_paste_ratio",
+    "clearance", "copper_clearance", "solder_mask_clearance", "solder_paste_clearance",
+    "zone_connect", "zone_layer_connections", "thermal_width", "thermal_gap",
+    "thermal_bridge_width", "thermal_bridge_angle", "pinfunction", "pintype",
+    "remove_unused_layers", "keep_end_layers", "options", "primitives",
+    "teardrops", "tenting", "locked", "padstack", "custom",
+})
+_PAD_BARE = frozenset({"locked"})
 
 
 def load_pcb(path: str, data: bytes | None = None) -> Board:
@@ -116,6 +138,9 @@ def parse_pcb(text: str) -> Board:
         raise LoadError(str(e)) from e
     if not root or root[0] != "kicad_pcb":
         raise LoadError("not a KiCad board: top-level form is not (kicad_pcb ...)")
+    check_records(root, "board", allowed_heads=None)
+    if find(root, "module"):
+        raise LoadError("board: legacy (module ...) footprints are not supported; convert to KiCad 6+ (footprint ...) format")
     b = Board()
     v = one(root, "version", "board")
     if v is not None:
@@ -126,14 +151,15 @@ def parse_pcb(text: str) -> Board:
     table = _net_table(root, net_reg)
     for n, fp in enumerate(find(root, "footprint"), 1):
         where = f"footprint #{n}"
+        if len(fp) < 2 or not isinstance(fp[1], str):
+            raise LoadError(f"{where}: missing or malformed footprint name")
+        check_records(fp, where, _FOOTPRINT_CHILDREN, start=2, allowed_bare=_FOOTPRINT_BARE)
         ref, fval, fdesc = _footprint_meta(fp, where)
         if ref is None or ref == "":
             raise LoadError(f"{where}: footprint without a Reference")
         where = f"footprint {ref}"
         if ref in b.footprints:
             raise LoadError(f"duplicate footprint reference {ref} on the board")
-        if len(fp) < 2 or not isinstance(fp[1], str):
-            raise LoadError(f"{where}: missing or malformed footprint name")
         b.footprints[ref] = uq(fp[1])
         if fval is not None:
             b.values[ref] = fval
@@ -154,15 +180,12 @@ def parse_pcb(text: str) -> Board:
                 raise LoadError(f"{pad_where}: invalid pad type {pad[2]!r}")
             if not isinstance(pad[3], str) or is_quoted(pad[3]) or pad[3] not in _PAD_SHAPES:
                 raise LoadError(f"{pad_where}: invalid pad shape {pad[3]!r}")
-            for item in pad[4:]:
-                if isinstance(item, list):
-                    if not item or not isinstance(item[0], str) or is_quoted(item[0]):
-                        raise LoadError(f"{pad_where}: malformed sub-record in pad")
-                elif item != "locked":
-                    raise LoadError(f"{pad_where}: unexpected bare token {item!r} in pad")
+            check_records(pad, pad_where, _PAD_CHILDREN, start=4, allowed_bare=_PAD_BARE)
             net = _pad_net(pad, table, pad_where)
             net_reg.observe(net)
             if num == "":
+                if net is not None:
+                    raise LoadError(f"{where}: unnumbered pad carries net {net!r} and cannot be checked against the netlist")
                 continue
             b.pads.setdefault((ref, num), []).append(net)
     return b

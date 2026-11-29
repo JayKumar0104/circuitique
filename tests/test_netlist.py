@@ -183,3 +183,55 @@ def test_empty_or_slash_only_netlist_names_rejected(bad_name):
 def test_unexpected_section_entries_and_syntax_errors_raise_loaderror(txt):
     with pytest.raises(LoadError):
         parse_netlist(txt)
+
+
+# ---- Review 4 Class 2: connection and component records must never silently disappear
+
+@pytest.mark.parametrize("txt", [
+    # Reported case: quoted "node" keyword inside net
+    '(export (version "E") (components (comp (ref "U1") (value "IC"))) '
+    '(nets (net (code "1") (name "A") (node (ref "U1") (pin "1")) ("node" (ref "U1") (pin "2")))))',
+    # Unknown record type inside net
+    '(export (version "E") (components (comp (ref "U1") (value "IC"))) '
+    '(nets (net (code "1") (name "A") (node (ref "U1") (pin "1")) (pin (ref "U1") (pin "2")))))',
+    # Bare token / empty list inside net
+    '(export (version "E") (components (comp (ref "U1") (value "IC"))) '
+    '(nets (net (code "1") (name "A") (node (ref "U1") (pin "1")) stray)))',
+    '(export (version "E") (components (comp (ref "U1") (value "IC"))) '
+    '(nets (net (code "1") (name "A") (node (ref "U1") (pin "1")) ())))',
+    # Quoted keyword or unknown record inside node
+    '(export (version "E") (components (comp (ref "U1") (value "IC"))) '
+    '(nets (net (code "1") (name "A") (node (ref "U1") (pin "1") ("pintype" "passive")))))',
+    '(export (version "E") (components (comp (ref "U1") (value "IC"))) '
+    '(nets (net (code "1") (name "A") (node (ref "U1") (pin "1") (unknown "x")))))',
+    '(export (version "E") (components (comp (ref "U1") (value "IC"))) '
+    '(nets (net (code "1") (name "A") (node (ref "U1") (pin "1") (pintype (bad))))))',
+    # Quoted keyword or unknown record inside comp / fields / property / libsource
+    '(export (version "E") (components (comp (ref "U1") ("value" "IC"))) (nets))',
+    '(export (version "E") (components (comp (ref "U1") (bogus "x"))) (nets))',
+    '(export (version "E") (components (comp (ref "U1") (fields ("field" (name "Description") "Polar")))) (nets))',
+    '(export (version "E") (components (comp (ref "U1") (fields (unknown "x")))) (nets))',
+    '(export (version "E") (components (comp (ref "U1") (property (name "Description") (value "x") (extra "y")))) (nets))',
+    '(export (version "E") (components (comp (ref "U1") (libsource (lib "Device") (part "R") (bogus "x")))) (nets))',
+    # Quoted keyword or unknown record at top-level export / design
+    '(export ("nets" (net (code "1") (name "A"))) (components (comp (ref "U1"))) (nets))',
+    '(export (unknown_section "x") (components (comp (ref "U1"))) (nets))',
+    '(export (design ("tool" "Eeschema")) (components (comp (ref "U1"))) (nets))',
+])
+def test_review4_quoted_or_unknown_netlist_records_rejected(txt):
+    with pytest.raises(LoadError):
+        parse_netlist(txt)
+
+
+def test_review4_quoted_node_record_exits_2_end_to_end(tmp_path, capsys):
+    """Codex review 4: appending ("node" (ref "U1") (pin "2")) inside net A must exit 2, never PASS."""
+    from circuitverify.cli import main
+    s = tmp_path / "s.yaml"
+    s.write_text("nets:\n  A: [U1.1]\n")
+    n = tmp_path / "n.net"
+    n.write_text(
+        '(export (version "E") (components (comp (ref "U1") (value "IC") (footprint ""))) '
+        '(nets (net (code "1") (name "A") (node (ref "U1") (pin "1")) ("node" (ref "U1") (pin "2")))))'
+    )
+    assert main(["check", str(s), str(n)]) == 2
+    assert "error:" in capsys.readouterr().err

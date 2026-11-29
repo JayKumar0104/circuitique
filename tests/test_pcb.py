@@ -371,3 +371,44 @@ def test_footprint_descr_and_tags_parsed_and_validated():
     ):
         with pytest.raises(LoadError):
             parse_pcb(bad)
+
+
+# ---- Review 4 Class 2: quoted keywords, unknown records, and legacy modules must never silently disappear
+
+@pytest.mark.parametrize("txt", [
+    # Quoted keywords at top level
+    '(kicad_pcb ("footprint" "L:F" (property "Reference" "R1") (pad "1" smd rect (net "A"))))',
+    '(kicad_pcb ("net" 1 "A") (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net "A"))))',
+    '(kicad_pcb stray_token (footprint "L:F" (property "Reference" "R1")))',
+    '(kicad_pcb () (footprint "L:F" (property "Reference" "R1")))',
+    # Legacy KiCad 5 (module ...) must not silently disappear
+    '(kicad_pcb (module "L:F" (fp_text reference "R1") (pad "1" smd rect (net "A"))))',
+    # Quoted keywords or unknown records inside footprint
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net "A")) ("pad" "2" smd rect (net "B"))))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") ("property" "Description" "Polarized") (pad "1" smd rect (net "A"))))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") ("fp_text" reference "R2") (pad "1" smd rect (net "A"))))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") ("descr" "Polarized") (pad "1" smd rect (net "A"))))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") ("tags" "CP") (pad "1" smd rect (net "A"))))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") (unknown_fp_rec "x") (pad "1" smd rect (net "A"))))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") stray_fp_token (pad "1" smd rect (net "A"))))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") () (pad "1" smd rect (net "A"))))',
+    # Unknown sub-record inside pad
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net "A") (bogus_pad_rec "x"))))',
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net_typo "A"))))',
+    # Unnumbered pad carrying a net must not silently disappear
+    '(kicad_pcb (footprint "L:F" (property "Reference" "R1") (pad "" smd rect (net "A"))))',
+])
+def test_review4_quoted_or_unknown_board_records_rejected(txt):
+    with pytest.raises(LoadError):
+        parse_pcb(txt)
+
+
+def test_review4_quoted_pad_in_board_exits_2_end_to_end(tmp_path, capsys):
+    from circuitverify.cli import main
+    from helpers import make_net
+    s = tmp_path / "s.yaml"; s.write_text("nets:\n  A: [R1.1]\n")
+    n = tmp_path / "n.net"; n.write_text(make_net({"R1": ("1k", "L:F")}, {"A": [("R1", "1")]}))
+    b = tmp_path / "b.kicad_pcb"
+    b.write_text('(kicad_pcb (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net "A")) ("pad" "2" smd rect (net "B"))))')
+    assert main(["check", str(s), str(n), "--pcb", str(b)]) == 2
+    assert "error:" in capsys.readouterr().err
