@@ -998,3 +998,58 @@ def test_review4_divergent_mutant_classified_invalid_and_excluded_from_score():
                meta={"pin": ("U1", "1"), "src_net": "A"})
     cls, reason = classify_mutant(d, None, m)
     assert cls == "invalid" and reason
+
+
+# ---- Review 4 Class 6: generated mutations stay within supported input constraints
+
+@pytest.mark.parametrize("old", [
+    "4k" + "1" * 62,                              # reported: 64-char RKM infix (was emitting 66 chars)
+    "4n" + "1" * 62,                              # 64-char capacitor RKM infix
+    "2R" + "1" * 62,                              # 64-char ohm RKM infix
+    "1." + "1" * 62,                              # 64-char plain decimal
+    "9." + "9" * 60 + "9Ω",                       # 64-char plain decimal with 1-char unit
+    "9." + "9" * 58 + "9ohm",                     # 64-char plain decimal with 3-char unit
+    "999999999999999." + "9" * 47 + "Ω",          # 64-char near 1e15 ceiling
+    "0." + "0" * 14 + "1" * 48,                   # 64-char near 1e-15 floor
+    "0." + "0" * 14 + "1" * 47 + "F",             # 64-char near 1e-15 floor with unit
+    "1." + "0" * 61 + "1",                        # 64-char high-precision decimal
+    "1000000000000000",                           # exact 1e15 ceiling
+    "1000000000000000F",                          # exact 1e15 ceiling with unit
+    "1000000GΩ",                                  # exact 1e15 ceiling with prefix & unit
+    "0.000000000000001",                          # exact 1e-15 floor
+    "0.001pF",                                    # exact 1e-15 floor with prefix & unit
+])
+def test_review4_near_limit_quantity_mutations_stay_within_normaliser_limits(old):
+    from circuitverify.values import _MAX_TEXT_LEN, mutate_quantity
+    q_old = normalise_quantity(old)
+    assert q_old is not None, f"fixture {old!r} should parse as a valid quantity"
+    new = mutate_quantity(old)
+    assert new is not None and len(new) <= _MAX_TEXT_LEN, f"{old!r} -> {new!r} (len={len(new) if new else None})"
+    q_new = normalise_quantity(new)
+    assert q_new is not None, f"{old!r} -> {new!r} failed to re-parse as quantity"
+    assert q_new.unit == q_old.unit
+    assert q_new.value != q_old.value
+    assert not values_equal(new, old)
+
+
+def test_review4_64_char_rkm_value_changed_mutant_is_valid_quantity_end_to_end():
+    from circuitverify.values import _MAX_TEXT_LEN
+    val64 = "4k" + "1" * 62
+    assert len(val64) == _MAX_TEXT_LEN
+    d = parse_netlist(make_net({"R1": (val64, "Resistor_SMD:R_0603_1608Metric")}, {"A": [("R1", "1")], "B": [("R1", "2")]}))
+    ms = [m for m in generate(d, None, seed=0, cap=100) if m.operator == "value_changed"]
+    assert len(ms) == 1
+    assert ms[0].classification == "genuine"
+    new_v = ms[0].design.parts["R1"].value
+    assert len(new_v) <= _MAX_TEXT_LEN
+    qn = normalise_quantity(new_v)
+    assert qn is not None and qn.unit == "ohm" and not values_equal(new_v, val64)
+
+
+def test_review4_unmutable_quantity_is_marked_invalid(monkeypatch):
+    from circuitverify import mutate as mut_mod
+    d = parse_netlist(make_net({"R1": ("10k", "")}, {"A": [("R1", "1")]}))
+    monkeypatch.setattr(mut_mod, "mutate_quantity", lambda s: None)
+    ms = [m for m in generate(d, None, seed=0, cap=100) if m.operator == "value_changed"]
+    assert len(ms) == 1
+    assert ms[0].classification == "invalid" and ms[0].reason

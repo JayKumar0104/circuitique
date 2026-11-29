@@ -86,14 +86,14 @@ def _sample(items: list, cap: int, rng: Rng) -> list:
     return [items[i] for i in keep]
 
 
-def change_value(v: str) -> str:
+def change_value(v: str) -> str | None:
     """A value that is certainly different and semantically valid: numeric quantities are multiplied by ten
-    (or divided by ten near the 1e15 ceiling, or changed from 0 to 10 in the same prefix/unit) while preserving
-    their explicit unit (``4k7`` -> ``47kΩ``, ``4n7`` -> ``47nF``, ``0R`` -> ``10R``, ``1234567`` -> ``12345670``);
-    other text loses its last character (a one-character text gets an ``X``)."""
-    mutated = mutate_quantity(v)
-    if mutated is not None:
-        return mutated
+    (or divided by ten near the 1e15 ceiling, or changed from 0 to 10 in the same prefix/unit, staying within
+    the normaliser's 64-character and magnitude limits) while preserving their explicit unit (``4k7`` -> ``47kΩ``,
+    ``4n7`` -> ``47nF``, ``0R`` -> ``10R``, ``1234567`` -> ``12345670``); returns ``None`` if a valid quantity
+    cannot be mutated within limits. Non-quantity text loses its last character (a one-character text gets ``X``)."""
+    if normalise_quantity(v) is not None:
+        return mutate_quantity(v)
     t = v.strip()
     new = t[:-1] if len(t) > 1 else t + "X"
     if values_equal(new, v):
@@ -220,8 +220,12 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
         d = design.clone()
         old = design.parts[r].value
         new = change_value(old)
-        d.parts[r].value = new
-        add("value_changed", f"change value of {r}: {old!r} -> {new!r}", d, ref=r, old_val=old, new_val=new)
+        if new is not None:
+            d.parts[r].value = new
+            desc = f"change value of {r}: {old!r} -> {new!r}"
+        else:
+            desc = f"change value of {r}: {old!r} -> (no valid value within normaliser limits)"
+        add("value_changed", desc, d, ref=r, old_val=old, new_val=new)
 
     # footprint_changed: replaced by the next different footprint in use (or a marked alternative)
     fps = sorted({p.footprint for p in design.parts.values() if p.footprint})
