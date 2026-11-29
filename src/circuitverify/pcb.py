@@ -22,7 +22,7 @@ def load_pcb(path: str, data: bytes | None = None) -> Board:
         raise LoadError(f"board {path}: {e}") from e
 
 
-_INT = re.compile(r"-?[0-9]+\Z")
+_INT = re.compile(r"-?[0-9]{1,18}\Z")   # at most 18 digits: a longer number is not a net number (and int() has a digit limit)
 
 
 def _footprint_ref(fp, where):
@@ -73,7 +73,7 @@ def _pad_net(pad, table, where):
         raise LoadError(f"{where}: malformed (net ...); expected (net \"NAME\"), (net N \"NAME\") or (net N)")
     if len(n) == 3:
         if is_quoted(n[1]) or not _INT.match(n[1]):
-            raise LoadError(f"{where}: (net {n[1]} ...): the net number must be an unquoted integer")
+            raise LoadError(f"{where}: (net {n[1]} ...): the net number must be an unquoted integer of at most 18 digits")
         num, name = int(n[1]), uq(n[2])
         if table:
             if num not in table:
@@ -93,7 +93,7 @@ def _pad_net(pad, table, where):
         else:
             raise LoadError(f"{where}: net number {num} is not in the board's net table")
     else:
-        raise LoadError(f"{where}: (net {n[1]}): an unquoted net token must be an integer")
+        raise LoadError(f"{where}: (net {n[1]}): an unquoted net token must be an integer of at most 18 digits")
     return name if name != "" else None
 
 
