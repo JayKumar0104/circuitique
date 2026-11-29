@@ -330,3 +330,43 @@ def test_meaningful_score_excludes_equivalent_and_lists_them_by_name():
          "cap_per_operator": 1000, "summary": s, "undetected": [m for m in run_mutation(SP, NL, BD, cap=1000)["mutants"] if not m["detected"]],
          "scope": "scope"})
     assert "genuine mutants only" in text and "Equivalent mutants" in text and s["equivalent"][0]["id"] in text
+
+
+# ---- Review B3: sampling does not depend on the Python version
+
+def test_rng_known_answers_are_fixed_by_this_code():
+    from circuitverify.mutate import Rng
+    r = Rng(0)
+    assert [r.below(1000) for _ in range(6)] == [918, 412, 87, 593, 148, 861]
+    assert Rng(1).sample(range(10), 4) == [3, 4, 7, 6]
+    assert Rng(-5).below(7) in range(7)
+
+
+def test_rng_sample_is_distinct_and_uniform_enough():
+    from circuitverify.mutate import Rng
+    r = Rng(3)
+    for _ in range(50):
+        s = r.sample(range(20), 7)
+        assert len(set(s)) == 7 and set(s) <= set(range(20))
+    counts = [0] * 5
+    r = Rng(9)
+    for _ in range(5000):
+        counts[r.below(5)] += 1
+    assert all(800 < c < 1200 for c in counts)
+
+
+@pytest.mark.parametrize("seed,cap,total,digest", [
+    (0, 60, 251, "9031b05b63a56e6d9d0936508cf0e864fd1418d617d987f9ed274fab659f6246"),
+    (1, 60, 251, "33189f813b27ec32c19e273fec48d05caab0dd0fbc642c817efa6ea50dbe0280"),
+    (0, 5, 70, "55bb1b43e3e835eb134588192bfd3f03cc3213e48946004c47187dbcee2ba172"),
+])
+def test_example_mutant_list_is_identical_on_every_python(seed, cap, total, digest):
+    """Golden hash of the generated mutant ids and descriptions; any Python version must reproduce it."""
+    import hashlib
+    import os
+    from circuitverify.netlist import load_netlist
+    from circuitverify.pcb import load_pcb
+    ex = os.path.join(os.path.dirname(__file__), "..", "examples", "opamp_buffer")
+    ms = generate(load_netlist(os.path.join(ex, "opamp_buffer.net")), load_pcb(os.path.join(ex, "opamp_buffer.kicad_pcb")), seed, cap)
+    assert len(ms) == total
+    assert hashlib.sha256("\n".join(m.id + "|" + m.description for m in ms).encode()).hexdigest() == digest

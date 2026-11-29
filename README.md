@@ -49,11 +49,13 @@ See [docs/METHODOLOGY.md](docs/METHODOLOGY.md): independent specification, parti
 
 Netlist (judged by the specification check): `pin_swap`, `pin_moved`, `pin_open`, `nets_merged`, `net_split`, `value_changed`, `footprint_changed`, `part_removed`, `part_added`.
 Board, with `--pcb` (judged by pad parity): `pad_net_changed`, `pad_net_cleared`, `pad_swap`, `board_footprint_removed`, `pad_removed`.
-Mutants are generated deterministically from a seed (targets are a seeded sample, not an enumeration of all faults); each applies exactly one fault.
+Mutants are generated deterministically from a seed (a version-independent SHA-256 based generator, so the same seed gives the same mutants on every Python version; targets are a seeded sample, not an enumeration of all faults); each applies exactly one fault.
 
 ## Reproducible examples
 
 `examples/opamp_buffer/` is a new, tiny KiCad 10 project (about 11 parts: input connector, RC input filter, bias divider, op-amp buffer with decoupling, output connector). It contains the schematic, a placed (unrouted) board, the exported netlist, a written circuit description ([DESCRIPTION.md](examples/opamp_buffer/DESCRIPTION.md)) and a hand-written `spec.yaml`. `regenerate.sh` re-exports the netlist with `kicad-cli`; a test checks the committed files against `manifest.json` so CI does not need KiCad. **It is an example only: it was not simulated, built or validated as hardware.**
+
+**Example score and its limits.** On this example `circuitverify mutate` reports 233 / 235 genuine mutants detected (99.1 %), with 16 equivalent mutants (swapped pins / pads of two-terminal resistors and capacitors) listed separately and two undetected value changes on connectors the specification leaves open. **Independence disclosure:** the description, the specification, the schematic and the board of this example were all produced in one AI-assisted session by the same author, so the specification is *not* independent of the design in the sense this tool requires; the score shows that the mechanics work, not that an independent specification would score this well. Parts of the score are by construction: `part_added` mutants are detected by the new reference alone, and the targets are a seeded sample.
 
 ## Demonstrated test coverage
 

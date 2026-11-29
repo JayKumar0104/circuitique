@@ -12,7 +12,7 @@ netlist mutant trivially "detected" by parity.
 """
 from __future__ import annotations
 
-import random
+import hashlib
 import re
 from dataclasses import dataclass
 from typing import Callable
@@ -41,7 +41,42 @@ class Mutant:
     reason: str = ""
 
 
-def _sample(items: list, cap: int, rng: random.Random) -> list:
+class Rng:
+    """Deterministic generator whose sequence is fixed by this code, not by the Python version: the stream is
+    SHA-256("circuitverify:<seed>:<counter>"); a value in [0, n) is drawn by rejection sampling from 256-bit words.
+    (The standard ``random`` module guarantees reproducibility of ``random()`` only; ``sample`` / ``choice`` / ``randrange``
+    have changed between Python releases.)"""
+
+    def __init__(self, seed: int):
+        self.seed, self.counter = int(seed), 0
+
+    def below(self, n: int) -> int:
+        limit = (1 << 256) - ((1 << 256) % n)
+        while True:
+            w = int.from_bytes(hashlib.sha256(f"circuitverify:{self.seed}:{self.counter}".encode()).digest(), "big")
+            self.counter += 1
+            if w < limit:
+                return w % n
+
+    def randrange(self, n: int) -> int:
+        return self.below(n)
+
+    def randint(self, a: int, b: int) -> int:
+        return a + self.below(b - a + 1)
+
+    def choice(self, seq):
+        return seq[self.below(len(seq))]
+
+    def sample(self, seq, k: int) -> list:
+        """k distinct items of ``seq`` (partial Fisher-Yates)."""
+        pool = list(seq)
+        for i in range(k):
+            j = i + self.below(len(pool) - i)
+            pool[i], pool[j] = pool[j], pool[i]
+        return pool[:k]
+
+
+def _sample(items: list, cap: int, rng: Rng) -> list:
     """Keep at most ``cap`` items, chosen by the seeded rng, in their original (sorted) order."""
     if len(items) <= cap:
         return items
@@ -86,7 +121,7 @@ def _net_of(design: Design, pin):
 
 
 def netlist_mutants(design: Design, seed: int, cap: int) -> list:
-    rng = random.Random(seed)
+    rng = Rng(seed)
     out: list = []
     conn = design.connected_pins()
     nets = sorted(design.nets())
@@ -199,7 +234,7 @@ def board_skipped(board: Board) -> list:
 
 
 def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
-    rng = random.Random(seed + 1)
+    rng = Rng(seed + 1)
     out: list = []
     # single physical pads that carry a real net (a pad whose net is empty or "unconnected-..." is not connected)
     numbered = sorted(k for k, nets in board.pads.items() if len(nets) == 1 and norm_net(nets[0]) is not None)
