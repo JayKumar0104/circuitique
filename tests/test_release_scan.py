@@ -95,3 +95,27 @@ def test_the_scanner_does_not_contain_this_machine_s_identifiers():
     for ident in {getpass.getuser(), os.path.basename(os.path.expanduser("~")), socket.gethostname().split(".")[0]}:
         if len(ident) >= 3:
             assert ident.lower() not in src
+
+
+# ---- Re-review: annotated tag messages (and tagger fields) of reachable tags are scanned
+
+def test_private_term_only_in_an_annotated_tag_message_is_found(tmp_path):
+    repo = make_repo(tmp_path, {"a.txt": "clean\n"}, f"Add\n\n{GOOD}")
+    run_git(repo, "tag", "-a", "v0.0.1", "-m", "release of the Zebrafish edition")
+    assert scan(repo)[0] == 0
+    code, out = scan(repo, "--term", "zebrafish")
+    assert code == 1 and "annotated tags/v0.0.1" in out and "local identifiers: 1" in out.split("== history")[1]
+    assert "Zebrafish" not in out
+
+
+def test_tagger_address_in_an_annotated_tag_is_checked(tmp_path):
+    repo = make_repo(tmp_path, {"a.txt": "clean\n"}, f"Add\n\n{GOOD}")
+    run_git(repo, "tag", "-a", "v0.0.1", "-m", "ok", env={"GIT_COMMITTER_EMAIL": "me@" + EXAMPLE_ORG})
+    code, out = scan(repo)
+    assert code == 1 and "e-mail addresses: 1" in out.split("== history")[1]
+
+
+def test_clean_annotated_tag_passes(tmp_path):
+    repo = make_repo(tmp_path, {"a.txt": "clean\n"}, f"Add\n\n{GOOD}")
+    run_git(repo, "tag", "-a", "v0.0.1", "-m", "First release")
+    assert scan(repo)[0] == 0
