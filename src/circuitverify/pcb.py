@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from .model import Board, LoadError, decode_input, read_input
+from .model import Board, LoadError, decode_input, norm_net, read_input
 from .reader import one
 from .sexp import ParseError, find, is_quoted, parse, uq
 
@@ -127,4 +127,11 @@ def parse_pcb(text: str) -> Board:
             if num == "":
                 continue
             b.pads.setdefault((ref, num), []).append(net)
+    shown: dict = {}   # name with the leading '/' removed -> the raw name that owns it (as the netlist reader does)
+    for nets in b.pads.values():
+        for n in nets:
+            nn = norm_net(n)
+            if nn is not None and shown.setdefault(nn, n) != n:
+                raise LoadError(f"ambiguous board net names {shown[nn]!r} and {n!r}: two different nets would be called {nn!r} "
+                                f"once the leading '/' is removed, so they cannot be compared by name")
     return b
