@@ -305,3 +305,23 @@ def test_board_serializer_preserves_value_description_descr_and_tags_across_muta
             assert rep.descriptions == {"C1": "Bulk cap"}
             assert rep.descr == {"C1": "Polarized electrolytic capacitor"}
             assert rep.tags == {"C1": "CP electrolytic"}
+
+
+@BOUNDED
+@given(
+    whole=st.integers(min_value=1, max_value=9),
+    code=st.sampled_from(["R", "k", "M", "p", "n", "u"]),
+    frac_len=st.integers(min_value=55, max_value=62),
+    digit=st.sampled_from(["1", "5", "9"]),
+)
+def test_near_limit_64_char_rkm_quantities_always_mutate_within_limits(whole, code, frac_len, digit):
+    from circuitverify.values import _MAX_TEXT_LEN
+    raw = f"{whole}{code}" + digit * frac_len
+    assert len(raw) <= _MAX_TEXT_LEN
+    q = normalise_quantity(raw)
+    assert q is not None
+    mut = change_value(raw)
+    assert mut is not None and len(mut) <= _MAX_TEXT_LEN
+    qm = normalise_quantity(mut)
+    assert qm is not None and qm.unit == q.unit and qm.value != q.value
+    assert not values_equal(mut, raw)

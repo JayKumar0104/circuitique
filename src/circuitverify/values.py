@@ -174,21 +174,80 @@ def format_quantity(value: Decimal, unit: str | None, *, prefix: str = "", unit_
     return f"{format_decimal(scaled)}{prefix}{suffix}"
 
 
+def _valid_quantity_mutation(cand: str, q_old: Quantity, orig: str) -> bool:
+    if len(cand) > _MAX_TEXT_LEN:
+        return False
+    q_new = normalise_quantity(cand)
+    return (
+        q_new is not None
+        and q_new.unit == q_old.unit
+        and q_new.value != q_old.value
+        and not values_equal(cand, orig)
+    )
+
+
+def _fit_formatted_quantity(value: Decimal, unit: str | None, *, prefix: str, unit_text: str) -> str | None:
+    """Format ``(value, unit)`` within ``_MAX_TEXT_LEN`` characters, trimming excess fractional precision if needed."""
+    cand = format_quantity(value, unit, prefix=prefix, unit_text=unit_text)
+    if len(cand) <= _MAX_TEXT_LEN:
+        return cand
+    suffix = unit_text or (_DEFAULT_UNIT_SUFFIX[unit] if unit is not None else "")
+    tail = f"{prefix}{suffix}"
+    budget = _MAX_TEXT_LEN - len(tail)
+    if budget < 1:
+        return None
+    with localcontext(DEC_CTX):
+        scaled = value / _PREFIX_DEC[prefix]
+    digits = format_decimal(scaled)
+    if "." not in digits:
+        return None
+    head, _, frac = digits.partition(".")
+    if len(head) > budget:
+        return None
+    if len(head) + 1 >= budget:
+        trimmed = head
+    else:
+        trimmed = f"{head}.{frac[:budget - len(head) - 1]}".rstrip("0").rstrip(".")
+    return f"{trimmed}{tail}" if trimmed else None
+
+
 def mutate_quantity(s: str) -> str | None:
-    """If ``s`` parses as a quantity, return a mutated string that re-parses with the same explicit unit
-    and a different magnitude (x10, /10 if x10 would exceed 1e15, or 10 in the original prefix when zero).
-    Returns ``None`` if ``s`` is not a numeric quantity."""
+    """If ``s`` parses as a quantity, return a mutated string within normaliser length and magnitude limits
+    that re-parses with the same explicit unit and a different magnitude (x10, /10 if x10 would exceed 1e15,
+    or 10 in the original prefix when zero; trimming excess fractional digits or choosing another valid magnitude
+    when the primary format would exceed ``_MAX_TEXT_LEN``). Returns ``None`` if ``s`` is not a numeric quantity
+    or no valid mutation within limits exists."""
     q = normalise_quantity(s)
     if q is None:
         return None
     with localcontext(DEC_CTX):
+        scale = _PREFIX_DEC[q.prefix]
+        targets: list[Decimal] = []
         if q.value == 0:
-            new_val = Decimal("10") * _PREFIX_DEC[q.prefix]
+            targets.append(Decimal("10") * scale)
         elif q.value * 10 <= _MAX_VAL:
-            new_val = q.value * 10
+            targets.append(q.value * 10)
+            targets.append(q.value / 10)
         else:
-            new_val = q.value / 10
-    return format_quantity(new_val, q.unit, prefix=q.prefix, unit_text=q.unit_text)
+            targets.append(q.value / 10)
+        for mult in (Decimal("10"), Decimal("2"), Decimal("1"), Decimal("100"), Decimal("0.1")):
+            targets.append(mult * scale)
+        targets.extend((Decimal("10"), Decimal("1")))
+
+    styles = [(q.prefix, q.unit_text)]
+    if q.unit_text:
+        styles.append((q.prefix, ""))
+    if q.prefix:
+        styles.append(("", ""))
+
+    for tv in targets:
+        if not tv.is_finite() or tv == 0 or not (_MIN_VAL <= abs(tv) <= _MAX_VAL):
+            continue
+        for pfx, ut in styles:
+            cand = _fit_formatted_quantity(tv, q.unit, prefix=pfx, unit_text=ut)
+            if cand is not None and _valid_quantity_mutation(cand, q, s):
+                return cand
+    return None
 
 
 def parse_quantity(s: str) -> tuple[float, str | None] | None:
