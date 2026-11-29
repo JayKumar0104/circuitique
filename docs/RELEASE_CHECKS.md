@@ -1,12 +1,12 @@
 # Release checks (pre-publication, run locally)
 
-Re-run on 2026-11-29 (local time) at package version 0.1.0 after the defect-class correctness pass. Nothing has been published, tagged, pushed or uploaded. History has **not** been rewritten; what to do about the pre-existing history hits below is the maintainer's decision. Re-run before any publication.
+Re-run on 2026-11-29 (local time) at package version 0.1.0 after the Codex review 3 defect-class pass. Nothing has been published, tagged, pushed or uploaded. History has **not** been rewritten; what to do about the pre-existing history hits below is the maintainer's decision. Re-run before any publication.
 
 ## Privacy and licensing scan
 
-Command (repository root): `python tools/release_scan.py` (extra private words can be added with `--term`; local user, home-directory and host names are read from the machine at run time and are never stored in the scanner). What it covers: every tracked file at HEAD (NUL-separated `git ls-files -z`, contents and names); every commit header and full message (including trailers, read directly with `git cat-file --batch` so no in-band delimiter such as `@@DIFF` can evade scanning); every blob and file path reachable from every ref (`git rev-list --all --objects`, covering all branches, tags and git notes, including binary blobs); every annotated tag object (including nested annotated tags) and ref name; and every unreachable git object (`git fsck --unreachable --no-reflogs`). Accepted e-mail addresses: the Anthropic no-reply address, the GitHub no-reply form used by the commit identity, and addresses given with `--allow-email`; the only exempt trailer lines are exact Claude and Gemini co-author attribution lines.
+Command (repository root): `python tools/release_scan.py` (extra private words can be added with `--term`; local user, home-directory and host names are read from the machine at run time and are never stored in the scanner). What it covers: every tracked file at HEAD (NUL-separated `git ls-files -z`, contents and names); every commit header and full message (including trailers, read directly with `git cat-file --batch` so no in-band delimiter such as `@@DIFF` can evade scanning); every blob reachable from every ref (`git rev-list --all --objects`, covering all branches, tags and git notes, including binary blobs); every historical file and directory path a blob or tree ever had by traversing every commit's tree with `git ls-tree -r -t -z`; every annotated tag object (including nested annotated tags) and ref name; and every unreachable git object (`git fsck --unreachable --no-reflogs`, including unreachable trees). Accepted e-mail addresses: the Anthropic no-reply address, the GitHub no-reply form used by the commit identity, and addresses given with `--allow-email`. Co-author attribution exemptions are exact line matches only (configurable via `--allow-coauthor` and `--no-default-coauthors`), never wildcard model-name patterns; every other trailer is scanned like any other text.
 
-Result at the commit preceding this documentation update (75 commits, 50 tracked files, one branch, no tags, no remote; default machine local identifiers, 2 terms searched):
+Result at the commit preceding this documentation update (83 commits, 50 tracked files, one branch, no tags, no remote; default machine local identifiers, 2 terms searched):
 
 | Group | HEAD tree | Full history (all refs, objects & commits) |
 |---|---:|---|
@@ -15,7 +15,7 @@ Result at the commit preceding this documentation update (75 commits, 50 tracked
 | IPv4 addresses | 0 | 0 |
 | tokens / keys | 0 | 1 hit (1 historical blob) |
 | supplier / datasheet pages | 0 | 16 hits (6 historical blobs) |
-| other URLs | 1 (the KiCad libraries licence link in `NOTICE`, intended) | 14 hits (5 historical blobs) |
+| other URLs | 1 (the KiCad libraries licence link in `NOTICE`, intended) | 15 hits (6 historical blobs) |
 | project-private notes | 0 | 11 hits (2 historical commit messages, 6 historical blobs) |
 | local identifiers (this machine) | 0 | 0 |
 | e-mail addresses (not accepted) | 0 | 5 hits (1 historical blob) |
@@ -23,7 +23,7 @@ Result at the commit preceding this documentation update (75 commits, 50 tracked
 
 ### Pre-existing history hits (history not rewritten)
 
-All history hits come from earlier pre-pass commits and blobs; the defect-class correctness pass commits add **0** hits on HEAD and **0** hits in history.
+All history hits come from earlier pre-pass commits and blobs; the Review 3 pass commits add **0** hits on HEAD and **0** hits in history.
 
 - **Earlier scanner versions** (`blob 2e5512b`, `tools/release_scan.py`): earlier pattern strings spelled out without character classes (home paths, token prefixes, supplier names). Replaced at HEAD.
 - **Earlier scanner test fixtures** (`blob b2fb8d7`, `tests/test_release_scan.py`): literal fixture strings before they were reassembled from fragments at HEAD.
@@ -42,4 +42,4 @@ All history hits come from earlier pre-pass commits and blobs; the defect-class 
 
 ## Functional checks
 
-See [TEST_RESULTS.md](TEST_RESULTS.md): editable install (`pip install -e ".[dev]"`) in `.venv-neon/` on **Python 3.13.9 only** (`circuitverify 0.1.0`), full suite **539 passed, 1 skipped** (the skipped test requires `CIRCUITVERIFY_TEST_KICAD=1` and `kicad-cli`, not on `PATH` for this run); `check` (PASS) and `mutate` (233 / 235 genuine detected, 99.1%, 16 equivalent all flagged as false alarms, 0 invalid, 2 genuine misses) verified on `examples/opamp_buffer`. `.github/workflows/test.yml` is written but has not been run on GitHub.
+See [TEST_RESULTS.md](TEST_RESULTS.md): editable install (`pip install -e ".[dev]"`) in `.venv-neon/` on **Python 3.13.9 only** (`circuitverify 0.1.0`), full suite **612 passed, 1 skipped** (the skipped test requires `CIRCUITVERIFY_TEST_KICAD=1` and `kicad-cli`, not on `PATH` for this run); `check` (PASS) and `mutate` (233 / 235 genuine detected, 99.1%, 16 equivalent all flagged as false alarms, 0 invalid, 2 genuine misses) verified on `examples/opamp_buffer`. `.github/workflows/test.yml` is written but has not been run on GitHub.

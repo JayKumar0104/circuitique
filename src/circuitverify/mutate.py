@@ -399,8 +399,9 @@ def classify_mutant(design: Design, board: Board | None, m: Mutant, spec: Spec |
 
     invalid     the mutation did not change the model it claims to change;
     equivalent  a ``pin_swap`` (or the matching ``pad_swap``) of the two pins of a non-polarised two-terminal R, C, L or FB:
-                the circuit is the same, so the mutant is not a fault. Polarity is checked across all available evidence
-                (netlist, board, value/description and spec); conflicts or missing evidence on capacitors are treated as genuine.
+                the circuit is the same, so the mutant is not a fault. Polarity is checked from netlist footprint/value/
+                description/libsource (lib and part), board footprint/Value/Description/descr/tags, and spec
+                polarized/footprint/value; conflicts or missing evidence on capacitors are treated as genuine.
     genuine     every other change, including a swap that keeps the partition into nets on a multi-pin or polarised part.
     Equivalent and invalid mutants are listed and left out of the score; an equivalent mutant that the (pin-specific)
     checks flag is reported as a false alarm, not as a detection.
