@@ -12,7 +12,7 @@ Status: version 0.1 (pre-release, under review, not published). Only the bundled
 - **`mutate`**: injects deterministic single faults (pin swap, pin moved, open pin, merged nets, split net, wrong value, wrong footprint, removed part, added part, and four board-pad operators), runs the same checks on each, and reports how many were detected and which were not. It first checks that the unmutated baseline passes.
 - **`hash`**: writes an identity manifest (SHA-256 of each input, tool version, KiCad version if `kicad-cli` is on `PATH`, UTC time). Every `check` and `mutate` report embeds one, so a result can always be tied to the exact files it came from.
 
-Exit codes: `0` pass, `1` differences found, `2` usage or input error. Reports are printed as text and can be written as JSON (`--json OUT`).
+Exit codes: `0` pass, `1` differences found, `2` usage or input error. For `mutate`, `--fail-under PCT` (a plain decimal 0-100, compared exactly) exits `1` when the score is below PCT; if no mutant was generated there is no score, and with `--fail-under` that is exit `2`, never a pass. An invalid `SOURCE_DATE_EPOCH` is exit `2`. Reports are printed as text and can be written as JSON (`--json OUT`).
 
 ## What it does not do
 

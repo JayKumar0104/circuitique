@@ -188,3 +188,57 @@ def test_undeclared_ref_in_net_exits_2_not_pass(tmp_path, capsys):
     net = _edited(tmp_path, "opamp_buffer.net", '\t\t\t\t(ref "J1")\n\t\t\t\t(pin "1")', '\t\t\t\t(ref "X9")\n\t\t\t\t(pin "1")')
     assert main(["check", SPEC, net]) == 2
     assert "X9" in capsys.readouterr().err
+
+
+# ---- Review A7: argument domains, score gate, SOURCE_DATE_EPOCH
+
+@pytest.mark.parametrize("extra", [
+    ["--max-per-operator", "-1"], ["--max-per-operator", "0"], ["--max-per-operator", "x"],
+    ["--fail-under", "nan"], ["--fail-under", "inf"], ["--fail-under", "-1"], ["--fail-under", "100.5"], ["--fail-under", "abc"],
+])
+def test_invalid_mutate_arguments_exit_2(extra, capsys):
+    assert main(["mutate", SPEC, NET] + extra) == 2
+
+
+def test_gate_with_no_score_is_an_error_not_a_pass():
+    from circuitverify.cli import score_gate
+    assert score_gate(0, 0, None) == "ok"                 # no gate requested: nothing to fail
+    assert score_gate(0, 0, __import__("fractions").Fraction(100)) == "no_score"
+
+
+def test_no_score_with_fail_under_exits_2(monkeypatch, capsys):
+    from circuitverify import cli
+    monkeypatch.setattr(cli, "run_mutation", lambda *a, **k: {"baseline_clean": True, "baseline_findings": [], "seed": 0,
+                                                              "cap_per_operator": 1, "mutants": [], "skipped_pads": []})
+    assert main(["mutate", SPEC, NET, "--fail-under", "100"]) == 2
+    assert "no mutants" in capsys.readouterr().err
+    assert main(["mutate", SPEC, NET]) == 0
+
+
+def test_threshold_comparison_is_exact():
+    from fractions import Fraction
+    from circuitverify.cli import score_gate
+    assert score_gate(29, 50, Fraction("58")) == "ok"          # exactly 58 %: 100 * (29 / 50) is 57.99999... in floating point
+    assert score_gate(29, 50, Fraction("58.01")) == "below"
+    assert score_gate(1, 3, Fraction("33.3")) == "ok" and score_gate(1, 3, Fraction("33.4")) == "below"
+    assert score_gate(7, 7, Fraction(100)) == "ok" and score_gate(6, 7, Fraction(100)) == "below"
+
+
+def test_fail_under_exit_codes(capsys):
+    assert main(["mutate", SPEC, NET, "--pcb", PCB, "--fail-under", "100"]) == 1     # two connector value mutants survive
+    assert main(["mutate", SPEC, NET, "--pcb", PCB, "--fail-under", "99"]) == 0
+
+
+@pytest.mark.parametrize("val", ["99999999999999999999", "abc", "-5", "1e3", "253402300800"])
+def test_invalid_source_date_epoch_exits_2(val, monkeypatch, capsys):
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", val)
+    assert main(["check", SPEC, NET]) == 2
+    assert "SOURCE_DATE_EPOCH" in capsys.readouterr().err
+
+
+def test_source_date_epoch_empty_is_ignored_and_valid_is_used(monkeypatch, capsys):
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "")
+    assert main(["check", SPEC, NET]) == 0
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "86400")
+    assert main(["check", SPEC, NET]) == 0
+    assert "1970-01-02T00:00:00Z" in capsys.readouterr().out

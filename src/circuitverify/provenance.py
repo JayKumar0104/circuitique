@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 
@@ -39,13 +40,21 @@ def kicad_cli_version():
 
 
 def utc_now() -> str:
-    """UTC time as ISO-8601; honours SOURCE_DATE_EPOCH for reproducible output."""
+    """UTC time as ISO-8601; honours SOURCE_DATE_EPOCH (whole seconds, 0 to year 9999) for reproducible output.
+
+    An empty variable counts as unset; any other invalid value is a LoadError (exit 2), never silently ignored.
+    """
     sde = os.environ.get("SOURCE_DATE_EPOCH")
-    if sde and sde.isdigit():
+    if sde:
+        if not re.fullmatch(r"[0-9]{1,12}", sde) or int(sde) > _MAX_EPOCH:
+            raise LoadError(f"SOURCE_DATE_EPOCH={sde[:40]!r} is not a whole number of seconds between 0 and {_MAX_EPOCH}")
         t = _dt.datetime.fromtimestamp(int(sde), _dt.timezone.utc)
     else:
         t = _dt.datetime.now(_dt.timezone.utc)
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+_MAX_EPOCH = 253402300799   # 9999-12-31T23:59:59Z
 
 
 def make_manifest(paths, roles=None) -> dict:
