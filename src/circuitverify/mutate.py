@@ -20,7 +20,7 @@ from typing import Callable
 from .check import check_board, check_design
 from .model import Board, Design, Part, norm_net
 from .spec import Spec
-from .values import values_equal
+from .values import parse_value, values_equal
 
 NETLIST_OPERATORS = (
     "pin_swap", "pin_moved", "pin_open", "nets_merged", "net_split",
@@ -47,18 +47,36 @@ def _sample(items: list, cap: int, rng: random.Random) -> list:
     return [items[i] for i in keep]
 
 
+_RKM_CODE = re.compile(r"^([0-9]+)([pnuµμmkKMGR])([0-9]+)$")
+
+
 def change_value(v: str) -> str:
-    """A value that is certainly different: numbers are multiplied by 10, other text loses its last character."""
-    m = re.match(r"^([0-9]*\.?[0-9]+)(.*)$", v.strip())
-    if m:
-        new = f"{float(m.group(1)) * 10:g}{m.group(2)}"
-    elif len(v) > 1:
-        new = v[:-1]
+    """A value that is certainly different: a number is multiplied by exactly ten (``4k7`` becomes ``47k``,
+    ``100nF`` becomes ``1000nF``), other text loses its last character (a one-character text gets an ``X``)."""
+    t = v.strip()
+    m = _RKM_CODE.match(t)
+    if m and parse_value(t) is not None:
+        new = f"{float(f'{m.group(1)}.{m.group(3)}') * 10:g}{m.group(2)}"
     else:
-        new = v + "X"
+        m = re.match(r"^([0-9]*\.?[0-9]+)(.*)$", t)
+        if m and parse_value(t) is not None:
+            new = f"{float(m.group(1)) * 10:g}{m.group(2)}"
+        elif len(v) > 1:
+            new = v[:-1]
+        else:
+            new = v + "X"
     if values_equal(new, v):
         new = v + "X"
     return new
+
+
+def _fresh(base: str, taken) -> str:
+    """``base``, or ``base_2``, ``base_3`` ... : the first name not in ``taken``."""
+    name, k = base, 1
+    while name in taken:
+        k += 1
+        name = f"{base}_{k}"
+    return name
 
 
 def _net_of(design: Design, pin):
@@ -126,11 +144,13 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
         if len(pins) >= 2:
             k = rng.randint(1, len(pins) - 1)
             cands.append((n, sorted(rng.sample(pins, k))))
+    taken = set(design.pins.values()) | set(nets)
     for n, moved in _sample(cands, cap, rng):
         d = design.clone()
+        new = _fresh(f"CV_SPLIT_{n}", taken)
         for p in moved:
-            d.pins[p] = f"CV_SPLIT_{n}"
-        add("net_split", f"split net {n}: {', '.join(f'{r}.{x}' for r, x in moved)} moved to a new net", d)
+            d.pins[p] = new
+        add("net_split", f"split net {n}: {', '.join(f'{r}.{x}' for r, x in moved)} moved to a new net {new}", d)
 
     # value_changed
     refs = sorted(r for r, p in design.parts.items() if p.value)
@@ -162,7 +182,7 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
     cands = [(a, nets[(i + 1 + rng.randrange(len(nets) - 1)) % len(nets)]) for i, a in enumerate(nets)] if len(nets) > 1 else []
     for k, (a, b) in enumerate(_sample(cands, cap, rng), 1):
         d = design.clone()
-        ref = f"CVX{k}"
+        ref = _fresh(f"CVX{k}", design.parts)
         d.parts[ref] = Part(ref, "1k", "Resistor_SMD:R_0603_1608Metric")
         d.pins[(ref, "1")] = next(raw for raw in design.pins.values() if norm_net(raw) == a)
         d.pins[(ref, "2")] = next(raw for raw in design.pins.values() if norm_net(raw) == b)
@@ -170,10 +190,17 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
     return out
 
 
+def board_skipped(board: Board) -> list:
+    """Pad numbers carried by several physical pads of one footprint: ``(ref, number, count)``. The board operators leave
+    these alone, because the board model cannot say which physical pad an edit would touch."""
+    return sorted((r, n, len(v)) for (r, n), v in board.pads.items() if len(v) > 1)
+
+
 def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
     rng = random.Random(seed + 1)
     out: list = []
-    numbered = sorted((k for k, nets in board.pads.items() if any(n is not None for n in nets)))
+    # single physical pads that carry a real net (a pad whose net is empty or "unconnected-..." is not connected)
+    numbered = sorted(k for k, nets in board.pads.items() if len(nets) == 1 and norm_net(nets[0]) is not None)
     netnames = sorted({norm_net(n) for nets in board.pads.values() for n in nets if norm_net(n)})
 
     def add(op, desc, b):
@@ -187,11 +214,11 @@ def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
             cands.append((k, rng.choice(others)))
     for k, tgt in _sample(cands, cap, rng):
         b = board.clone()
-        b.pads[k] = [tgt] * len(b.pads[k])
+        b.pads[k] = [tgt]
         add("pad_net_changed", f"board pad {k[0]}.{k[1]}: net {norm_net(board.pads[k][0])} -> {tgt}", b)
     for k in _sample(numbered, cap, rng):
         b = board.clone()
-        b.pads[k] = [None] * len(b.pads[k])
+        b.pads[k] = [None]
         add("pad_net_cleared", f"board pad {k[0]}.{k[1]}: net {norm_net(board.pads[k][0])} removed", b)
     swaps = []
     for i, a in enumerate(numbered):
@@ -237,7 +264,8 @@ def run_mutation(spec: Spec, design: Design, board: Board | None, seed: int = 0,
                  compare_net_names=None, on_progress: Callable | None = None) -> dict:
     base = check_design(spec, design, compare_net_names) + (check_board(spec, design, board) if board is not None else [])
     result: dict = {"baseline_clean": not base, "baseline_findings": [f.to_dict() for f in base], "seed": seed,
-                    "cap_per_operator": cap, "mutants": []}
+                    "cap_per_operator": cap, "mutants": [],
+                    "skipped_pads": [f"{r}.{n} ({c} physical pads share the number)" for r, n, c in board_skipped(board)] if board is not None else []}
     if base:
         return result
     for m in generate(design, board, seed, cap):
