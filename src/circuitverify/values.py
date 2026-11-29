@@ -193,8 +193,8 @@ def _fit_formatted_quantity(value: Decimal, unit: str | None, *, prefix: str, un
         return cand
     suffix = unit_text or (_DEFAULT_UNIT_SUFFIX[unit] if unit is not None else "")
     tail = f"{prefix}{suffix}"
-    budget = _MAX_TEXT_LEN - len(tail)
-    if budget < 1:
+    max_digits = _MAX_TEXT_LEN - len(tail)
+    if max_digits < 1:
         return None
     with localcontext(DEC_CTX):
         scaled = value / _PREFIX_DEC[prefix]
@@ -202,12 +202,12 @@ def _fit_formatted_quantity(value: Decimal, unit: str | None, *, prefix: str, un
     if "." not in digits:
         return None
     head, _, frac = digits.partition(".")
-    if len(head) > budget:
+    if len(head) > max_digits:
         return None
-    if len(head) + 1 >= budget:
+    if len(head) + 1 >= max_digits:
         trimmed = head
     else:
-        trimmed = f"{head}.{frac[:budget - len(head) - 1]}".rstrip("0").rstrip(".")
+        trimmed = f"{head}.{frac[:max_digits - len(head) - 1]}".rstrip("0").rstrip(".")
     return f"{trimmed}{tail}" if trimmed else None
 
 
