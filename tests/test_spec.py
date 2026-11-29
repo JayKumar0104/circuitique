@@ -398,3 +398,19 @@ def test_review4_parse_spec_rejects_python_surrogates():
         parse_spec({"nets": {"\ud800": ["U1.1"]}})
     with pytest.raises(SpecError):
         parse_spec({"nets": {"A": ["U1.1"]}, "parts": {"U1": {"value": "10k\udc00"}}})
+
+
+# ---- Review 4 Class 4: optional symmetric boolean on spec parts
+
+def test_review4_spec_symmetric_field_accepted_and_validated(tmp_path):
+    sp = _load(tmp_path, "nets:\n  A: [R1.1, R2.1]\nparts:\n  R1: {value: 10k, symmetric: true}\n  R2: {symmetric: false}\n")
+    assert sp.symmetric == {"R1": True, "R2": False}
+    assert sp.parts["R1"] == {"value": "10k", "footprint": None}
+    for bad in (
+        "nets:\n  A: [R1.1]\nparts:\n  R1: {symmetric: 'true'}\n",
+        "nets:\n  A: [R1.1]\nparts:\n  R1: {symmetric: 1}\n",
+        "nets:\n  A: [R1.1]\nparts:\n  R1: {symmetric: true, polarized: true}\n",
+        "nets:\n  A: [R1.1]\nparts:\n  R1: {symmetric: true, polarised: true}\n",
+    ):
+        with pytest.raises(SpecError):
+            _load(tmp_path, bad)
