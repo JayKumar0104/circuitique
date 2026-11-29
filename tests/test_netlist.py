@@ -120,3 +120,51 @@ def test_duplicate_sections_are_rejected():
 def test_escaped_r_in_a_name_is_kept_distinct():
     d = parse_netlist(BASE.replace('(name "B")', r'(name "A\rB")', 1))
     assert r"A" + "\r" + "B" in set(d.pins.values())
+
+
+# ---- Class 1: ambiguous and conflicting netlist net identities
+
+def test_norm_net_is_idempotent_and_handles_slashes():
+    assert norm_net("/") is None
+    assert norm_net("///") is None
+    assert norm_net("/unconnected-(R1-Pad1)") is None
+    assert norm_net("//FILT") == "FILT"
+    for s in [None, "", "/", "///", "/FILT", "//FILT", "/sheet/NET", "+5V", "unconnected-x", "/unconnected-x"]:
+        assert norm_net(norm_net(s)) == norm_net(s)
+
+
+@pytest.mark.parametrize("net_a,net_b", [
+    ("A", "/A"),
+    ("sheet/A", "/sheet/A"),
+    ("/A", "//A"),
+    ("unconnected-(R1-Pad1)", "unconnected-(R1-Pad1)"),
+])
+def test_ambiguous_or_duplicate_netlist_names_rejected(net_a, net_b):
+    txt = (f'(export (version "E") (components (comp (ref "R1") (value "1k") (footprint ""))) '
+           f'(nets (net (code "1") (name "{net_a}") (node (ref "R1") (pin "1"))) '
+           f'(net (code "2") (name "{net_b}") (node (ref "R1") (pin "2")))))')
+    with pytest.raises(LoadError):
+        parse_netlist(txt)
+
+
+@pytest.mark.parametrize("code_a,code_b", [
+    ('"1"', '"01"'),
+    ('"1"', '1'),
+    ('"-1"', '"2"'),
+    ('""', '"2"'),
+    ('"' + "1" * 4301 + '"', '"2"'),
+])
+def test_conflicting_or_invalid_netlist_codes_rejected(code_a, code_b):
+    txt = (f'(export (version "E") (components (comp (ref "R1") (value "1k") (footprint ""))) '
+           f'(nets (net (code {code_a}) (name "A") (node (ref "R1") (pin "1"))) '
+           f'(net (code {code_b}) (name "B") (node (ref "R1") (pin "2")))))')
+    with pytest.raises(LoadError):
+        parse_netlist(txt)
+
+
+@pytest.mark.parametrize("bad_name", ["", "/", "///"])
+def test_empty_or_slash_only_netlist_names_rejected(bad_name):
+    txt = (f'(export (version "E") (components (comp (ref "R1") (value "1k") (footprint ""))) '
+           f'(nets (net (code "1") (name "{bad_name}") (node (ref "R1") (pin "1")))))')
+    with pytest.raises(LoadError):
+        parse_netlist(txt)

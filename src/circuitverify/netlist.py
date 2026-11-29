@@ -1,8 +1,8 @@
 """Read a KiCad s-expression netlist (.net, as written by `kicad-cli sch export netlist --format kicadsexpr`)."""
 from __future__ import annotations
 
-from .model import Design, LoadError, Part, decode_input, norm_net, read_input
-from .reader import one, text
+from .model import Design, LoadError, Part, decode_input, read_input
+from .reader import NetRegistry, one, parse_nonneg_int, text
 from .sexp import ParseError, find, parse
 
 
@@ -35,25 +35,19 @@ def parse_netlist(text_: str) -> Design:
             raise LoadError(f"duplicate reference {ref} in netlist")
         fp = text(comp, "footprint", f"component {ref}")
         d.parts[ref] = Part(ref, text(comp, "value", f"component {ref}"), fp if fp else None)
-    codes: set = set()
-    raw_names: set = set()
-    display: dict = {}   # display name (leading '/' stripped) -> the raw name that owns it
+    codes: set[int] = set()
+    net_reg = NetRegistry("netlist")
     for n, net in enumerate(find(nets, "net"), 1):
         name = text(net, "name", f"net #{n}", required=True)
-        code = text(net, "code", f"net {name!r}")
-        if code is not None:
-            if code in codes:
-                raise LoadError(f"net code {code!r} is used by more than one net record")
-            codes.add(code)
-        shown = norm_net(name)
-        if shown is not None:
-            if name in raw_names:
-                raise LoadError(f"net name {name!r} is used by more than one net record")
-            if shown in display:
-                raise LoadError(f"ambiguous net names {display[shown]!r} and {name!r}: two different nets would be called {shown!r} "
-                                f"once the leading '/' is removed, so they cannot be compared by name")
-            raw_names.add(name)
-            display[shown] = name
+        code_node = one(net, "code", f"net {name!r}")
+        if code_node is not None:
+            if len(code_node) != 2:
+                raise LoadError(f"net {name!r}: malformed (code ...): expected exactly one value")
+            code_num = parse_nonneg_int(code_node[1], f"net {name!r} code", allow_quoted=True)
+            if code_num in codes:
+                raise LoadError(f"net code {code_num!r} is used by more than one net record")
+            codes.add(code_num)
+        net_reg.declare(name)
         for node in find(net, "node"):
             ref = text(node, "ref", f"node in net {name!r}", required=True)
             pin = text(node, "pin", f"node in net {name!r}", required=True)
