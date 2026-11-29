@@ -1,62 +1,179 @@
-"""Tolerant comparison of component value strings (e.g. 4k7 == 4.7k, 100nF == 0.1uF).
+"""Unified component-value parser, unit normaliser and tolerant comparator.
 
-Deliberately small: exact text (after trimming) always matches; otherwise both sides must
-parse as a number with an optional SI prefix and optional unit and be equal to 9 significant digits.
-Anything that does not parse is compared as text. No unit conversion beyond the SI prefix. Units stated on both
-sides (ohm, F, H) must agree; a unit stated on one side only is accepted. Non-finite or absurd magnitudes are text.
+Explicit unit semantics:
+- Infix RKM codes: R / k / K / M / G infix (e.g. ``2R2``, ``4k7``, ``1M5``, ``2G2``) imply ``ohm``;
+  p / n / u / µ / μ infix (e.g. ``2p2``, ``4n7``, ``1u5``) imply ``F`` (capacitors);
+  ``m`` infix (e.g. ``4m7``) has no implied unit unless an explicit unit suffix is given.
+- Plain numbers with optional SI prefix and explicit unit suffix (``ohm``, ``Ω``, ``Ω``, ``R``, ``F``, ``H``)
+  carry that explicit unit; bare numbers or bare SI prefixes (``10``, ``10k``, ``100n``) carry ``unit=None``.
+- Non-finite, oversized (>64 chars) or absurdly large / small magnitudes (outside ``1e-15 .. 1e15``,
+  except exact zero) are rejected as non-quantities and compared only as exact text.
+- Equality never equates different explicit units. One-sided units (one side explicit, the other None) match
+  when their normalised Decimal magnitudes are equal.
 """
 from __future__ import annotations
 
-import math
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 import re
 
-_PREFIX = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "": 1.0,
-           "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9, "R": 1.0}
-# 4.7k, 100nF, 10 k, 0.1uF, 10kΩ
-_PLAIN = re.compile(r"^([0-9]*\.?[0-9]+)\s*([pnuµμmkKMG]?)\s*(ohm|Ohm|OHM|Ω|F|f|H|h|R)?$")
-# RKM code: 4k7, 2R2, 1u5
-_RKM = re.compile(r"^([0-9]+)([pnuµμmkKMGR])([0-9]+)$")
+_PREFIX_DEC: dict[str, Decimal] = {
+    "p": Decimal("1e-12"),
+    "n": Decimal("1e-9"),
+    "u": Decimal("1e-6"),
+    "µ": Decimal("1e-6"),
+    "μ": Decimal("1e-6"),
+    "m": Decimal("1e-3"),
+    "": Decimal("1"),
+    "k": Decimal("1e3"),
+    "K": Decimal("1e3"),
+    "M": Decimal("1e6"),
+    "G": Decimal("1e9"),
+    "R": Decimal("1"),
+}
+
+# Plain notation: 4.7k, 100nF, 10 k, 0.1uF, 10kΩ, 0R, 100mR
+_PLAIN = re.compile(r"^([0-9]*\.?[0-9]+)\s*([pnuµμmkKMG]?)\s*(ohm|Ohm|OHM|Ω|Ω|F|f|H|h|R)?\Z")
+# Infix RKM notation: 4k7, 2R2, 1u5, 4n7, 2p2, optionally with compatible trailing unit suffix
+_RKM = re.compile(r"^([0-9]+)([pnuµμmkKMGR])([0-9]+)(ohm|Ohm|OHM|Ω|Ω|F|f|H|h|R)?\Z")
+
+_UNIT_MAP: dict[str, str] = {
+    "ohm": "ohm",
+    "Ohm": "ohm",
+    "OHM": "ohm",
+    "Ω": "ohm",
+    "Ω": "ohm",
+    "R": "ohm",
+    "F": "F",
+    "f": "F",
+    "H": "H",
+    "h": "H",
+}
+
+_DEFAULT_UNIT_SUFFIX: dict[str, str] = {
+    "ohm": "Ω",
+    "F": "F",
+    "H": "H",
+}
+
+_MIN_VAL = Decimal("1e-15")
+_MAX_VAL = Decimal("1e15")
+_MAX_TEXT_LEN = 64
 
 
-_UNIT = {"ohm": "ohm", "Ohm": "ohm", "OHM": "ohm", "Ω": "ohm", "R": "ohm", "F": "F", "f": "F", "H": "H", "h": "H"}
-_LIMITS = (1e-15, 1e15)   # magnitudes outside this range are not component values; such strings are compared as text
+@dataclass(frozen=True)
+class Quantity:
+    """Normalised component quantity with exact Decimal magnitude in base units."""
+
+    value: Decimal       # magnitude in base unit (ohm, F, H, or dimensionless)
+    unit: str | None     # "ohm", "F", "H", or None
+    prefix: str          # original SI prefix token ("" for R or bare)
+    unit_text: str       # original explicit unit suffix (or "" if none/infix-implied)
+    is_infix: bool       # True if parsed from infix RKM notation
 
 
-def parse_quantity(s: str):
-    """Return (number, unit) for values that look like numbers with an SI prefix and an optional unit, else None.
+def format_decimal(d: Decimal) -> str:
+    """Plain fixed-point decimal string with no exponent and no unnecessary trailing zeros."""
+    if d == 0:
+        return "0"
+    s = format(d.normalize(), "f")
+    if "." in s:
+        s = s.rstrip("0").rstrip(".")
+    return s or "0"
 
-    ``unit`` is "ohm", "F" or "H" when the text states one, else None (``4.7k`` states none; ``4k7`` and ``2R2`` state ohms).
-    Non-finite or absurdly large / small numbers are not quantities (they compare as text).
-    """
-    s = s.strip()
-    m = _RKM.match(s)
+
+def normalise_quantity(s: str) -> Quantity | None:
+    """Parse ``s`` into a normalised ``Quantity``, or return ``None`` if it is text / non-finite / absurd."""
+    if not isinstance(s, str):
+        return None
+    t = s.strip()
+    if not t or len(t) > _MAX_TEXT_LEN:
+        return None
+
+    m = _RKM.match(t)
     if m:
-        # an R / k / K / M / G code (2R2, 4k7, 1M5) is a resistance code and states ohms; n / p / u / m codes state no unit
-        v = float(f"{m.group(1)}.{m.group(3)}") * _PREFIX[m.group(2)]
-        unit = "ohm" if m.group(2) in "RkKMG" else None
+        whole, code, frac, trailing = m.groups()
+        # Determine implied unit from infix letter
+        if code in "RkKMG":
+            implied = "ohm"
+        elif code in "pnuµμ":
+            implied = "F"
+        else:
+            implied = None   # 'm' infix is ambiguous across mΩ / mH / mF
+
+        explicit = _UNIT_MAP.get(trailing) if trailing else None
+        # Reject contradictory combinations (e.g. 2R2F, 4k7F, 4k7H, 4n7Ω)
+        if explicit is not None:
+            if code in "RkKMG" and explicit != "ohm":
+                return None
+            if code in "pnuµμ" and explicit not in ("F", "H"):
+                return None
+            unit = explicit
+        else:
+            unit = implied
+
+        try:
+            mantissa = Decimal(f"{whole}.{frac}")
+            val = mantissa * _PREFIX_DEC[code]
+        except InvalidOperation:
+            return None
+        prefix = "" if code == "R" else code
+        unit_text = trailing or ("R" if code == "R" else "")
+        is_infix = True
     else:
-        m = _PLAIN.match(s)
+        m = _PLAIN.match(t)
         if not m:
             return None
-        v, unit = float(m.group(1)) * _PREFIX[m.group(2)], _UNIT.get(m.group(3))
-    if not math.isfinite(v) or (v != 0 and not _LIMITS[0] <= abs(v) <= _LIMITS[1]):
+        digits, prefix, trailing = m.groups()
+        try:
+            val = Decimal(digits) * _PREFIX_DEC[prefix]
+        except InvalidOperation:
+            return None
+        unit = _UNIT_MAP.get(trailing) if trailing else None
+        unit_text = trailing or ""
+        is_infix = False
+
+    if not val.is_finite():
         return None
-    return v, unit
+    if val != 0 and not (_MIN_VAL <= abs(val) <= _MAX_VAL):
+        return None
+    return Quantity(value=val, unit=unit, prefix=prefix, unit_text=unit_text, is_infix=is_infix)
 
 
-def parse_value(s: str):
-    """The numeric part of ``parse_quantity``, or None."""
-    q = parse_quantity(s)
-    return None if q is None else q[0]
+def format_quantity(value: Decimal, unit: str | None, *, prefix: str = "", unit_text: str = "") -> str:
+    """Format a ``(value, unit)`` pair into plain decimal notation that re-parses to the exact same ``(value, unit)``."""
+    scaled = value / _PREFIX_DEC[prefix]
+    suffix = unit_text
+    if unit is not None and not suffix:
+        suffix = _DEFAULT_UNIT_SUFFIX[unit]
+    return f"{format_decimal(scaled)}{prefix}{suffix}"
+
+
+def parse_quantity(s: str) -> tuple[float, str | None] | None:
+    """Return ``(float_value, unit)`` for values that parse as a valid quantity, else ``None``.
+
+    ``unit`` is ``"ohm"``, ``"F"`` or ``"H"`` when stated or implied by infix notation, else ``None``.
+    """
+    q = normalise_quantity(s)
+    return None if q is None else (float(q.value), q.unit)
+
+
+def parse_value(s: str) -> float | None:
+    """The numeric part of ``parse_quantity``, or ``None``."""
+    q = normalise_quantity(s)
+    return None if q is None else float(q.value)
 
 
 def values_equal(a: str, b: str) -> bool:
-    """Equal text, or equal numbers whose explicitly stated units agree (a unit stated on only one side is allowed)."""
+    """Equal text, or equal normalised quantities whose explicitly stated units agree.
+
+    A unit stated on only one side is accepted; differing explicit units are never equal.
+    """
     if a.strip() == b.strip():
         return True
-    qa, qb = parse_quantity(a), parse_quantity(b)
+    qa, qb = normalise_quantity(a), normalise_quantity(b)
     if qa is None or qb is None:
         return False
-    if qa[1] is not None and qb[1] is not None and qa[1] != qb[1]:
+    if qa.unit is not None and qb.unit is not None and qa.unit != qb.unit:
         return False
-    return abs(qa[0] - qb[0]) <= 1e-9 * max(abs(qa[0]), abs(qb[0]))
+    return qa.value == qb.value
