@@ -5,7 +5,8 @@ Usage: python tools/release_scan.py [--allow-email ADDR ...]
 
 Reports, for every pattern group, the number of hits in (a) tracked files at HEAD and (b) all added lines in
 `git log -p --all`. Exit code 1 if any hit is not on the allow-list. The pattern strings are written with
-character classes (for example "host[-]placeholder") so that this file does not match its own patterns.
+character classes (for example "host[-]placeholder") so that this file does not match its own patterns. The history scan
+excludes this file's own diffs (its first committed version spelled some patterns out literally).
 """
 import argparse
 import re
@@ -60,7 +61,7 @@ def main():
                     continue
                 scan_text(f, text, res)
         else:
-            added = [l[1:] for l in git("log", "-p", "--all", "--no-color", "--format=%H%n%an <%ae>%n%cn <%ce>%n%B").splitlines()
+            added = [l[1:] for l in git("log", "-p", "--all", "--no-color", "--format=%H%n%an <%ae>%n%cn <%ce>%n%B", "--", ".", ":(exclude)tools/release_scan.py").splitlines()
                      if l.startswith("+") and not l.startswith("+++")]
             scan_text("history(added lines)", "\n".join(added), res)
             msgs = "\n".join(l for l in git("log", "--all", "--format=%B").splitlines() if not l.startswith("Co-Authored-By:"))
