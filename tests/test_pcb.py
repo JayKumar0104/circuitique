@@ -170,3 +170,28 @@ def test_end_to_end_legacy_pad_without_table_is_exit_2(tmp_path):
     pcb.write_text('(kicad_pcb (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net 1 "A"))) '
                    '(footprint "L:F" (property "Reference" "R2") (pad "1" smd rect (net 1 "A"))))')
     assert main(["check", str(spec), str(net), "--pcb", str(pcb)]) == 2
+
+
+# ---- Re-review: oversize integer net numbers are LoadErrors, not Python's int-string limit
+
+@pytest.mark.parametrize("pad", ['(net %s)', '(net %s "A")'])
+def test_oversize_pad_net_number_is_a_loaderror(pad):
+    big = "1" * 4301
+    txt = '(kicad_pcb (net 1 "A") (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect %s)))' % (pad % big)
+    with pytest.raises(LoadError):
+        parse_pcb(txt)
+
+
+def test_oversize_net_table_number_is_a_loaderror():
+    with pytest.raises(LoadError):
+        parse_pcb('(kicad_pcb (net %s "A"))' % ("1" * 4301))
+
+
+def test_oversize_net_number_is_exit_2(tmp_path):
+    from circuitverify.cli import main
+    from helpers import make_net
+    spec = tmp_path / "s.yaml"; spec.write_text("nets:\n  A: [R1.1, R2.1]\n")
+    net = tmp_path / "n.net"; net.write_text(make_net({"R1": ("1k", ""), "R2": ("1k", "")}, {"A": [("R1", "1"), ("R2", "1")]}))
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net %s))))' % ("1" * 4301))
+    assert main(["check", str(spec), str(net), "--pcb", str(pcb)]) == 2
