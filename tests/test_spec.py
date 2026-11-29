@@ -215,3 +215,52 @@ def test_spec_polarized_field_accepted_and_validated(tmp_path):
     ):
         with pytest.raises(SpecError):
             _load(tmp_path, bad)
+
+
+# ---- Review 3: YAML value precision and out-of-range exponents
+
+def test_yaml_bare_floats_preserve_exact_decimal_precision(tmp_path):
+    sp = _load(tmp_path, "nets:\n  A: [R1.1, R2.1]\nparts:\n  R1: {value: 1.0000000000000001}\n  R2: {value: 1.00000000000000000000000000001}\n")
+    assert sp.parts["R1"]["value"] == "1.0000000000000001"
+    assert sp.parts["R2"]["value"] == "1.00000000000000000000000000001"
+
+
+def test_yaml_valid_engineering_floats_accepted(tmp_path):
+    sp = _load(tmp_path, "nets:\n  A: [R1.1, C1.1, R2.1]\nparts:\n  R1: {value: 4.7e+3}\n  C1: {value: 1.0e-6}\n  R2: {value: 0.0}\n")
+    assert sp.parts["R1"]["value"] == "4700"
+    assert sp.parts["C1"]["value"] == "0.000001"
+    assert sp.parts["R2"]["value"] == "0"
+
+
+@pytest.mark.parametrize("raw_val", [
+    "1.0e-400",
+    "0.0e-400",
+    "1.0e-20",
+    "1.0e+20",
+    "1.0e+400",
+    "1:20.5",
+])
+def test_yaml_out_of_range_or_sexagesimal_floats_rejected(tmp_path, raw_val):
+    with pytest.raises(SpecError):
+        _load(tmp_path, f"nets:\n  A: [R1.1]\nparts:\n  R1: {{value: {raw_val}}}\n")
+
+
+def test_review3_unequal_values_fail_check_end_to_end(tmp_path):
+    from circuitverify.check import check_design
+    from circuitverify.cli import main
+    from circuitverify.netlist import parse_netlist
+    from helpers import make_net
+
+    nl_1 = parse_netlist(make_net({"R1": ("1", "")}, {"A": [("R1", "1")]}))
+    # Bare 1.0000000000000001 vs "1"
+    sp1 = _load(tmp_path, "nets:\n  A: [R1.1]\nparts:\n  R1: {value: 1.0000000000000001}\n")
+    assert [f.kind for f in check_design(sp1, nl_1)] == ["value_mismatch"]
+    # Quoted 31-char decimal vs "1"
+    sp2 = _load(tmp_path, 'nets:\n  A: [R1.1]\nparts:\n  R1: {value: "1.00000000000000000000000000001"}\n')
+    assert [f.kind for f in check_design(sp2, nl_1)] == ["value_mismatch"]
+    # Bare 1.0e-400 vs "0" via CLI -> exit 2
+    s_path = tmp_path / "underflow.yaml"
+    n_path = tmp_path / "zero.net"
+    s_path.write_text("nets:\n  A: [R1.1]\nparts:\n  R1: {value: 1.0e-400}\n")
+    n_path.write_text(make_net({"R1": ("0", "")}, {"A": [("R1", "1")]}))
+    assert main(["check", str(s_path), str(n_path)]) == 2

@@ -14,8 +14,12 @@ Explicit unit semantics:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation, localcontext
 import re
+
+# Explicit Decimal context wide enough that any input up to _MAX_TEXT_LEN (64 chars)
+# can be scaled, normalised and mutated without rounding, regardless of caller context.
+DEC_CTX = Context(prec=100)
 
 _PREFIX_DEC: dict[str, Decimal] = {
     "p": Decimal("1e-12"),
@@ -74,9 +78,10 @@ class Quantity:
 
 def format_decimal(d: Decimal) -> str:
     """Plain fixed-point decimal string with no exponent and no unnecessary trailing zeros."""
-    if d == 0:
-        return "0"
-    s = format(d.normalize(), "f")
+    with localcontext(DEC_CTX):
+        if d == 0:
+            return "0"
+        s = format(d.normalize(), "f")
     if "." in s:
         s = s.rstrip("0").rstrip(".")
     return s or "0"
@@ -113,8 +118,9 @@ def normalise_quantity(s: str) -> Quantity | None:
             unit = implied
 
         try:
-            mantissa = Decimal(f"{whole}.{frac}")
-            val = mantissa * _PREFIX_DEC[code]
+            with localcontext(DEC_CTX):
+                mantissa = Decimal(f"{whole}.{frac}")
+                val = mantissa * _PREFIX_DEC[code]
         except InvalidOperation:
             return None
         prefix = "" if code == "R" else code
@@ -126,7 +132,8 @@ def normalise_quantity(s: str) -> Quantity | None:
             return None
         digits, prefix, trailing = m.groups()
         try:
-            val = Decimal(digits) * _PREFIX_DEC[prefix]
+            with localcontext(DEC_CTX):
+                val = Decimal(digits) * _PREFIX_DEC[prefix]
         except InvalidOperation:
             return None
         unit = _UNIT_MAP.get(trailing) if trailing else None
@@ -142,7 +149,8 @@ def normalise_quantity(s: str) -> Quantity | None:
 
 def format_quantity(value: Decimal, unit: str | None, *, prefix: str = "", unit_text: str = "") -> str:
     """Format a ``(value, unit)`` pair into plain decimal notation that re-parses to the exact same ``(value, unit)``."""
-    scaled = value / _PREFIX_DEC[prefix]
+    with localcontext(DEC_CTX):
+        scaled = value / _PREFIX_DEC[prefix]
     suffix = unit_text
     if unit is not None and not suffix:
         suffix = _DEFAULT_UNIT_SUFFIX[unit]
@@ -156,12 +164,13 @@ def mutate_quantity(s: str) -> str | None:
     q = normalise_quantity(s)
     if q is None:
         return None
-    if q.value == 0:
-        new_val = Decimal("10") * _PREFIX_DEC[q.prefix]
-    elif q.value * 10 <= _MAX_VAL:
-        new_val = q.value * 10
-    else:
-        new_val = q.value / 10
+    with localcontext(DEC_CTX):
+        if q.value == 0:
+            new_val = Decimal("10") * _PREFIX_DEC[q.prefix]
+        elif q.value * 10 <= _MAX_VAL:
+            new_val = q.value * 10
+        else:
+            new_val = q.value / 10
     return format_quantity(new_val, q.unit, prefix=q.prefix, unit_text=q.unit_text)
 
 

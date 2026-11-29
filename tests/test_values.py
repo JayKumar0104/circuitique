@@ -105,3 +105,23 @@ def test_exact_decimal_distinguishes_close_large_integers():
     assert not values_equal("10000000000", "10000000001")
     assert values_equal("100nF", "0.1uF")
     assert values_equal("0R", "0Ω") and values_equal("0R", "0")
+
+
+# ---- Review 3: explicit high-precision Decimal context
+
+def test_high_precision_decimal_beyond_default_28_digits():
+    from decimal import Decimal, localcontext
+    from circuitverify.values import format_decimal
+    s30 = "1.00000000000000000000000000001"
+    s62 = "1." + "0" * 60 + "1"
+    assert not values_equal(s30, "1")
+    assert not values_equal(s30 + "k", "1k")
+    assert not values_equal(s62, "1")
+    assert values_equal(s30 + "k", "1000.00000000000000000000000001")
+    assert format_decimal(Decimal(s30)) == s30
+    assert not values_equal("1.0e-400", "0")
+    # Must not depend on caller's ambient Decimal context precision
+    with localcontext() as ctx:
+        ctx.prec = 3
+        assert not values_equal("1.0001", "1")
+        assert values_equal("100nF", "0.1uF")
