@@ -1,0 +1,51 @@
+"""End-to-end tests on examples/opamp_buffer (a new example design; not validated hardware)."""
+import json
+import os
+import re
+import shutil
+import subprocess
+
+import pytest
+
+from circuitverify.cli import main
+from circuitverify.provenance import sha256_file
+
+EX = os.path.join(os.path.dirname(__file__), "..", "examples", "opamp_buffer")
+P = lambda f: os.path.join(EX, f)
+
+
+def test_end_to_end_check_passes(capsys):
+    assert main(["check", P("spec.yaml"), P("opamp_buffer.net"), "--pcb", P("opamp_buffer.kicad_pcb")]) == 0
+    assert "Result: PASS" in capsys.readouterr().out
+
+
+def test_committed_files_match_manifest():
+    """CI does not need KiCad: the committed example files must be exactly those recorded in manifest.json."""
+    man = json.load(open(P("manifest.json")))
+    names = {os.path.basename(f["path"]) for f in man["files"]}
+    assert {"opamp_buffer.net", "opamp_buffer.kicad_sch", "opamp_buffer.kicad_pcb", "spec.yaml", "DESCRIPTION.md"} <= names
+    for f in man["files"]:
+        digest, size = sha256_file(P(os.path.basename(f["path"])))
+        assert (digest, size) == (f["sha256"], f["bytes"]), f"{f['path']} changed since manifest.json was written"
+
+
+def test_no_absolute_paths_in_example_files():
+    bad = re.compile(r"(/Users/|/home/|[A-Za-z]:\\\\)")
+    for root, _, files in os.walk(EX):
+        for fn in files:
+            if fn.endswith((".kicad_sch", ".kicad_pcb", ".kicad_pro", ".net", ".yaml", ".md", ".sh", ".py", ".json")):
+                text = open(os.path.join(root, fn), encoding="utf-8").read()
+                assert not bad.search(text), f"absolute path in {fn}"
+
+
+def test_example_has_a_hand_written_independent_spec():
+    text = re.sub(r"[#\s]+", " ", open(P("spec.yaml")).read())
+    assert "NOT generated" in text and os.path.exists(P("DESCRIPTION.md"))
+
+
+@pytest.mark.skipif(not os.environ.get("CIRCUITVERIFY_TEST_KICAD"), reason="set CIRCUITVERIFY_TEST_KICAD=1 (needs kicad-cli on PATH)")
+def test_regenerate_netlist_reproduces_committed_file(tmp_path):
+    work = tmp_path / "ex"
+    shutil.copytree(EX, work)
+    subprocess.run(["sh", str(work / "regenerate.sh")], check=True, capture_output=True)
+    assert open(work / "opamp_buffer.net").read() == open(P("opamp_buffer.net")).read()
