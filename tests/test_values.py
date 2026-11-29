@@ -125,3 +125,35 @@ def test_high_precision_decimal_beyond_default_28_digits():
         ctx.prec = 3
         assert not values_equal("1.0001", "1")
         assert values_equal("100nF", "0.1uF")
+
+
+# ---- Review 4 Class 1: leading zeros, ratios, hex/binary text and scientific notation
+
+@pytest.mark.parametrize("text_val,other", [
+    ("010", "10"),
+    ("010", "8"),
+    ("007", "7"),
+    ("00", "0"),
+    ("04k7", "4.7k"),
+    ("1:10", "70"),
+    ("1:20.5", "80.5"),
+    ("0x10", "16"),
+    ("0b10", "2"),
+    ("1_000", "1000"),
+    ("0.0e-400", "0"),
+    ("1.0e-400", "0"),
+    ("1e3k", "1000000"),
+])
+def test_review4_non_quantity_forms_compare_as_exact_text(text_val, other):
+    assert normalise_quantity(text_val) is None
+    assert values_equal(text_val, text_val)
+    assert not values_equal(text_val, other)
+
+
+def test_review4_scientific_notation_and_single_zero_quantities():
+    assert values_equal("4.7e+3", "4.7k")
+    assert values_equal("1.0e-6", "1uF")
+    assert values_equal("1.0e-6F", "1uF")
+    assert not values_equal("1.0e-6F", "1uH")
+    assert values_equal("0", "0.0")
+    assert values_equal("0R5", "0.5Ω")

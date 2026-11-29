@@ -45,13 +45,15 @@ def test_invalid_yaml_and_missing_file(tmp_path):
         load_spec(str(tmp_path / "missing.yaml"))
 
 
-def test_yaml_boolean_looking_net_name_is_rejected(tmp_path):
+def test_yaml_boolean_net_name_is_rejected_while_on_is_text(tmp_path):
     from circuitverify.spec import load_spec
     p = tmp_path / "s.yaml"
-    p.write_text("nets:\n  ON: [R1.1, R2.1]\n")
+    p.write_text("nets:\n  true: [R1.1, R2.1]\n")
     with pytest.raises(SpecError, match="quotes"):
         load_spec(str(p))
-    p.write_text("nets:\n  'ON': [R1.1, R2.1]\n")
+    p.write_text("nets:\n  'true': [R1.1, R2.1]\n")
+    assert list(load_spec(str(p)).nets) == ["true"]
+    p.write_text("nets:\n  ON: [R1.1, R2.1]\n")
     assert list(load_spec(str(p)).nets) == ["ON"]
 
 
@@ -92,7 +94,8 @@ def test_keys_that_collide_after_conversion_are_rejected(tmp_path):
 
 
 @pytest.mark.parametrize("opt", ["compare_net_names: 'false'", "compare_net_names: 0", "compare_net_names: [true]",
-                                 "compare_net_names: yes_please", "ignore_parts: FID*", "ignore_pins: [1]", "ignore_parts: [[a]]"])
+                                 "compare_net_names: yes", "compare_net_names: yes_please", "ignore_parts: FID*",
+                                 "ignore_pins: [true]", "ignore_pins: [null]", "ignore_parts: [[a]]"])
 def test_option_types_are_validated(tmp_path, opt):
     with pytest.raises(SpecError):
         _load(tmp_path, f"nets:\n  A: [R1.1]\noptions:\n  {opt}\n")
@@ -103,11 +106,13 @@ def test_valid_boolean_option_is_accepted(tmp_path):
 
 
 @pytest.mark.parametrize("text", [
-    "nets:\n  A: [1.2]\n",                         # a YAML float, silently REF '1' pin '2'
+    "nets:\n  A: [true]\n",
+    "nets:\n  A: [null]\n",
     "nets:\n  A: [[R1.1]]\n",
     "parts:\n  R1: {value: true}\nnets:\n  A: [R1.1]\n",
     "parts:\n  R1: {value: [1]}\nnets:\n  A: [R1.1]\n",
-    "parts:\n  R1: {footprint: 5}\nnets:\n  A: [R1.1]\n",
+    "parts:\n  R1: {footprint: true}\nnets:\n  A: [R1.1]\n",
+    "parts:\n  R1: {footprint: [a]}\nnets:\n  A: [R1.1]\n",
 ])
 def test_non_text_entries_are_rejected(tmp_path, text):
     with pytest.raises(SpecError):
@@ -158,8 +163,8 @@ def test_merge_key_is_exit_2(tmp_path):
     "nets:\n  A: [R1.1]\noptions: 0\n",
     "nets:\n  A: [R1.1]\noptions: ''\n",
     "nets:\n  A: [R1.1]\nparts:\n  '': {}\n",
-    "nets:\n  2026-01-01: [R1.1]\n",
-    "nets:\n  1.5: [R1.1]\n",
+    "nets:\n  true: [R1.1]\n",
+    "nets:\n  null: [R1.1]\n",
     "nets:\n  A: [R1.1]\nparts:\n  R1: {value: .inf}\n",
     "nets:\n  A: [R1.1]\nparts:\n  R1: {value: -.inf}\n",
     "nets:\n  A: [R1.1]\nparts:\n  R1: {value: .nan}\n",
@@ -167,7 +172,6 @@ def test_merge_key_is_exit_2(tmp_path):
     f"nets:\n  A: [R1.1]\nparts:\n  R1: {{value: {'1' * 4301}}}\n",
     f"nets:\n  {'1' * 4301}: [R1.1]\n",
     f"nets:\n  A: [R1.1]\nparts:\n  R1: {{value: 0x{'f' * 4301}}}\n",
-    "nets:\n  A: [R1.1]\nparts:\n  R1: {value: 1000000000000000000}\n",
 ])
 def test_wrong_types_and_oversized_or_nonfinite_yaml_numerals_rejected(tmp_path, text):
     with pytest.raises(SpecError):
@@ -226,10 +230,15 @@ def test_yaml_bare_floats_preserve_exact_decimal_precision(tmp_path):
 
 
 def test_yaml_valid_engineering_floats_accepted(tmp_path):
+    from circuitverify.values import values_equal
     sp = _load(tmp_path, "nets:\n  A: [R1.1, C1.1, R2.1]\nparts:\n  R1: {value: 4.7e+3}\n  C1: {value: 1.0e-6}\n  R2: {value: 0.0}\n")
-    assert sp.parts["R1"]["value"] == "4700"
-    assert sp.parts["C1"]["value"] == "0.000001"
-    assert sp.parts["R2"]["value"] == "0"
+    assert sp.parts["R1"]["value"] == "4.7e+3"
+    assert sp.parts["C1"]["value"] == "1.0e-6"
+    assert sp.parts["R2"]["value"] == "0.0"
+    assert values_equal(sp.parts["R1"]["value"], "4700")
+    assert values_equal(sp.parts["R1"]["value"], "4.7k")
+    assert values_equal(sp.parts["C1"]["value"], "1uF")
+    assert values_equal(sp.parts["R2"]["value"], "0")
 
 
 @pytest.mark.parametrize("raw_val", [
@@ -238,9 +247,8 @@ def test_yaml_valid_engineering_floats_accepted(tmp_path):
     "1.0e-20",
     "1.0e+20",
     "1.0e+400",
-    "1:20.5",
 ])
-def test_yaml_out_of_range_or_sexagesimal_floats_rejected(tmp_path, raw_val):
+def test_yaml_out_of_range_scientific_floats_rejected(tmp_path, raw_val):
     with pytest.raises(SpecError):
         _load(tmp_path, f"nets:\n  A: [R1.1]\nparts:\n  R1: {{value: {raw_val}}}\n")
 
@@ -282,9 +290,8 @@ def test_review3_unequal_values_fail_check_end_to_end(tmp_path):
     "nets:\n  A: [R1.1]\nparts:\n  R1: {value: !!set {a}}\n",
     "nets:\n  A: [R1.1]\nparts:\n  R1: {value: !!binary YWJj}\n",
     "nets:\n  A: [R1.1]\nparts:\n  R1: {value: !!python/object:os.system ls}\n",
-    "nets:\n  A: [R1.1]\nparts:\n  R1: {value: 2026-02-30}\n",
 ])
-def test_explicit_yaml_tags_and_bad_dates_exit_2_without_traceback(tmp_path, capsys, body):
+def test_explicit_yaml_tags_exit_2_without_traceback(tmp_path, capsys, body):
     from circuitverify.cli import main
     from helpers import make_net
     with pytest.raises(SpecError):
@@ -297,3 +304,69 @@ def test_explicit_yaml_tags_and_bad_dates_exit_2_without_traceback(tmp_path, cap
     err = capsys.readouterr().err
     assert "error:" in err
     assert "Traceback" not in err
+
+
+# ---- Review 4 Class 1: YAML value semantics (keep written meaning, no YAML 1.1 mangling)
+
+@pytest.mark.parametrize("raw,expected", [
+    ("1:10", "1:10"),          # reported: transformer turns ratio must NOT become sexagesimal 70
+    ("1:20.5", "1:20.5"),      # sexagesimal-looking float text
+    ("010", "010"),            # leading zero must NOT become octal 8
+    ("007", "007"),            # leading zeros preserved
+    ("0x10", "0x10"),          # hex-looking text must NOT become 16
+    ("0b10", "0b10"),          # binary-looking text must NOT become 2
+    ("1_000", "1_000"),        # underscore text must NOT become 1000
+    ("yes", "yes"),            # YAML 1.1 boolean-looking text kept as text
+    ("no", "no"),
+    ("on", "on"),
+    ("off", "off"),
+    ("y", "y"),
+    ("n", "n"),
+    ("2026-01-01", "2026-01-01"),
+    ("2026-02-30", "2026-02-30"),
+])
+def test_review4_yaml_component_values_keep_written_meaning(tmp_path, raw, expected):
+    sp = _load(tmp_path, f"nets:\n  A: [T1.1]\nparts:\n  T1: {{value: {raw}}}\n")
+    assert sp.parts["T1"]["value"] == expected
+
+
+def test_review4_turns_ratio_1_to_10_fails_against_70_and_passes_against_1_to_10(tmp_path):
+    """Codex review 4: bare parts: {T1: {value: 1:10}} must fail against netlist '70' and pass against '1:10'."""
+    from circuitverify.check import check_design
+    from circuitverify.netlist import parse_netlist
+    from helpers import make_net
+
+    sp = _load(tmp_path, "nets:\n  A: [T1.1]\nparts:\n  T1: {value: 1:10}\n")
+    nl_70 = parse_netlist(make_net({"T1": ("70", "")}, {"A": [("T1", "1")]}))
+    nl_ratio = parse_netlist(make_net({"T1": ("1:10", "")}, {"A": [("T1", "1")]}))
+    assert [f.kind for f in check_design(sp, nl_70)] == ["value_mismatch"]
+    assert check_design(sp, nl_ratio) == []
+
+
+def test_review4_leading_zero_and_hex_and_yes_no_on_compare_as_exact_text(tmp_path):
+    from circuitverify.check import check_design
+    from circuitverify.netlist import parse_netlist
+    from helpers import make_net
+
+    sp = _load(
+        tmp_path,
+        "nets:\n  A: [R1.1, R2.1, R3.1, R4.1]\n"
+        "parts:\n  R1: {value: 010}\n  R2: {value: 0x10}\n  R3: {value: yes}\n  R4: {value: on}\n",
+    )
+    nl_mangled = parse_netlist(make_net(
+        {"R1": ("8", ""), "R2": ("16", ""), "R3": ("True", ""), "R4": ("True", "")},
+        {"A": [("R1", "1"), ("R2", "1"), ("R3", "1"), ("R4", "1")]},
+    ))
+    assert len(check_design(sp, nl_mangled)) == 4
+
+    nl_decimal_10 = parse_netlist(make_net(
+        {"R1": ("10", ""), "R2": ("0x10", ""), "R3": ("yes", ""), "R4": ("on", "")},
+        {"A": [("R1", "1"), ("R2", "1"), ("R3", "1"), ("R4", "1")]},
+    ))
+    assert [f.kind for f in check_design(sp, nl_decimal_10)] == ["value_mismatch"]
+
+    nl_exact = parse_netlist(make_net(
+        {"R1": ("010", ""), "R2": ("0x10", ""), "R3": ("yes", ""), "R4": ("on", "")},
+        {"A": [("R1", "1"), ("R2", "1"), ("R3", "1"), ("R4", "1")]},
+    ))
+    assert check_design(sp, nl_exact) == []
