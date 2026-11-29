@@ -80,6 +80,8 @@ def _pad_net(pad, table, where):
                 raise LoadError(f"{where}: net number {num} is not in the board's net table")
             if table[num] != name:
                 raise LoadError(f"{where}: net number {num} is {table[num]!r} in the board's net table but {name!r} on the pad")
+        elif num != 0 or name != "":
+            raise LoadError(f"{where}: (net {num} {name!r}) but the board has no net table to check it against")
     elif is_quoted(n[1]):
         name = uq(n[1])
     elif _INT.match(n[1]):
