@@ -1,0 +1,5 @@
+# Independently written specification for the opamp_buffer example.
+# Source of truth: DESCRIPTION.md (written first, by hand). This file was NOT
+# generated from the KiCad netlist.
+parts:
+  J1: {value: 1x3 header}   # placeholder values below are checked against the netlist
