@@ -45,3 +45,15 @@ def test_huge_and_nonfinite_numbers_are_text_not_numbers():
     assert not values_equal("1" + "0" * 40, "1" + "0" * 41)     # beyond any component value: compared as text
     assert values_equal(huge, huge)                               # identical text is still equal
     assert parse_value("nan") is None and parse_value("inf") is None
+
+
+# ---- Re-review A4: an R / k / K / M / G infix code implies ohms
+
+@pytest.mark.parametrize("a,b", [("2R2", "2.2F"), ("4k7", "4.7kF"), ("4k7", "4.7kH"), ("1M5", "1.5MF"), ("2R2", "2.2H")])
+def test_resistor_infix_code_does_not_equal_another_unit(a, b):
+    assert not values_equal(a, b) and not values_equal(b, a)
+
+
+@pytest.mark.parametrize("a,b", [("2R2", "2.2R"), ("4k7", "4.7kohm"), ("4k7", "4.7k"), ("2R2", "2.2"), ("4n7", "4.7nF"), ("1u5", "1.5uF"), ("4n7", "4.7nH")])
+def test_infix_codes_still_equal_compatible_notation(a, b):
+    assert values_equal(a, b) and values_equal(b, a)

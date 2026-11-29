@@ -25,13 +25,15 @@ _LIMITS = (1e-15, 1e15)   # magnitudes outside this range are not component valu
 def parse_quantity(s: str):
     """Return (number, unit) for values that look like numbers with an SI prefix and an optional unit, else None.
 
-    ``unit`` is "ohm", "F" or "H" when the text states one, else None (``4.7k`` and ``4k7`` state none).
+    ``unit`` is "ohm", "F" or "H" when the text states one, else None (``4.7k`` states none; ``4k7`` and ``2R2`` state ohms).
     Non-finite or absurdly large / small numbers are not quantities (they compare as text).
     """
     s = s.strip()
     m = _RKM.match(s)
     if m:
-        v, unit = float(f"{m.group(1)}.{m.group(3)}") * _PREFIX[m.group(2)], None
+        # an R / k / K / M / G code (2R2, 4k7, 1M5) is a resistance code and states ohms; n / p / u / m codes state no unit
+        v = float(f"{m.group(1)}.{m.group(3)}") * _PREFIX[m.group(2)]
+        unit = "ohm" if m.group(2) in "RkKMG" else None
     else:
         m = _PLAIN.match(s)
         if not m:
