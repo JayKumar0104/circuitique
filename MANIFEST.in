@@ -1,5 +1,6 @@
 include README.md LICENSE NOTICE
 graft docs
+graft tests
 graft examples
 graft tools
 global-exclude __pycache__ *.py[cod] *.kicad_prl
