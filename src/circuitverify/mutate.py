@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .check import check_board, check_design
-from .model import Board, Design, Part, norm_net
+from .model import Board, Design, Part, strip_net
 from .spec import Spec
 from .values import mutate_quantity, values_equal
 
@@ -108,14 +108,14 @@ def _fresh(base: str, taken) -> str:
     return name
 
 
-def _net_of(design: Design, pin):
-    return norm_net(design.pins.get(pin))
-
-
 def netlist_mutants(design: Design, seed: int, cap: int) -> list:
     rng = Rng(seed)
     out: list = []
+    shared = design.shared_unconnected_nets()
     conn = design.connected_pins()
+    raw_by_norm: dict[str, str] = {}
+    for p, nn in conn.items():
+        raw_by_norm.setdefault(nn, design.pins[p])
     nets = sorted(design.nets())
     pin_list = sorted(conn)
 
@@ -146,11 +146,11 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
             cands.append((p, rng.choice(others)))
     for p, tgt in _sample(cands, cap, rng):
         d = design.clone()
-        d.pins[p] = next(raw for q, raw in design.pins.items() if norm_net(raw) == tgt)
+        d.pins[p] = raw_by_norm[tgt]
         add("pin_moved", f"move pin {p[0]}.{p[1]} from {conn[p]} to {tgt}", d)
 
     # pin_open: one pin disconnected
-    existing_raw_nets = set(design.pins.values())
+    existing_raw_nets = set(design.pins.values()) | {s for raw in design.pins.values() if (s := strip_net(raw)) is not None}
     for p in _sample(pin_list, cap, rng):
         d = design.clone()
         d.pins[p] = _fresh(f"unconnected-({p[0]}-Pad{p[1]})", existing_raw_nets)
@@ -160,9 +160,9 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
     cands = [(a, b) for i, a in enumerate(nets) for b in nets[i + 1:]]
     for a, b in _sample(cands, cap, rng):
         d = design.clone()
-        raw_a = next(raw for raw in design.pins.values() if norm_net(raw) == a)
+        raw_a = raw_by_norm[a]
         for p in list(d.pins):
-            if norm_net(d.pins[p]) == b:
+            if design.effective_net(d.pins[p], _shared=shared) == b:
                 d.pins[p] = raw_a
         add("nets_merged", f"merge net {b} into net {a}", d)
 
@@ -214,8 +214,8 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
         d = design.clone()
         ref = _fresh(f"CVX{k}", design.parts)
         d.parts[ref] = Part(ref, "1k", "Resistor_SMD:R_0603_1608Metric")
-        d.pins[(ref, "1")] = next(raw for raw in design.pins.values() if norm_net(raw) == a)
-        d.pins[(ref, "2")] = next(raw for raw in design.pins.values() if norm_net(raw) == b)
+        d.pins[(ref, "1")] = raw_by_norm[a]
+        d.pins[(ref, "2")] = raw_by_norm[b]
         add("part_added", f"add extra part {ref} between {a} and {b}", d)
     return out
 
@@ -229,12 +229,13 @@ def board_skipped(board: Board) -> list:
 def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
     rng = Rng(seed + 1)
     out: list = []
-    # single physical pads that carry a real net (a pad whose net is empty or "unconnected-..." is not connected)
-    numbered = sorted(k for k, nets in board.pads.items() if len(nets) == 1 and norm_net(nets[0]) is not None)
+    shared = board.shared_unconnected_nets()
+    # single physical pads that carry a real net (a singleton "unconnected-..." net is not connected)
+    numbered = sorted(k for k, nets in board.pads.items() if len(nets) == 1 and board.effective_net(nets[0], _shared=shared) is not None)
     raw_by_norm: dict[str, str] = {}
     for nets in board.pads.values():
         for n in nets:
-            nn = norm_net(n)
+            nn = board.effective_net(n, _shared=shared)
             if nn is not None:
                 raw_by_norm.setdefault(nn, n)
     netnames = sorted(raw_by_norm)
@@ -244,22 +245,22 @@ def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
 
     cands = []
     for k in numbered:
-        cur = norm_net(board.pads[k][0])
+        cur = board.effective_net(board.pads[k][0], _shared=shared)
         others = [n for n in netnames if n != cur]
         if others:
             cands.append((k, rng.choice(others)))
     for k, tgt in _sample(cands, cap, rng):
         b = board.clone()
         b.pads[k] = [raw_by_norm[tgt]]
-        add("pad_net_changed", f"board pad {k[0]}.{k[1]}: net {norm_net(board.pads[k][0])} -> {tgt}", b)
+        add("pad_net_changed", f"board pad {k[0]}.{k[1]}: net {board.effective_net(board.pads[k][0], _shared=shared)} -> {tgt}", b)
     for k in _sample(numbered, cap, rng):
         b = board.clone()
         b.pads[k] = [None]
-        add("pad_net_cleared", f"board pad {k[0]}.{k[1]}: net {norm_net(board.pads[k][0])} removed", b)
+        add("pad_net_cleared", f"board pad {k[0]}.{k[1]}: net {board.effective_net(board.pads[k][0], _shared=shared)} removed", b)
     swaps = []
     for i, a in enumerate(numbered):
         for c in numbered[i + 1:]:
-            if a[0] == c[0] and norm_net(board.pads[a][0]) != norm_net(board.pads[c][0]):
+            if a[0] == c[0] and board.effective_net(board.pads[a][0], _shared=shared) != board.effective_net(board.pads[c][0], _shared=shared):
                 swaps.append((a, c))
     for a, c in _sample(swaps, cap, rng):
         b = board.clone()

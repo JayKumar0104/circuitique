@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatchcase
 
-from .model import Board, Design, norm_net
+from .model import Board, Design
 from .spec import Spec
 from .values import values_equal
 
@@ -76,14 +76,13 @@ def check_design(spec: Spec, design: Design, compare_net_names: bool | None = No
 
     # ---- pins. Pins of missing / extra / ignored parts are left out of the comparison.
     common_refs = set(spec.parts) & set(design.parts)
+    conn_pins = design.connected_pins()
     spec_pin = {p: n for p, n in spec.pin_net().items() if p[0] in common_refs and not _ignored(spec.ignore_pins, _pin_s(p))}
-    act_pin = {p: n for p, n in design.connected_pins().items()
+    act_pin = {p: n for p, n in conn_pins.items()
                if p[0] in common_refs and not _ignored(spec.ignore_pins, _pin_s(p))}
     raw_name = {}   # normalised net name -> a raw name for messages
-    for p, n in design.pins.items():
-        nn = norm_net(n)
-        if nn is not None:
-            raw_name.setdefault(nn, n)
+    for p, nn in conn_pins.items():
+        raw_name.setdefault(nn, design.pins[p])
 
     for p in sorted(spec_pin):
         if p not in act_pin:
@@ -172,19 +171,22 @@ def check_board(spec: Spec, design: Design, board: Board) -> list:
         bf = board.footprints.get(r)
         if bf is not None and dp.footprint and bf != dp.footprint and not _exempt(spec, r):
             out.append(Finding("board_footprint_mismatch", f"{r} footprint: netlist {dp.footprint!r}, board {bf!r}", [r]))
+    design_shared = design.shared_unconnected_nets()
+    board_shared = board.shared_unconnected_nets()
     for (r, num), nets in sorted(board.pads.items()):
         if r not in design.parts or _exempt(spec, r) or _ignored(spec.ignore_pins, f"{r}.{num}"):
             continue
-        want = norm_net(design.pins.get((r, num)))
+        want = design.effective_net(design.pins.get((r, num)), _shared=design_shared)
         for n in nets:
-            have = norm_net(n)
+            have = board.effective_net(n, _shared=board_shared)
             if have != want:
                 out.append(Finding("pad_net_mismatch", f"pad {r}.{num}: netlist net {want or '(unconnected)'}, board net {have or '(none)'}", [f"{r}.{num}"]))
                 break
     for (r, num), n in sorted(design.pins.items()):
-        if r in board.footprints and (r, num) not in board.pads and norm_net(n) is not None \
+        eff = design.effective_net(n, _shared=design_shared)
+        if r in board.footprints and (r, num) not in board.pads and eff is not None \
                 and not _exempt(spec, r) and not _ignored(spec.ignore_pins, f"{r}.{num}"):
-            out.append(Finding("pad_missing", f"pin {r}.{num} is on net {norm_net(n)} in the netlist but the footprint has no such pad", [f"{r}.{num}"]))
+            out.append(Finding("pad_missing", f"pin {r}.{num} is on net {eff} in the netlist but the footprint has no such pad", [f"{r}.{num}"]))
     return out
 
 

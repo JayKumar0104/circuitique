@@ -297,6 +297,107 @@ def test_board_pad_names_are_normalised_like_netlist_names():
     assert check_board(_spec({"A": ["R1.1", "R2.1"], "GND": ["R1.2", "R2.2"]}), d, parse_pcb(make_pcb(fp))) == []
 
 
+# ---- Review 3: shared unconnected-* nets hide shorts
+
+def test_shared_unconnected_net_in_netlist_fails_check():
+    """Codex review 3: U1.2 and U1.3 sharing /unconnected-(U1-Pad2) is a real short, not two opens."""
+    parts = {"U1": ("IC", "")}
+    spec = _spec({"A": ["U1.1"]})
+    nets = {"A": [("U1", "1")], "/unconnected-(U1-Pad2)": [("U1", "2"), ("U1", "3")]}
+    d = parse_netlist(make_net(parts, nets))
+    fs = check_design(spec, d)
+    assert kinds(fs) == ["extra_pin", "extra_pin"]
+    assert sorted(f.items[0] for f in fs) == ["U1.2", "U1.3"]
+    assert "unconnected-(U1-Pad2)" in d.nets()
+
+
+def test_shared_unconnected_net_across_parts_and_without_slash():
+    parts = {"U1": ("IC", ""), "U2": ("IC", "")}
+    spec = _spec({"A": ["U1.1", "U2.1"]})
+    nets = {"A": [("U1", "1"), ("U2", "1")], "unconnected-(U1-Pad2)": [("U1", "2"), ("U2", "2")]}
+    fs = check_design(spec, parse_netlist(make_net(parts, nets)))
+    assert kinds(fs) == ["extra_pin", "extra_pin"]
+    assert sorted(f.items[0] for f in fs) == ["U1.2", "U2.2"]
+
+
+def test_shared_unconnected_net_merging_two_spec_nets_reports_merged_nets():
+    parts = {"U1": ("IC", "")}
+    spec = _spec({"A": ["U1.1"], "B": ["U1.2"]})
+    nets = {"/unconnected-(U1-Pad1)": [("U1", "1"), ("U1", "2")]}
+    fs = check_design(spec, parse_netlist(make_net(parts, nets)))
+    assert kinds(fs) == ["merged_nets"]
+
+
+def test_singleton_and_stacked_unconnected_net_still_passes():
+    parts = {"U1": ("IC", "")}
+    spec = _spec({"A": ["U1.1"]})
+    nets = {
+        "A": [("U1", "1")],
+        "/unconnected-(U1-Pad2)": [("U1", "2"), ("U1", "2")],   # same terminal listed twice
+        "/unconnected-(U1-Pad3)": [("U1", "3")],
+    }
+    d = parse_netlist(make_net(parts, nets))
+    assert check_design(spec, d) == []
+    assert list(d.nets()) == ["A"]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_shared_unconnected_net_on_board_fails_check(legacy):
+    """Codex review 3: board pads 2 and 3 sharing unconnected-(U1-Pad2) while netlist leaves them open."""
+    parts = {"U1": ("IC", "Package_SO:SOIC-8")}
+    spec = _spec({"A": ["U1.1"]})
+    d_open = parse_netlist(make_net(parts, {"A": [("U1", "1")]}))
+    d_single = parse_netlist(make_net(parts, {
+        "A": [("U1", "1")],
+        "/unconnected-(U1-Pad2)": [("U1", "2")],
+        "/unconnected-(U1-Pad3)": [("U1", "3")],
+    }))
+    b = parse_pcb(make_pcb({
+        "U1": ("Package_SO:SOIC-8", {"1": "A", "2": "unconnected-(U1-Pad2)", "3": "unconnected-(U1-Pad2)"}),
+    }, legacy=legacy))
+    for d in (d_open, d_single):
+        fs = run_checks(spec, d, b)
+        assert kinds(fs) == ["pad_net_mismatch", "pad_net_mismatch"]
+        assert sorted(f.items[0] for f in fs) == ["U1.2", "U1.3"]
+
+
+def test_shared_unconnected_net_on_board_across_footprints_fails():
+    parts = {"U1": ("IC", "Package_SO:SOIC-8"), "U2": ("IC", "Package_SO:SOIC-8")}
+    spec = _spec({"A": ["U1.1", "U2.1"]})
+    d = parse_netlist(make_net(parts, {"A": [("U1", "1"), ("U2", "1")]}))
+    b = parse_pcb(make_pcb({
+        "U1": ("Package_SO:SOIC-8", {"1": "A", "2": "unconnected-(U1-Pad2)"}),
+        "U2": ("Package_SO:SOIC-8", {"1": "A", "2": "unconnected-(U1-Pad2)"}),
+    }))
+    fs = run_checks(spec, d, b)
+    assert kinds(fs) == ["pad_net_mismatch", "pad_net_mismatch"]
+    assert sorted(f.items[0] for f in fs) == ["U1.2", "U2.2"]
+
+
+def test_duplicate_physical_pads_same_number_on_singleton_unconnected_net_pass():
+    parts = {"U1": ("IC", "Package_SO:SOIC-8")}
+    spec = _spec({"A": ["U1.1"]})
+    d = parse_netlist(make_net(parts, {"A": [("U1", "1")], "unconnected-(U1-Pad2)": [("U1", "2")]}))
+    pcb_txt = (
+        '(kicad_pcb (version 20260206) (generator "pcbnew")'
+        '(footprint "Package_SO:SOIC-8" (layer "F.Cu") (property "Reference" "U1" (at 0 0 0))'
+        '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "A"))'
+        '(pad "2" smd rect (at 1 0) (size 1 1) (layers "F.Cu") (net "unconnected-(U1-Pad2)"))'
+        '(pad "2" smd rect (at 2 0) (size 1 1) (layers "F.Cu") (net "unconnected-(U1-Pad2)"))'
+        '))'
+    )
+    assert run_checks(spec, d, parse_pcb(pcb_txt)) == []
+
+
+def test_shared_unconnected_net_missing_pad_on_board_reports_pad_missing():
+    parts = {"U1": ("IC", "Package_SO:SOIC-8")}
+    spec = _spec({"A": ["U1.1"]})
+    d = parse_netlist(make_net(parts, {"A": [("U1", "1")], "/unconnected-(U1-Pad2)": [("U1", "2"), ("U1", "3")]}))
+    b = parse_pcb(make_pcb({"U1": ("Package_SO:SOIC-8", {"1": "A", "2": "unconnected-(U1-Pad2)"})}))
+    fs = check_board(spec, d, b)
+    assert "pad_missing" in kinds(fs)
+
+
 # ---- Review A4: the board footprint / ignore_parts exemptions are stated and tested
 
 def _board_case(footprints, parts=None, spec=None):
