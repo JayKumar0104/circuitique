@@ -7,7 +7,7 @@ comes from ``(property "Reference" ...)`` (KiCad 8+) or ``(fp_text reference ...
 from __future__ import annotations
 
 from .model import Board, LoadError, decode_input, read_input
-from .reader import NetRegistry, one, parse_nonneg_int
+from .reader import NetRegistry, one, parse_nonneg_int, text as field_text
 from .sexp import ParseError, find, is_quoted, parse, uq
 
 _PAD_TYPES = frozenset({"thru_hole", "smd", "connect", "np_thru_hole"})
@@ -139,6 +139,12 @@ def parse_pcb(text: str) -> Board:
             b.values[ref] = fval
         if fdesc is not None:
             b.descriptions[ref] = fdesc
+        fdescr = field_text(fp, "descr", where)
+        if fdescr:
+            b.descr[ref] = fdescr
+        ftags = field_text(fp, "tags", where)
+        if ftags:
+            b.tags[ref] = ftags
         for pad in find(fp, "pad"):
             if len(pad) < 4 or not isinstance(pad[1], str):
                 raise LoadError(f"{where}: malformed (pad ...): expected (pad NUMBER TYPE SHAPE ...)")

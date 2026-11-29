@@ -44,10 +44,12 @@ def parse_netlist(text_: str) -> Design:
             raise LoadError(f"duplicate reference {ref} in netlist")
         fp = text(comp, "footprint", f"component {ref}")
         val = text(comp, "value", f"component {ref}")
+        lib = None
         libpart = None
         descs: list[str] = []
         ls = one(comp, "libsource", f"component {ref}")
         if ls is not None:
+            lib = text(ls, "lib", f"component {ref} libsource") or None
             libpart = text(ls, "part", f"component {ref} libsource") or None
             ls_desc = text(ls, "description", f"component {ref} libsource")
             if ls_desc:
@@ -69,7 +71,7 @@ def parse_netlist(text_: str) -> Design:
                 if pval and pval not in descs:
                     descs.append(pval)
         desc = "; ".join(descs) if descs else None
-        d.parts[ref] = Part(ref, val, fp if fp else None, description=desc, libpart=libpart)
+        d.parts[ref] = Part(ref, val, fp if fp else None, description=desc, libpart=libpart, lib=lib)
     codes: set[int] = set()
     net_reg = NetRegistry("netlist")
     for n, net in enumerate(find(nets, "net"), 1):

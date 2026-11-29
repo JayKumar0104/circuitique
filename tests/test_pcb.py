@@ -351,3 +351,23 @@ def test_valid_pad_types_shapes_and_legacy_locked_accepted():
     )
     b = parse_pcb(txt)
     assert b.pads == {("U1", "1"): ["A"], ("U1", "2"): ["B"]}
+
+
+def test_footprint_descr_and_tags_parsed_and_validated():
+    txt = (
+        '(kicad_pcb (footprint "Capacitor_THT:C_Radial" '
+        '(descr "Polarized electrolytic capacitor") '
+        '(tags "CP electrolytic radial") '
+        '(property "Reference" "C1") '
+        '(pad "1" thru_hole circle (net "A"))))'
+    )
+    b = parse_pcb(txt)
+    assert b.descr["C1"] == "Polarized electrolytic capacitor"
+    assert b.tags["C1"] == "CP electrolytic radial"
+    for bad in (
+        '(kicad_pcb (footprint "L:F" (descr (nested)) (property "Reference" "C1")))',
+        '(kicad_pcb (footprint "L:F" (tags (nested)) (property "Reference" "C1")))',
+        '(kicad_pcb (footprint "L:F" (descr "a") (descr "b") (property "Reference" "C1")))',
+    ):
+        with pytest.raises(LoadError):
+            parse_pcb(bad)
