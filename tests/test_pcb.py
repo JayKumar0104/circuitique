@@ -202,13 +202,13 @@ def test_oversize_net_number_is_exit_2(tmp_path):
 def test_board_net_names_a_and_slash_a_are_rejected_in_the_table():
     txt = ('(kicad_pcb (net 0 "") (net 1 "A") (net 2 "/A") (footprint "L:F" (property "Reference" "U1") '
            '(pad "1" smd rect (net 1 "A")) (pad "2" smd rect (net 2 "/A"))))')
-    with pytest.raises(LoadError, match="same net"):
+    with pytest.raises(LoadError, match="ambiguous board net names"):
         parse_pcb(txt)
 
 
 def test_board_net_names_a_and_slash_a_are_rejected_on_pads_without_a_table():
     txt = ('(kicad_pcb (footprint "L:F" (property "Reference" "U1") (pad "1" smd rect (net "A")) (pad "2" smd rect (net "/A"))))')
-    with pytest.raises(LoadError, match="same net"):
+    with pytest.raises(LoadError, match="ambiguous board net names"):
         parse_pcb(txt)
 
 
