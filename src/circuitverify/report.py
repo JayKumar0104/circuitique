@@ -62,8 +62,8 @@ MUTATION_SCOPE = ("The mutation score applies only to the operators listed above
                   "and says nothing about faults outside the operator set (for example wrong component ratings). Targets (which pin, net or "
                   "part) are a seeded SAMPLE of the possible faults, not an exhaustive enumeration. Mutants that change nothing electrically are classified 'equivalent' and are not in the score: the swap of the two pins (pads) of a non-polarised "
                   "two-terminal R / C / L / FB part, decided from the circuit and not from what the checks report. Polarity is decided "
-                  "from all available evidence (netlist footprint/value/description/symbol, board footprint/value/description, and spec); "
-                  "when evidence conflicts or a capacitor lacks non-polarised evidence, it is classified genuine. "
+                  "specifically from netlist footprint/value/description/libsource (lib and part), board footprint/Value/Description/descr/tags, "
+                  "and spec polarized/footprint/value; when those sources conflict or a capacitor lacks non-polarised evidence, it is classified genuine. "
                   "Equivalent mutants that the pin-specific checks flag are false alarms, not detections. "
                   "A part_added mutant is detected by the new reference designator alone; its bridging connection is "
                   "not examined.")
