@@ -80,8 +80,8 @@ Component-rating checks, BOM cross-checks, other EDA formats, a CI action.
 
 ## AI-assisted development attribution
 
-CircuitVerify was designed and directed by Jay Kumar (GitHub: JayKumar0104). Most code and documentation were written with AI assistance (Anthropic Claude models), with independent review by OpenAI Codex, under the maintainer's direction and review. Provided as is, without warranty. See [NOTICE](NOTICE).
+CircuitVerify was designed and directed by Jay Kumar (GitHub: JayKumar0104). Most code and documentation were written with AI assistance (Anthropic Claude models), with an independent review by OpenAI Codex dated 2026-11-28 (its findings were then addressed in the commits whose messages begin "Review"), under the maintainer's direction and review. Provided as is, without warranty. See [NOTICE](NOTICE).
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The example project is covered by the same licence; it embeds only what KiCad itself writes into schematic and board files, and no KiCad library files are redistributed.
+MIT, see [LICENSE](LICENSE). The example project is covered by the same licence; it embeds only what KiCad itself writes into schematic and board files, and no KiCad library files are redistributed (see [NOTICE](NOTICE) for the KiCad libraries licence and its exception).
