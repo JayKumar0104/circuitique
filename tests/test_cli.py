@@ -98,3 +98,57 @@ def test_no_kicad_cli_is_fine(tmp_path, monkeypatch):
     out = tmp_path / "m.json"
     assert main(["hash", SPEC, "-o", str(out)]) == 0
     assert json.loads(out.read_text())["kicad_cli_version"] is None
+
+
+def test_mutate_on_example(tmp_path, capsys):
+    out = tmp_path / "m.json"
+    assert main(["mutate", SPEC, NET, "--pcb", PCB, "--json", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert "Mutation score:" in text and "applies only to the operators" in text
+    rep = json.loads(out.read_text())
+    assert rep["baseline"] == "PASS" and rep["summary"]["total"] == len(rep["mutants"])
+    assert rep["summary"]["total"] > 200 and rep["summary"]["undetected"] == len(rep["undetected"])
+    assert {f["role"] for f in rep["identity"]["files"]} == {"spec", "netlist", "board"}
+
+
+def test_mutate_is_deterministic_for_a_seed(tmp_path):
+    a, b, c = (tmp_path / n for n in ("a.json", "b.json", "c.json"))
+    main(["mutate", SPEC, NET, "--pcb", PCB, "--seed", "7", "--json", str(a)])
+    main(["mutate", SPEC, NET, "--pcb", PCB, "--seed", "7", "--json", str(b)])
+    main(["mutate", SPEC, NET, "--pcb", PCB, "--seed", "8", "--json", str(c)])
+    ja, jb, jc = (json.loads(p.read_text())["mutants"] for p in (a, b, c))
+    assert ja == jb and ja != jc
+
+
+def test_mutate_without_pcb_has_no_board_operators(tmp_path):
+    out = tmp_path / "m.json"
+    assert main(["mutate", SPEC, NET, "--json", str(out)]) == 0
+    ops = {m["operator"] for m in json.loads(out.read_text())["mutants"]}
+    assert "pad_swap" not in ops and "pin_swap" in ops
+
+
+def test_mutate_max_per_operator(tmp_path):
+    out = tmp_path / "m.json"
+    main(["mutate", SPEC, NET, "--max-per-operator", "3", "--json", str(out)])
+    per = json.loads(out.read_text())["summary"]["per_operator"]
+    assert max(v["total"] for v in per.values()) == 3
+
+
+def test_mutate_aborts_when_baseline_fails(tmp_path, capsys):
+    spec = tmp_path / "s.yaml"
+    spec.write_text(open(SPEC).read().replace("R1: {value: 10k,", "R1: {value: 22k,"))
+    out = tmp_path / "m.json"
+    assert main(["mutate", str(spec), NET, "--json", str(out)]) == 1
+    assert "Baseline: FAIL" in capsys.readouterr().out
+    rep = json.loads(out.read_text())
+    assert rep["baseline"] == "FAIL" and rep["mutants"] == [] and rep["summary"] is None
+
+
+def test_mutate_fail_under(tmp_path):
+    assert main(["mutate", SPEC, NET, "--fail-under", "50"]) == 0
+    assert main(["mutate", SPEC, NET, "--fail-under", "100"]) == 1      # the J1 / J2 value mutants are undetected
+
+
+def test_mutate_usage_and_input_errors(tmp_path):
+    assert main(["mutate", SPEC]) == 2
+    assert main(["mutate", SPEC, str(tmp_path / "nope.net")]) == 2

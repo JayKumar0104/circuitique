@@ -54,3 +54,47 @@ def write_json(path: str, obj) -> None:
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(obj, fh, indent=2, sort_keys=False)
         fh.write("\n")
+
+
+MUTATION_SCOPE = ("The mutation score applies only to the operators listed above and to the specification supplied. It measures how well "
+                  "this specification and these checks detect these synthetic single faults; it is not a probability of detecting real defects, "
+                  "and says nothing about faults outside the operator set (for example wrong component ratings).")
+
+
+def mutate_report(result, summary, identity, stats, compare_net_names, with_board) -> dict:
+    from . import __version__ as v
+    return {
+        "command": "mutate", "tool_version": v,
+        "baseline": "PASS" if result["baseline_clean"] else "FAIL",
+        "baseline_findings": result["baseline_findings"],
+        "seed": result["seed"], "cap_per_operator": result["cap_per_operator"],
+        "options": {"compare_net_names": compare_net_names, "board_operators": with_board},
+        "stats": stats, "summary": summary,
+        "undetected": [m for m in result["mutants"] if not m["detected"]],
+        "mutants": result["mutants"],
+        "identity": identity, "scope": MUTATION_SCOPE,
+    }
+
+
+def mutate_text(rep: dict) -> str:
+    lines = [f"CircuitVerify {rep['tool_version']}: mutate", "Identity:"] + identity_lines(rep["identity"])
+    if rep["baseline"] != "PASS":
+        lines.append(f"Baseline: FAIL ({len(rep['baseline_findings'])} finding(s)). The unmutated design does not pass, so no mutants were run; fix this first.")
+        for f in rep["baseline_findings"]:
+            lines.append(f"  [{f['kind']}] {f['message']}")
+        return "\n".join(lines)
+    s = rep["summary"]
+    lines.append(f"Baseline: PASS   seed: {rep['seed']}   max mutants per operator: {rep['cap_per_operator']}")
+    lines.append(f"  {'operator':26s}{'mutants':>8s}{'detected':>10s}{'undetected':>12s}")
+    for op, v in s["per_operator"].items():
+        lines.append(f"  {op:26s}{v['total']:8d}{v['detected']:10d}{v['total'] - v['detected']:12d}")
+    pct = "n/a" if s["score"] is None else f"{100 * s['score']:.1f}%"
+    lines.append(f"Mutation score: {s['detected']}/{s['total']} detected ({pct})")
+    if rep["undetected"]:
+        lines.append("Undetected mutants:")
+        for m in rep["undetected"]:
+            lines.append(f"  {m['id']}: {m['description']}")
+    else:
+        lines.append("Undetected mutants: none")
+    lines.append(rep["scope"])
+    return "\n".join(lines)
