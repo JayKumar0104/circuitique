@@ -58,7 +58,12 @@ def write_json(path: str, obj) -> None:
 
 MUTATION_SCOPE = ("The mutation score applies only to the operators listed above and to the specification supplied. It measures how well "
                   "this specification and these checks detect these synthetic single faults; it is not a probability of detecting real defects, "
-                  "and says nothing about faults outside the operator set (for example wrong component ratings).")
+                  "and says nothing about faults outside the operator set (for example wrong component ratings). Targets (which pin, net or "
+                  "part) are a seeded SAMPLE of the possible faults, not an exhaustive enumeration. Mutants that change nothing the "
+                  "specification can express (swapped pins of a two-terminal R / C / L part, or a change that keeps the partition of pins "
+                  "into nets) are classified 'equivalent' and are not in the score; classification is a heuristic and the list is printed "
+                  "so it can be reviewed. A part_added mutant is detected by the new reference designator alone; its bridging connection is "
+                  "not examined.")
 
 
 def mutate_report(result, summary, identity, stats, compare_net_names, with_board) -> dict:
@@ -86,18 +91,32 @@ def mutate_text(rep: dict) -> str:
         return "\n".join(lines)
     s = rep["summary"]
     lines.append(f"Baseline: PASS   seed: {rep['seed']}   max mutants per operator: {rep['cap_per_operator']}")
-    lines.append(f"  {'operator':26s}{'mutants':>8s}{'detected':>10s}{'undetected':>12s}")
+    lines.append(f"  {'operator':26s}{'genuine':>8s}{'detected':>10s}{'undetected':>12s}{'equivalent':>12s}{'invalid':>9s}")
     for op, v in s["per_operator"].items():
-        lines.append(f"  {op:26s}{v['total']:8d}{v['detected']:10d}{v['total'] - v['detected']:12d}")
+        lines.append(f"  {op:26s}{v['total']:8d}{v['detected']:10d}{v['total'] - v['detected']:12d}{v['equivalent']:12d}{v['invalid']:9d}")
     pct = "n/a" if s["score"] is None else f"{100 * s['score']:.1f}%"
-    lines.append(f"Mutation score: {s['detected']}/{s['total']} detected ({pct})")
+    lines.append(f"Mutation score (genuine mutants only): {s['detected']}/{s['total']} detected ({pct})")
+    lines.append(f"Not in the score: {len(s['equivalent'])} equivalent and {len(s['invalid'])} invalid mutant(s); "
+                 f"all mutants generated: {s['all_total']} ({s['all_detected']} flagged by the checks)")
+    if s["trivially_detected"]:
+        lines.append(f"Of the genuine detections, {len(s['trivially_detected'])} are part_added mutants, detected by the new reference alone "
+                     f"({', '.join(s['trivially_detected'])})")
+    if s["equivalent"]:
+        lines.append("Equivalent mutants (counted separately, not in the score):")
+        for m in s["equivalent"]:
+            lines.append(f"  {m['id']}: {m['description']}  [{m['reason']}]")
+    if s["invalid"]:
+        lines.append("Invalid mutants (not applied, not in the score):")
+        for m in s["invalid"]:
+            lines.append(f"  {m['id']}: {m['description']}  [{m['reason']}]")
     if rep.get("skipped_pads"):
         lines.append("Board pads left out of the board operators (several physical pads share one number): " + ", ".join(rep["skipped_pads"]))
-    if rep["undetected"]:
-        lines.append("Undetected mutants:")
-        for m in rep["undetected"]:
+    und = [m for m in rep["undetected"] if m["classification"] == "genuine"]
+    if und:
+        lines.append("Genuine mutants NOT detected:")
+        for m in und:
             lines.append(f"  {m['id']}: {m['description']}")
     else:
-        lines.append("Undetected mutants: none")
+        lines.append("Genuine mutants not detected: none")
     lines.append(rep["scope"])
     return "\n".join(lines)

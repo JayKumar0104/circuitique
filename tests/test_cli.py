@@ -104,10 +104,12 @@ def test_mutate_on_example(tmp_path, capsys):
     out = tmp_path / "m.json"
     assert main(["mutate", SPEC, NET, "--pcb", PCB, "--json", str(out)]) == 0
     text = capsys.readouterr().out
-    assert "Mutation score:" in text and "applies only to the operators" in text
+    assert "Mutation score (genuine mutants only):" in text and "applies only to the operators" in text
     rep = json.loads(out.read_text())
-    assert rep["baseline"] == "PASS" and rep["summary"]["total"] == len(rep["mutants"])
-    assert rep["summary"]["total"] > 200 and rep["summary"]["undetected"] == len(rep["undetected"])
+    s = rep["summary"]
+    assert rep["baseline"] == "PASS" and s["all_total"] == len(rep["mutants"])
+    assert s["total"] > 200 and s["total"] + len(s["equivalent"]) + len(s["invalid"]) == s["all_total"]
+    assert s["undetected"] == len([m for m in rep["undetected"] if m["classification"] == "genuine"])
     assert {f["role"] for f in rep["identity"]["files"]} == {"spec", "netlist", "board"}
 
 

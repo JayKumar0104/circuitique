@@ -9,7 +9,7 @@ Status: version 0.1 (pre-release, under review, not published). Only the bundled
 ## What CircuitVerify does
 
 - **`check`**: compares an independently written YAML specification (parts with optional value and footprint; nets as lists of `REF.PIN`) with a KiCad netlist. It reports missing, extra and moved pins, merged and split nets, missing and extra parts, and value and footprint mismatches. Nets are compared as partitions of pins, so net names are optional (`--compare-net-names` makes them mandatory). With `--pcb` it also compares the net on every numbered pad of a `.kicad_pcb` with the netlist (schematic-to-board pad parity).
-- **`mutate`**: injects deterministic single faults (pin swap, pin moved, open pin, merged nets, split net, wrong value, wrong footprint, removed part, added part, and four board-pad operators), runs the same checks on each, and reports how many were detected and which were not. It first checks that the unmutated baseline passes.
+- **`mutate`**: injects deterministic single faults (pin swap, pin moved, open pin, merged nets, split net, wrong value, wrong footprint, removed part, added part, and five board operators: pad net changed, pad net cleared, pad swap, footprint removed, pad removed), runs the same checks on each, and reports how many were detected and which were not. It first checks that the unmutated baseline passes. Each mutant is classified **genuine**, **equivalent** (it changes nothing the specification can express, for example swapping the two pins of a two-terminal resistor or capacitor, or a change that keeps the partition of pins into nets) or **invalid** (the mutation changed nothing). The headline score counts genuine mutants only; the equivalent and invalid ones are listed by name beside it. Limits of the score: `part_added` mutants are detected by the new reference designator alone (the bridging connection is not examined); targets are a seeded *sample* of the possible faults; the equivalent classification is a heuristic (a polarised capacitor swap would be genuine).
 - **`hash`**: writes an identity manifest (SHA-256 of each input, tool version, KiCad version if `kicad-cli` is on `PATH`, UTC time). Every `check` and `mutate` report embeds one, so a result can always be tied to the exact files it came from.
 
 Exit codes: `0` pass, `1` differences found, `2` usage or input error. For `mutate`, `--fail-under PCT` (a plain decimal 0-100, compared exactly) exits `1` when the score is below PCT; if no mutant was generated there is no score, and with `--fail-under` that is exit `2`, never a pass. An invalid `SOURCE_DATE_EPOCH` is exit `2`. Reports are printed as text and can be written as JSON (`--json OUT`).
@@ -49,7 +49,7 @@ See [docs/METHODOLOGY.md](docs/METHODOLOGY.md): independent specification, parti
 
 Netlist (judged by the specification check): `pin_swap`, `pin_moved`, `pin_open`, `nets_merged`, `net_split`, `value_changed`, `footprint_changed`, `part_removed`, `part_added`.
 Board, with `--pcb` (judged by pad parity): `pad_net_changed`, `pad_net_cleared`, `pad_swap`, `board_footprint_removed`, `pad_removed`.
-Mutants are generated deterministically from a seed; each applies exactly one fault.
+Mutants are generated deterministically from a seed (targets are a seeded sample, not an enumeration of all faults); each applies exactly one fault.
 
 ## Reproducible examples
 
