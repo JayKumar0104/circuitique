@@ -40,6 +40,10 @@ A net is a set of pins that are electrically common. `check` compares the **part
 
 Pins of missing or extra parts are left out of the pin comparison so one missing part is one finding, not many.
 
+How the differences are labelled is a diagnostic heuristic; the check fails whenever the partitions differ. A whole spec net (even a single pin) that ends up inside another net is a `merged_nets`; a piece of a spec net that joins a *larger* net of other pins is reported as `moved_pin` for each of its pins (it is then a split and a merge at once, and only the moved pins are named); a piece that forms a net of its own is a `split_net`. Use the finding text to find the difference; do not rely on the label to classify it.
+
+Net identity: a netlist whose net records repeat a name or a code, or whose two different nets would both be called `A` once the leading `/` is removed (`A` and `/A`), is rejected as ambiguous (exit 2) instead of being compared. Spec net names are normalised in the same way as netlist names (`/A` and `A` are the same name).
+
 With `--pcb`, the board is compared with the netlist: every numbered pad's net against the netlist's net for that pin (`pad_net_mismatch`, `pad_missing`), footprints present on one side only (`board_missing_part`, `board_extra_part`), and footprint identifiers (`board_footprint_mismatch`). Mounting holes and fiducials, which have no numbered netted pads, are ignored automatically. This is the same idea as KiCad's schematic-parity DRC, applied to files rather than a live project, and stamped with file hashes.
 
 ## 3. Design identity
