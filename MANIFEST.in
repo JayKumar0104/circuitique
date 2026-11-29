@@ -1,0 +1,5 @@
+include README.md LICENSE NOTICE
+graft docs
+graft examples
+graft tools
+global-exclude __pycache__ *.py[cod] *.kicad_prl
