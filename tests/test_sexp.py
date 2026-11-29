@@ -44,3 +44,8 @@ def test_empty_input_raises_parseerror():
 def test_trailing_garbage_raises_parseerror():
     with pytest.raises(sexp.ParseError):
         sexp.parse("(a b) (c d)")
+
+
+def test_unquote_newline_escape():
+    t = sexp.parse(r'(a "x\ny")')
+    assert sexp.uq(t[1]) == "x\ny"
