@@ -21,6 +21,18 @@ from .spec import load_spec
 EXIT_OK, EXIT_DIFF, EXIT_ERR = 0, 1, 2
 
 
+def _write_line(text: str, stream=None) -> None:
+    """Write ``text`` followed by a newline without ever raising ``UnicodeEncodeError``."""
+    target = sys.stdout if stream is None else stream
+    enc = getattr(target, "encoding", None) or "utf-8"
+    try:
+        text.encode(enc)
+        safe = text
+    except UnicodeEncodeError:
+        safe = text.encode(enc, errors="backslashreplace").decode(enc)
+    print(safe, file=target)
+
+
 def _stats(spec, design, board):
     return {
         "spec_parts": len(spec.parts), "spec_nets": len(spec.nets), "spec_pins": sum(len(v) for v in spec.nets.values()),
@@ -67,7 +79,7 @@ def cmd_check(args) -> int:
     cmp_names = True if args.compare_net_names else None
     findings = run_checks(spec, design, board, cmp_names)
     rep = check_report(findings, identity, _stats(spec, design, board), spec.compare_net_names or bool(args.compare_net_names), board is not None)
-    print(check_text(rep))
+    _write_line(check_text(rep))
     if args.json:
         write_json(args.json, rep)
     return EXIT_OK if not findings else EXIT_DIFF
@@ -92,14 +104,14 @@ def cmd_mutate(args) -> int:
     result = run_mutation(spec, design, board, seed=args.seed, cap=args.max_per_operator, compare_net_names=cmp_names)
     summary = summarise(result) if result["baseline_clean"] else None
     rep = mutate_report(result, summary, identity, _stats(spec, design, board), spec.compare_net_names or bool(args.compare_net_names), board is not None)
-    print(mutate_text(rep))
+    _write_line(mutate_text(rep))
     if args.json:
         write_json(args.json, rep)
     if not result["baseline_clean"]:
         return EXIT_DIFF
     gate = score_gate(summary["detected"], summary["total"], args.fail_under)
     if gate == "no_score":
-        print("error: no mutants were generated, so there is no score to compare with --fail-under", file=sys.stderr)
+        _write_line("error: no mutants were generated, so there is no score to compare with --fail-under", sys.stderr)
         return EXIT_ERR
     return EXIT_DIFF if gate == "below" else EXIT_OK
 
@@ -111,7 +123,7 @@ def cmd_hash(args) -> int:
     if args.output:
         write_json(args.output, man)
     else:
-        print(json.dumps(man, indent=2))
+        _write_line(json.dumps(man, indent=2))
     return EXIT_OK
 
 
@@ -175,10 +187,10 @@ def main(argv=None) -> int:
     try:
         return args.func(args)
     except LoadError as e:
-        print(f"error: {e}", file=sys.stderr)
+        _write_line(f"error: {e}", sys.stderr)
         return EXIT_ERR
     except OSError as e:
-        print(f"error: {e}", file=sys.stderr)
+        _write_line(f"error: {e}", sys.stderr)
         return EXIT_ERR
 
 

@@ -34,6 +34,13 @@ _MAX_FLOAT_MAG = Decimal("1e18")
 _NONFINITE_FLOAT = re.compile(r"^[+-]?\.(?:inf|Inf|INF|nan|NaN|NAN)\Z")
 _SCI_FLOAT = re.compile(r"^[+-]?(?:[0-9]+\.[0-9]*|\.[0-9]+|[0-9]+)[eE]([+-]?[0-9]+)\Z")
 _PLAIN_NUM = re.compile(r"^[+-]?(?:[0-9_]+|0[xXoObB][0-9a-fA-F_]+|[0-9_]+\.[0-9_]*|\.[0-9_]+)\Z")
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
+
+
+def _check_text(s: str, where: str) -> str:
+    if _SURROGATE.search(s):
+        raise SpecError(f"{where}: text contains an invalid UTF-16 surrogate code point (U+D800..U+DFFF)")
+    return s
 
 
 class SpecError(LoadError):
@@ -101,6 +108,9 @@ class _StrictLoader(yaml.BaseLoader):
 
     def construct_yaml_str(self, node):
         raw = self.construct_scalar(node)
+        if _SURROGATE.search(raw):
+            raise yaml.constructor.ConstructorError(
+                None, None, "string contains an invalid UTF-16 surrogate code point (U+D800..U+DFFF)", node.start_mark)
         if node.style is None:
             if _NONFINITE_FLOAT.match(raw):
                 raise yaml.constructor.ConstructorError(
@@ -154,11 +164,11 @@ def _check_int(v: int, where: str) -> str:
 
 
 def _key(k, where):
-    """Mapping keys must be text (or a small integer); YAML 1.1 turns bare yes / no / on / off / y / n into booleans."""
+    """Mapping keys must be text (or a small integer); plain YAML 1.2 true / false / null must be quoted."""
     if isinstance(k, bool) or k is None:
         raise SpecError(f"{where}: key {k!r} was read as a YAML boolean / null; put it in quotes")
     if isinstance(k, str):
-        return k
+        return _check_text(k, where)
     if isinstance(k, int):
         return _check_int(k, where)
     raise SpecError(f"{where}: key must be text, found {type(k).__name__}")
@@ -167,6 +177,7 @@ def _key(k, where):
 def split_pin(s: str, where: str) -> tuple:
     if not isinstance(s, str) or "." not in s:
         raise SpecError(f"{where}: {s!r} is not of the form REF.PIN")
+    _check_text(s, where)
     ref, _, pin = s.partition(".")
     if not ref or not pin:
         raise SpecError(f"{where}: {s!r} is not of the form REF.PIN")
@@ -191,7 +202,7 @@ def _as_str_or_none(v, where, numbers=True):
     if isinstance(v, bool):
         raise SpecError(f"{where}: expected text (or a plain number for a value)")
     if isinstance(v, str):
-        return v
+        return _check_text(v, where)
     if isinstance(v, int):
         return _check_int(v, where)
     if isinstance(v, Decimal):
@@ -273,5 +284,7 @@ def parse_spec(data) -> Spec:
         v = opts.get(k, [])
         if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
             raise SpecError(f"options.{k}: expected a list of strings")
+        for x in v:
+            _check_text(x, f"options.{k}")
         setattr(sp, k, tuple(v))
     return sp

@@ -372,3 +372,61 @@ def test_output_alias_through_symlinked_dir_and_relative_cwd_refused(tmp_path, m
     assert main(["mutate", "spec.yaml", NET, "--json", "./sublink/../spec.yaml"]) == 2
     assert main(["hash", "spec.yaml", "-o", "./dirlink/spec.yaml"]) == 2
     assert spec.read_bytes() == before
+
+
+# ---- Review 4 Class 3: surrogates, invalid escapes, and safe CLI output encoding
+
+def test_review4_yaml_surrogate_exits_2_without_unicode_traceback_subprocess(tmp_path):
+    """Codex review 4: nets: {"\\uD800": [U1.2]} with UTF-8 stdout must exit 2, never UnicodeEncodeError."""
+    import subprocess
+    import sys
+    from helpers import make_net
+
+    s = tmp_path / "s.yaml"
+    s.write_text('nets: {"\\uD800": [U1.2]}\n', encoding="utf-8")
+    n = tmp_path / "n.net"
+    n.write_text(make_net({"U1": ("IC", "")}, {"A": [("U1", "1")]}), encoding="utf-8")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    r = subprocess.run([sys.executable, "-m", "circuitverify", "check", str(s), str(n)],
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 2
+    assert "error:" in r.stderr
+    assert "Traceback" not in r.stderr and "UnicodeEncodeError" not in r.stderr
+
+
+def test_review4_ascii_stdout_never_raises_encoding_traceback_subprocess(tmp_path):
+    """CLI output under strict ASCII stdout must render Unicode (e.g. Ω / µ) with backslashreplace, never crash."""
+    import subprocess
+    import sys
+    from helpers import make_net
+
+    s = tmp_path / "s.yaml"
+    s.write_text('nets:\n  "Ω_net": [R1.1]\nparts:\n  R1: {value: "10kΩ"}\n', encoding="utf-8")
+    n = tmp_path / "n.net"
+    n.write_text(make_net({"R1": ("22kΩ", "")}, {"Ω_net": [("R1", "1")]}), encoding="utf-8")
+    env = dict(os.environ, PYTHONIOENCODING="ascii")
+    r = subprocess.run([sys.executable, "-m", "circuitverify", "check", str(s), str(n)],
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 1
+    assert "Traceback" not in r.stderr and "UnicodeEncodeError" not in r.stderr
+    assert "value_mismatch" in r.stdout
+
+    # mutate with ASCII stdout (mutated 4k7 -> 47kΩ contains Ω)
+    s2 = tmp_path / "s2.yaml"
+    s2.write_text('nets:\n  A: [R1.1]\n  B: [R1.2]\nparts:\n  R1: {value: 4k7}\n', encoding="utf-8")
+    n2 = tmp_path / "n2.net"
+    n2.write_text(make_net({"R1": ("4k7", "")}, {"A": [("R1", "1")], "B": [("R1", "2")]}), encoding="utf-8")
+    r2 = subprocess.run([sys.executable, "-m", "circuitverify", "mutate", str(s2), str(n2), "--max-per-operator", "2"],
+                        capture_output=True, text=True, env=env)
+    assert r2.returncode == 0
+    assert "Traceback" not in r2.stderr and "UnicodeEncodeError" not in r2.stderr
+
+
+def test_review4_invalid_kicad_escape_exits_2_end_to_end(tmp_path, capsys):
+    s = tmp_path / "s.yaml"
+    s.write_text("nets:\n  A: [R1.1]\n")
+    n = tmp_path / "n.net"
+    n.write_text(r'(export (version "E") (components (comp (ref "R1") (value "10\q"))) (nets (net (code "1") (name "A") (node (ref "R1") (pin "1")))))')
+    assert main(["check", str(s), str(n)]) == 2
+    err = capsys.readouterr().err
+    assert "error:" in err and "Traceback" not in err

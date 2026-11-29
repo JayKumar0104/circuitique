@@ -80,6 +80,15 @@ def test_excessive_nesting_raises_parseerror():
     r'(a "\xZZ")',
     r'(a "\400")',
     r'(a "\777")',
+    r'(a "\q")',
+    r'(a "\uD800")',
+    r'(a "\u1234")',
+    r'(a "\8")',
+    r'(a "\9")',
+    '(a "\\\n")',
+    '(a "\ud800")',
+    '(a "\udfff")',
+    '(a \ud800)',
 ])
 def test_malformed_tokens_and_escapes_raise_parseerror(bad):
     with pytest.raises(sexp.ParseError):
