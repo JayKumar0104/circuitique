@@ -5,6 +5,7 @@ import pytest
 
 from circuitverify.check import check_board, check_design
 from circuitverify.model import norm_net
+from circuitverify.values import values_equal
 from circuitverify.mutate import (BOARD_OPERATORS, NETLIST_OPERATORS, change_value, evaluate, generate, run_mutation,
                                   summarise)
 from circuitverify.netlist import parse_netlist
@@ -432,3 +433,17 @@ def test_example_mutant_list_is_identical_on_every_python(seed, cap, total, dige
     ms = generate(load_netlist(os.path.join(ex, "opamp_buffer.net")), load_pcb(os.path.join(ex, "opamp_buffer.kicad_pcb")), seed, cap)
     assert len(ms) == total
     assert hashlib.sha256("\n".join(m.id + "|" + m.description for m in ms).encode()).hexdigest() == digest
+
+
+# ---- Re-review A6: value_changed is exactly x10 and written so the comparator reads it as a number
+
+@pytest.mark.parametrize("old", ["1234567", "0.000001", "100000000", "12345678901234", ".5", "0.1234567890123", "1234567890", "10G", "1234567k", "4k7", "1R5"])
+def test_change_value_is_parsed_and_exactly_ten_times(old):
+    new = change_value(old)
+    assert parse_value(new) is not None, new
+    assert parse_value(new) == pytest.approx(10 * parse_value(old), rel=1e-12)
+    assert not values_equal(new, old)
+
+
+def test_change_value_1234567_is_12345670():
+    assert change_value("1234567") == "12345670"
