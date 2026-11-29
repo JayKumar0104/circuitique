@@ -370,3 +370,31 @@ def test_review4_leading_zero_and_hex_and_yes_no_on_compare_as_exact_text(tmp_pa
         {"A": [("R1", "1"), ("R2", "1"), ("R3", "1"), ("R4", "1")]},
     ))
     assert check_design(sp, nl_exact) == []
+
+
+# ---- Review 4 Class 3: lone surrogates and invalid escapes rejected cleanly
+
+@pytest.mark.parametrize("body", [
+    'nets: {"\\uD800": [U1.2]}\n',
+    'nets: {"\\uDFFF": [U1.2]}\n',
+    'nets: {"\\U0000D800": [U1.2]}\n',
+    'nets: {"A": ["U1.\\uD800"]}\n',
+    'nets: {"A": [U1.1]}\nparts:\n  U1: {value: "\\uD800"}\n',
+    'nets: {"A": [U1.1]}\nparts:\n  U1: {footprint: "\\uD800"}\n',
+    'nets: {"A": [U1.1]}\nparts:\n  "\\uD800": {}\n',
+    'nets: {"A": [U1.1]}\noptions:\n  ignore_parts: ["\\uD800*"]\n',
+    'nets: {"A": [U1.1]}\noptions:\n  ignore_pins: ["\\uD800.1"]\n',
+    'nets: {"A": [U1.1]}\nparts:\n  U1: {value: "\\q"}\n',
+    'nets: {"A": [U1.1]}\nparts:\n  U1: {value: "\\u123"}\n',
+    'nets: {"A": [U1.1]}\nparts:\n  U1: {value: "\\xZZ"}\n',
+])
+def test_review4_yaml_surrogates_and_invalid_escapes_rejected(tmp_path, body):
+    with pytest.raises(SpecError):
+        _load(tmp_path, body)
+
+
+def test_review4_parse_spec_rejects_python_surrogates():
+    with pytest.raises(SpecError):
+        parse_spec({"nets": {"\ud800": ["U1.1"]}})
+    with pytest.raises(SpecError):
+        parse_spec({"nets": {"A": ["U1.1"]}, "parts": {"U1": {"value": "10k\udc00"}}})

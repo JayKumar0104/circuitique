@@ -52,7 +52,7 @@ def check_text(rep: dict) -> str:
 
 
 def write_json(path: str, obj) -> None:
-    with open(path, "w", encoding="utf-8") as fh:
+    with open(path, "w", encoding="utf-8", errors="backslashreplace") as fh:
         json.dump(obj, fh, indent=2, sort_keys=False)
         fh.write("\n")
 

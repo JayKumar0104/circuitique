@@ -13,6 +13,7 @@ class ParseError(ValueError):
 
 _tok = re.compile(r'\s*(\(|\)|"(?:\\.|[^"\\])*"|[^\s()"]+)', re.S)
 _ws_end = re.compile(r"\s*\Z")
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 MAX_DEPTH = 256
 
 
@@ -24,6 +25,9 @@ def parse(text):
     """Parse one top-level S-expression and return it as nested lists of str."""
     if not isinstance(text, str):
         raise ParseError("input must be text")
+    bad_sur = _SURROGATE.search(text)
+    if bad_sur is not None:
+        raise ParseError(f"line {_line(text, bad_sur.start())}: invalid UTF-16 surrogate code point in input")
     stack, cur = [], []
     pos = 0
     top = None
@@ -71,7 +75,7 @@ def parse(text):
     return top
 
 
-_SIMPLE = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+_SIMPLE = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "\\": "\\", '"': '"'}
 _ESC = re.compile(r"\\(x[0-9a-fA-F]{1,2}|x|[0-7]{1,3}|.)", re.S)
 
 
@@ -86,7 +90,9 @@ def _unescape(m):
         if val > 0xFF:
             raise ParseError(f"octal escape \\{e} exceeds 0o377")
         return chr(val)
-    return _SIMPLE.get(e, e)   # \\ and \" and any other escaped character stand for themselves
+    if e in _SIMPLE:
+        return _SIMPLE[e]
+    raise ParseError(f"invalid escape sequence \\{e!r} in quoted string")
 
 
 def uq(s):
