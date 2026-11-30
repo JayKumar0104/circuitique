@@ -6,6 +6,12 @@ Explicit unit semantics:
   ``m`` infix (e.g. ``4m7``) has no implied unit unless an explicit unit suffix is given.
 - Plain numbers with optional SI prefix and explicit unit suffix (``ohm``, ``Ω``, ``Ω``, ``R``, ``F``, ``H``)
   carry that explicit unit; bare numbers or bare SI prefixes (``10``, ``10k``, ``100n``) carry ``unit=None``.
+- Whitespace rule (deliberate): a quantity is written with no surrounding whitespace, and at most ONE ASCII space
+  (U+0020) may separate the number from the SI prefix and the prefix (or number) from the unit (``10 k``, ``100 nF``,
+  ``100n F``). Any other whitespace (leading / trailing, tabs, newlines, non-breaking or other Unicode spaces, runs of
+  spaces) makes the string a non-quantity, which is then compared as exact text.
+- Text rule: a value that does not parse as a quantity is compared byte-for-byte (after the documented input decoding:
+  UTF-8, KiCad string escapes, YAML scalar rules) with no stripping, case-folding or Unicode normalisation.
 - Non-finite, oversized (>64 chars) or absurdly large / small magnitudes (outside ``1e-15 .. 1e15``,
   except exact zero) are rejected as non-quantities and compared only as exact text.
 - Equality never equates different explicit units. One-sided units (one side explicit, the other None) match
@@ -37,9 +43,9 @@ _PREFIX_DEC: dict[str, Decimal] = {
 }
 
 # Plain notation: 4.7k, 100nF, 10 k, 0.1uF, 10kΩ, 0R, 100mR (multi-digit leading zeros like 010 or 007 are text)
-_PLAIN = re.compile(r"^(0(?:\.[0-9]+)?|[1-9][0-9]*(?:\.[0-9]+)?|\.[0-9]+)\s*([pnuµμmkKMG]?)\s*(ohm|Ohm|OHM|Ω|Ω|F|f|H|h|R)?\Z")
+_PLAIN = re.compile(r"^(0(?:\.[0-9]+)?|[1-9][0-9]*(?:\.[0-9]+)?|\.[0-9]+)(?: ?([pnuµμmkKMG]))?(?: ?(ohm|Ohm|OHM|Ω|Ω|F|f|H|h|R))?\Z")
 # Scientific notation (no SI prefix): 4.7e+3, 1.0e-6, 1e-9F
-_SCI = re.compile(r"^(0(?:\.[0-9]+)?|[1-9][0-9]*(?:\.[0-9]+)?|\.[0-9]+)[eE]([+-]?[0-9]+)\s*(ohm|Ohm|OHM|Ω|Ω|F|f|H|h|R)?\Z")
+_SCI = re.compile(r"^(0(?:\.[0-9]+)?|[1-9][0-9]*(?:\.[0-9]+)?|\.[0-9]+)[eE]([+-]?[0-9]+)(?: ?(ohm|Ohm|OHM|Ω|Ω|F|f|H|h|R))?\Z")
 # Infix RKM notation: 4k7, 2R2, 1u5, 4n7, 2p2, optionally with compatible trailing unit suffix
 _RKM = re.compile(r"^(0|[1-9][0-9]*)([pnuµμmkKMGR])([0-9]+)(ohm|Ohm|OHM|Ω|Ω|F|f|H|h|R)?\Z")
 
@@ -93,7 +99,7 @@ def normalise_quantity(s: str) -> Quantity | None:
     """Parse ``s`` into a normalised ``Quantity``, or return ``None`` if it is text / non-finite / absurd."""
     if not isinstance(s, str):
         return None
-    t = s.strip()
+    t = s   # no stripping: see the whitespace rule in the module docstring
     if not t or len(t) > _MAX_TEXT_LEN:
         return None
 
@@ -132,6 +138,7 @@ def normalise_quantity(s: str) -> Quantity | None:
         m = _PLAIN.match(t)
         if m:
             digits, prefix, trailing = m.groups()
+            prefix = prefix or ""
             try:
                 with localcontext(DEC_CTX):
                     val = Decimal(digits) * _PREFIX_DEC[prefix]
@@ -266,11 +273,13 @@ def parse_value(s: str) -> float | None:
 
 
 def values_equal(a: str, b: str) -> bool:
-    """Equal text, or equal normalised quantities whose explicitly stated units agree.
+    """Exactly equal text, or equal normalised quantities whose explicitly stated units agree.
 
-    A unit stated on only one side is accepted; differing explicit units are never equal.
+    Text is compared exactly (no stripping, case-folding or Unicode normalisation). Two strings are compared as
+    quantities only when BOTH parse as quantities under the whitespace rule above. A unit stated on only one side is
+    accepted; differing explicit units are never equal.
     """
-    if a.strip() == b.strip():
+    if a == b:
         return True
     qa, qb = normalise_quantity(a), normalise_quantity(b)
     if qa is None or qb is None:
