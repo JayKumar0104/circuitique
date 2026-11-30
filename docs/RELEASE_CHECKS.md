@@ -1,6 +1,6 @@
 # Release checks (pre-publication, run locally)
 
-Re-run on 2026-11-29 (local time) at package version 0.1.0 after the Codex review 7 pass. Nothing has been published, tagged, pushed or uploaded. History has **not** been rewritten; what to do about the pre-existing history hits below is the maintainer's decision. Re-run before any publication.
+Re-run on 2026-11-29 (local time) at package version 0.1.0 after the Codex review 7 pass. Nothing has been published, tagged, pushed or uploaded. The local development history is kept unchanged, and the results below describe it. The repository published on GitHub carries a targeted rewrite of that history: the historical hits listed below are redacted, superseded drafts of `docs/FUTURE_ROADMAP.md` are replaced by its public version, and AI co-author trailers follow the maintainer's attribution policy (Codex credited on review-driven commits). The published history is scanned separately before any push; blob and commit ids quoted here are those of the local history. Re-run before any publication.
 
 ## Privacy and licensing scan
 
@@ -8,7 +8,7 @@ Command (repository root): `python tools/release_scan.py` (extra private words c
 
 Result at the commit preceding this documentation update (112 commits, 57 tracked files, one branch, no tags, no remote; default machine local identifiers, 2 terms searched):
 
-| Group | HEAD tree | Full history (all refs, objects & commits) |
+| Group | HEAD tree | Full local history (all refs, objects & commits) |
 |---|---:|---|
 | home paths | 0 | 3 hits (2 historical blobs) |
 | host names / usernames | 0 | 0 |
@@ -21,16 +21,16 @@ Result at the commit preceding this documentation update (112 commits, 57 tracke
 | e-mail addresses (not accepted) | 0 | 5 hits (1 historical blob) |
 | binary / unreadable files | 0 | 0 |
 
-### Historical hits (history not rewritten)
+### Historical hits (local history)
 
-All HEAD checks are clean (0 non-URL hits). History hits are pre-existing earlier commits/blobs plus one ordinary-word local variable in `values.py` (`blob 6110113`, renamed in the following commit `1d00243` because history is not rewritten):
+All HEAD checks are clean (0 non-URL hits). History hits are pre-existing earlier commits/blobs plus one ordinary-word local variable in `values.py` (`blob 6110113`, renamed in the following commit `1d00243`):
 
 - **Earlier scanner versions** (`blob 2e5512b`, `tools/release_scan.py`): earlier pattern strings spelled out without character classes (home paths, token prefixes, supplier names). Replaced at HEAD.
 - **Earlier scanner test fixtures** (`blob b2fb8d7`, `tests/test_release_scan.py`): literal fixture strings before they were reassembled from fragments at HEAD.
 - **Example's first KiCad files** (`blobs 9ed1f49`, `1da2613`, `345a7e7`): manufacturer datasheet / standards links embedded by KiCad before removal at HEAD.
 - **Ordinary-word matches in docs, code comments, local variables and commit messages** (`commits 9b0504b`, `b869af1`; `blobs 416ca3f`, `14340c0`, `86103e3`, `4994ca6`, `6110113`): ordinary English words matching the project-private-notes patterns.
 
-**HEAD is clean** (0 non-URL hits; only the intended KiCad libraries licence URL in `NOTICE` and the KiCad source link in `docs/KICAD_RECORDS.md`). Publishing from a fresh squashed history would remove the historical hits above; history was not rewritten here because the repository rules forbid rewriting history.
+**HEAD is clean** (0 non-URL hits; only the intended KiCad libraries licence URL in `NOTICE` and the KiCad source link in `docs/KICAD_RECORDS.md`). The local history is kept unchanged; the published copy removes the historical hits above by the targeted rewrite described at the top of this document.
 
 ### Other checks of the tree
 
