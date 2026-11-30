@@ -28,5 +28,5 @@ CircuitVerify is a connectivity checker with a self-test. Read this list before 
 ## Process and software limits
 
 16. **No signing or tamper evidence.** Hashes identify files; they do not prove who produced them or when.
-17. **Pre-release software, written mostly with AI assistance**, exercised on one small example and synthetic fixtures. Expect defects; see the test results for what is actually covered.
+17. **Experimental release (v0.1.0), written mostly with AI assistance**, exercised on one small example and synthetic fixtures. Expect defects; see the test results for what is actually covered.
 18. **Not a substitute** for ERC, DRC, datasheet review, simulation, independent review or hardware testing.
