@@ -1,7 +1,7 @@
 CircuitVerify
 Copyright (c) 2026 Jay Kumar. Licensed under the MIT License (see LICENSE).
 
-CircuitVerify was designed and directed by Jay Kumar (GitHub: JayKumar0104). Most code and documentation were written with AI assistance (Anthropic Claude and Google Gemini models), with independent reviews by OpenAI Codex dated 2026-11-28, under the maintainer's direction and review. Provided as is, without warranty.
+CircuitVerify was designed and directed by Jay Kumar (GitHub: JayKumar0104). It was developed with substantial AI assistance: most code and documentation were drafted by AI coding agents, and the code went through a series of independent AI-assisted reviews (Codex is credited as co-author on commits that implement review findings), all under the maintainer's direction and review. Provided as is, without warranty.
 
 The small S-expression parser (src/circuitverify/sexp.py) was derived from the maintainer's own earlier project code and is MIT-licensed by him (Jay Kumar); it contains no third-party code.
 

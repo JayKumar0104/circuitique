@@ -80,7 +80,7 @@ Component-rating checks, BOM cross-checks, other EDA formats, a CI action.
 
 ## AI-assisted development attribution
 
-CircuitVerify was designed and directed by Jay Kumar (GitHub: JayKumar0104). Most code and documentation were written with AI assistance (Anthropic Claude and Google Gemini models), with independent reviews by OpenAI Codex dated 2026-11-28, under the maintainer's direction and review. Provided as is, without warranty. See [NOTICE](NOTICE).
+CircuitVerify was designed and directed by Jay Kumar (GitHub: JayKumar0104). It was developed with substantial AI assistance: most code and documentation were drafted by AI coding agents, and the code went through a series of independent AI-assisted reviews (Codex is credited as co-author on commits that implement review findings), all under the maintainer's direction and review. Provided as is, without warranty. See [NOTICE](NOTICE).
 
 ## License
 
