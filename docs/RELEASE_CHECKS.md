@@ -1,12 +1,12 @@
 # Release checks (pre-publication, run locally)
 
-Re-run on 2026-11-29 (local time) at package version 0.1.0 after the Codex review 5 defect-class pass. Nothing has been published, tagged, pushed or uploaded. History has **not** been rewritten; what to do about the pre-existing history hits below is the maintainer's decision. Re-run before any publication.
+Re-run on 2026-11-29 (local time) at package version 0.1.0 after the Codex review 6 defect-class pass. Nothing has been published, tagged, pushed or uploaded. History has **not** been rewritten; what to do about the pre-existing history hits below is the maintainer's decision. Re-run before any publication.
 
 ## Privacy and licensing scan
 
 Command (repository root): `python tools/release_scan.py` (extra private words can be added with `--term`; local user, home-directory and host names are read from the machine at run time and are never stored in the scanner). What it covers: every tracked file at HEAD (NUL-separated `git ls-files -z`, contents and names); every commit header and full message (including trailers, read directly with `git cat-file --batch` so no in-band delimiter such as `@@DIFF` can evade scanning); every ref (`git for-each-ref`), every annotated and nested tag object (including tags pointing directly to trees or blobs), every lightweight tag pointing to trees or blobs, and git notes; every reachable commit, tree and blob (`git rev-list --all --objects` plus `HEAD` and direct ref/tag targets); every path name under which a blob or directory appears in ANY reachable tree (from commits, lightweight/annotated/nested tags, or `rev-list`) via `git ls-tree -r -t -z`; and every unreachable git object (`git fsck --unreachable --no-reflogs`, including unreachable trees). Accepted e-mail addresses: the Anthropic no-reply address, the GitHub no-reply form used by the commit identity, and addresses given with `--allow-email`. Co-author attribution exemptions are exact line matches only (configurable via `--allow-coauthor` and `--no-default-coauthors`), never wildcard model-name patterns; every other trailer is scanned like any other text.
 
-Result at the commit preceding this documentation update (97 commits, 50 tracked files, one branch, no tags, no remote; default machine local identifiers, 2 terms searched):
+Result at the commit preceding this documentation update (101 commits, 53 tracked files, one branch, no tags, no remote; default machine local identifiers, 2 terms searched):
 
 | Group | HEAD tree | Full history (all refs, objects & commits) |
 |---|---:|---|
@@ -15,7 +15,7 @@ Result at the commit preceding this documentation update (97 commits, 50 tracked
 | IPv4 addresses | 0 | 0 |
 | tokens / keys | 0 | 1 hit (1 historical blob) |
 | supplier / datasheet pages | 0 | 16 hits (6 historical blobs) |
-| other URLs | 1 (the KiCad libraries licence link in `NOTICE`, intended) | 15 hits (6 historical blobs) |
+| other URLs | 2 (the KiCad libraries licence link in `NOTICE` and the kicad-source-mirror link in `docs/KICAD_RECORDS.md`, both intended) | 16 hits (7 blobs: the 6 listed before plus `docs/KICAD_RECORDS.md`) |
 | project-private notes | 0 | 16 hits (2 historical commit messages, 7 historical blobs) |
 | local identifiers (this machine) | 0 | 0 |
 | e-mail addresses (not accepted) | 0 | 5 hits (1 historical blob) |
@@ -30,7 +30,7 @@ All HEAD checks are clean (0 non-URL hits). History hits are pre-existing earlie
 - **Example's first KiCad files** (`blobs 9ed1f49`, `1da2613`, `345a7e7`): manufacturer datasheet / standards links embedded by KiCad before removal at HEAD.
 - **Ordinary-word matches in docs, code comments, local variables and commit messages** (`commits 9b0504b`, `b869af1`; `blobs 416ca3f`, `14340c0`, `86103e3`, `4994ca6`, `6110113`): ordinary English words matching the project-private-notes patterns.
 
-**HEAD is clean** (0 non-URL hits; only the intended KiCad libraries licence URL in `NOTICE`). Publishing from a fresh squashed history would remove the historical hits above; history was not rewritten here because the repository rules forbid rewriting history.
+**HEAD is clean** (0 non-URL hits; only the intended KiCad libraries licence URL in `NOTICE` and the KiCad source link in `docs/KICAD_RECORDS.md`). Publishing from a fresh squashed history would remove the historical hits above; history was not rewritten here because the repository rules forbid rewriting history.
 
 ### Other checks of the tree
 
@@ -42,4 +42,4 @@ All HEAD checks are clean (0 non-URL hits). History hits are pre-existing earlie
 
 ## Functional checks
 
-See [TEST_RESULTS.md](TEST_RESULTS.md): editable install (`pip install -e ".[dev]"`) tested across **Python 3.10.22** (`.venv-py310/`), **Python 3.11.18** (`.venv-py311/`), and **Python 3.13.9** (`.venv-neon/`), `circuitverify 0.1.0`, full suite **815 passed, 1 skipped** on all three versions (the skipped test requires `CIRCUITVERIFY_TEST_KICAD=1` and `kicad-cli`, not on `PATH` for this run); `check` (PASS) and `mutate` (233 / 235 genuine detected, 99.1%, 16 equivalent all flagged as false alarms, 0 invalid, 2 genuine misses) verified on `examples/opamp_buffer`. `.github/workflows/test.yml` is written but has not been run on GitHub.
+See [TEST_RESULTS.md](TEST_RESULTS.md): editable install (`pip install -e ".[dev]"`) tested across **Python 3.10.22** (`.venv-py310/`), **Python 3.11.18** (`.venv-py311/`), and **Python 3.13.9** (`.venv-neon/`), `circuitverify 0.1.0`, full suite **918 passed, 1 skipped** on all three versions (the skipped test requires `CIRCUITVERIFY_TEST_KICAD=1` and `kicad-cli`, not on `PATH` for this run); `check` (PASS) and `mutate` (233 / 235 genuine detected, 99.1%, 16 equivalent all flagged as false alarms, 0 ignored, 0 invalid, 2 genuine misses) verified on `examples/opamp_buffer`. `.github/workflows/test.yml` is written but has not been run on GitHub. Record allow-lists: derived from the KiCad board writer (`pcb_plugin.cpp` at 6.0.11 / 7.0.11, `pcb_io_kicad_sexpr.cpp` at 8.0.0 / 8.0.9 / 9.0.0 / 9.0.9 / 10.0.8) and netlist exporter (`netlist_exporter_xml.cpp`, `netlist_exporter_kicad.cpp`) sources at those tags of kicad-source-mirror, read 2026-11-29; native KiCad demo boards and QA netlists were parsed locally and not committed ([KICAD_RECORDS.md](KICAD_RECORDS.md)).
