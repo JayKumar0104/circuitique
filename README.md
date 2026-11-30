@@ -69,14 +69,22 @@ See [docs/LIMITATIONS.md](docs/LIMITATIONS.md). In brief:
 - Component ratings are not checked. In the earlier project this tool grew out of, the three faults its netlist verifier missed were all capacitor voltage-rating changes ([docs/HISTORY.md](docs/HISTORY.md)).
 - Hierarchical sheets, buses and net-name conventions need care: only the leading `/` of a net name is normalised.
 - Only KiCad 10.0.8 files are in the committed tests; native KiCad 8 / 9 / 10 demo files were parsed locally only. Boards with duplicate footprint references (such as `REF**` logos) are rejected.
+- **Known polarity-classification limitation.** Whether a pin or pad swap is "equivalent" is decided from the polarity evidence in the metadata records CircuitVerify collects. Some accepted KiCad records are not consulted (for example netlist component classes, a polarity property with an empty value, board text boxes, or a library pin list that contradicts a two-pin part), so a polarised part marked only there can be classified equivalent. Its swaps are then left out of the score, which reads higher than it should; the checks still flag those swaps, so this does not turn a real connectivity difference into a pass. Review the printed equivalent list; setting `polarized: true` (or `symmetric: false`) for that part in the specification makes its swaps genuine. Details are in [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
+- The mutation score measures these checks against these synthetic operators on the specification supplied. It is not a measure of electrical fault coverage in general.
 
 ## Appropriate use alongside other methods
 
 Use it as one inexpensive check that the design you are about to review, simulate or send to a board house is the circuit you wrote down. Keep using ERC and DRC, read the datasheets, simulate the parts of the circuit whose behaviour matters, have someone else review the design, and test real hardware.
 
-## Future extensions (not implemented)
+## Possible future directions (not implemented)
 
-Component-rating checks, BOM cross-checks, other EDA formats, a CI action.
+None of these exist in CircuitVerify today; they are ideas for later versions, with no schedule:
+
+- **Rating checks:** compare each part's stated ratings with stresses stated in the specification, with the source of every limit recorded.
+- **Board-to-fabrication checks:** compare board pads with BOM and placement files, including part orientation.
+- **Simulation support:** generate circuit-simulation decks from the checked netlist and grade waveforms against stated limits, including fault injection, worst-case and Monte Carlo variation.
+- **Evidence integrity for larger campaigns:** identity stamps that cover tool versions and models, and checks that a test scenario actually exercised what it claims before its result is graded.
+- **More formats and automation:** other EDA formats and a ready-made CI action.
 
 ## AI-assisted development attribution
 
