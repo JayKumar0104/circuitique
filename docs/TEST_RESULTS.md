@@ -8,7 +8,7 @@ Results of running the test suite and the mutation test on the bundled example. 
 - Python versions **actually run** (editable install `pip install -e ".[dev]"` in each local venv; full suite run on all three):
   - **Python 3.10.22** (`.venv-py310/`): **1090 passed, 1 skipped** (1091 collected)
   - **Python 3.11.18** (`.venv-py311/`): **1090 passed, 1 skipped** (1091 collected)
-  - **Python 3.13.9** (`.venv-neon/`): **1090 passed, 1 skipped** (1091 collected)
+  - **Python 3.13.9** (`.venv-py313/`): **1090 passed, 1 skipped** (1091 collected)
   - Python 3.12 and 3.14 were not run on this pass, and the GitHub Actions workflow has **not been run** on GitHub.
 
 ## Unit, end-to-end and property-based tests
