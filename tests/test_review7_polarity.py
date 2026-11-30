@@ -43,7 +43,7 @@ def _swaps(d, b, ref="C1", spec=None):
 
 
 STOCK_DESCR = ("Capacitor SMD 0603 (1608 Metric), square (rectangular) end terminal, IPC_7351 nominal, "
-               "(Body size source: IPC-SM-782 page 76, https://www.pcb-3d.com/), generated with kicad-footprint-generator")
+               "(Body size source: IPC-SM-782 page 76), generated with kicad-footprint-generator")
 
 
 @pytest.mark.parametrize("fp_extra", [
