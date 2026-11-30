@@ -79,8 +79,20 @@ MUTATION_SCOPE = ("The mutation score applies only to the operators listed above
                   "be detected by construction; each is listed with its reason and left out of the score, and a large ignored "
                   "count means the specification or options leave that much unchecked. "
                   "A part_added mutant adds a part whose reference is chosen so that it does not match ignore_parts (it is "
-                  "ignored if every candidate reference matches); it is detected by that new reference alone (extra_part), and "
+                  "ignored if every free candidate reference matches; candidates outside ignore_parts that are already used are "
+                  "skipped); it is detected by that new reference alone (extra_part), and "
                   "its bridging connection is not examined.")
+
+
+def no_score_message(summary: dict) -> str:
+    """Why there is no mutation score (no genuine mutant), consistent with the summary counts. Used by the text report
+    and by the CLI's --fail-under error, so both say the same."""
+    n = summary["all_total"]
+    if n == 0:
+        return "no mutants were generated"
+    parts = [f"{len(summary[k])} {k}" for k in ("equivalent", "ignored", "invalid") if summary.get(k)]
+    return (f"{n} mutant{'s' if n != 1 else ''} generated, none genuine ({', '.join(parts)}); "
+            f"there is no genuine mutant to score")
 
 
 def mutate_report(result, summary, identity, stats, compare_net_names, with_board) -> dict:
@@ -112,8 +124,10 @@ def mutate_text(rep: dict) -> str:
     for op, v in s["per_operator"].items():
         lines.append(f"  {op:26s}{v['total']:8d}{v['detected']:10d}{v['total'] - v['detected']:12d}{v['equivalent']:12d}"
                      f"{v['invalid']:9d}{v.get('ignored', 0):9d}")
-    pct = "n/a" if s["score"] is None else f"{100 * s['score']:.1f}%"
-    lines.append(f"Mutation score (genuine mutants only): {s['detected']}/{s['total']} detected ({pct})")
+    if s["score"] is None:
+        lines.append(f"Mutation score (genuine mutants only): n/a: {no_score_message(s)}")
+    else:
+        lines.append(f"Mutation score (genuine mutants only): {s['detected']}/{s['total']} detected ({100 * s['score']:.1f}%)")
     lines.append(f"Not in the score: {len(s['equivalent'])} equivalent, {len(s.get('ignored', []))} ignored and {len(s['invalid'])} invalid mutant(s); "
                  f"all mutants generated: {s['all_total']} ({s['all_detected']} flagged by the checks)")
     if s["trivially_detected"]:
