@@ -61,12 +61,15 @@ MUTATION_SCOPE = ("The mutation score applies only to the operators listed above
                   "this specification and these checks detect these synthetic single faults; it is not a probability of detecting real defects, "
                   "and says nothing about faults outside the operator set (for example wrong component ratings). Targets (which pin, net or "
                   "part) are a seeded SAMPLE of the possible faults, not an exhaustive enumeration. Mutants are classified 'equivalent' "
-                  "ONLY when positively identified as a swap of the two pins (pads) of a symmetric non-polar two-terminal part: a stock "
-                  "non-polar symbol (Device:R, Device:C, Device:L, Device:FerriteBead and their _Small/_US variants) or an explicit "
-                  "symmetric: true in the spec, with no conflicting polarity evidence (in netlist/board/spec footprint, value, description, "
-                  "board descr/tags, or spec polarized/symmetric flags) and no change to anything an enabled check compares (such as net "
-                  "names when --compare-net-names is on). Everything else (unknown symbols, solar cells, diodes, polarised parts, missing "
-                  "evidence) is classified genuine. Equivalent mutants that the pin-specific checks flag are false alarms, not detections. "
+                  "ONLY when ALL available evidence consistently identifies a swap of the two pins (pads) of a symmetric non-polar two-terminal "
+                  "part: either a stock non-polar symbol (Device:R, Device:C, Device:L, Device:FerriteBead and their _Small/_US variants) "
+                  "mapped to a stock KiCad library URI in (libraries ...) with a matching consistent (libparts ...) entry (matching non-polar "
+                  "description and exactly two symmetric passive pins), or an explicit symmetric: true in the spec, with no conflicting "
+                  "polarity or asymmetry evidence (in libsource, libparts, libraries, node pinfunction/pintype, netlist/board/spec footprint, "
+                  "value, description, board descr/tags, or spec polarized/symmetric flags) and no change to anything an enabled check compares "
+                  "(such as net names when --compare-net-names is on). Everything else (project-local libraries, missing or contradictory "
+                  "libpart data, unknown symbols, solar cells, diodes, polarised parts) is classified genuine. Equivalent mutants that the "
+                  "pin-specific checks flag are false alarms, not detections. "
                   "A part_added mutant is detected by the new reference designator alone; its bridging connection is not examined.")
 
 
@@ -114,9 +117,17 @@ def mutate_text(rep: dict) -> str:
         for m in s["equivalent_flagged"]:
             lines.append(f"  {m['id']}: {m['description']}  [{m['reason']}]")
     if s["invalid"]:
-        lines.append("Invalid mutants (not applied, not in the score):")
+        lines.append("Invalid mutants (excluded from the score; did not produce the stated single fault):")
         for m in s["invalid"]:
-            lines.append(f"  {m['id']}: {m['description']}  [{m['reason']}]")
+            applied = m.get("applied", bool(m.get("detected")))
+            if not applied:
+                state = "not applied (model unchanged), not evaluated"
+            elif m.get("detected"):
+                kinds = ", ".join(m.get("finding_kinds") or ())
+                state = f"applied and evaluated, flagged ({kinds})" if kinds else "applied and evaluated, flagged"
+            else:
+                state = "applied and evaluated, not flagged"
+            lines.append(f"  {m['id']}: {m['description']}  [{state}; {m['reason']}]")
     if rep.get("skipped_pads"):
         lines.append("Board pads left out of the board operators (several physical pads share one number): " + ", ".join(rep["skipped_pads"]))
     und = [m for m in rep["undetected"] if m["classification"] == "genuine"]

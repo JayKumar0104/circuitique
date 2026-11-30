@@ -810,6 +810,14 @@ def evaluate(spec: Spec, design: Design, board: Board | None, mutant: Mutant, co
     return check_design(spec, mutant.design, compare_net_names)
 
 
+def _model_changed(design: Design, board: Board | None, m: Mutant) -> bool:
+    if m.design is not None:
+        return m.design.parts != design.parts or m.design.pins != design.pins
+    if m.board is not None and board is not None:
+        return m.board.pads != board.pads or m.board.footprints != board.footprints
+    return False
+
+
 def run_mutation(spec: Spec, design: Design, board: Board | None, seed: int = 0, cap: int = 60,
                  compare_net_names=None, on_progress: Callable | None = None) -> dict:
     base = check_design(spec, design, compare_net_names) + (check_board(spec, design, board) if board is not None else [])
@@ -819,8 +827,10 @@ def run_mutation(spec: Spec, design: Design, board: Board | None, seed: int = 0,
     if base:
         return result
     for m in generate(design, board, seed, cap, spec=spec, compare_net_names=compare_net_names):
-        fs = evaluate(spec, design, board, m, compare_net_names)
+        applied = _model_changed(design, board, m)
+        fs = evaluate(spec, design, board, m, compare_net_names) if applied else []
         result["mutants"].append({"id": m.id, "operator": m.operator, "description": m.description,
+                                  "applied": applied, "evaluated": applied,
                                   "detected": bool(fs), "finding_kinds": sorted({f.kind for f in fs}),
                                   "classification": m.classification, "reason": m.reason})
         if on_progress:
@@ -855,5 +865,10 @@ def summarise(result: dict) -> dict:
             "equivalent": equiv,
             "equivalent_flagged": [e for e in equiv if e["detected"]],       # false alarms of a pin-specific specification
             "equivalent_not_flagged": [e for e in equiv if not e["detected"]],
-            "invalid": [{"id": m["id"], "description": m["description"], "reason": m["reason"]}
-                        for m in ms if m["classification"] == INVALID]}
+            "invalid": [{
+                "id": m["id"], "description": m["description"], "reason": m["reason"],
+                "applied": m.get("applied", bool(m["detected"])),
+                "evaluated": m.get("evaluated", bool(m["detected"])),
+                "detected": m["detected"],
+                "finding_kinds": list(m.get("finding_kinds", [])),
+            } for m in ms if m["classification"] == INVALID]}
