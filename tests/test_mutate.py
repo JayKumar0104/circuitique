@@ -1172,6 +1172,94 @@ def test_review5_consistent_stock_device_entry_remains_equivalent():
     assert all(m.classification == "equivalent" for m in swaps)
 
 
+# ---- Review 5 Defect 4: text report wording for invalid / equivalent mutants must match JSON
+
+def test_review5_invalid_mutant_report_matches_json_for_shared_unconnected_case(tmp_path, capsys):
+    """Codex review 5 defect 4: pad_net_cleared-001 on shared unconnected-x is applied & evaluated, never 'not applied'."""
+    import json
+    from circuitverify.cli import main
+
+    s_path = tmp_path / "s.yaml"
+    n_path = tmp_path / "n.net"
+    b_path = tmp_path / "b.kicad_pcb"
+    j_path = tmp_path / "out.json"
+    s_path.write_text("nets:\n  X: [U1.1, U1.2]\n  A: [U1.3, U1.4]\n")
+    n_path.write_text(make_net(
+        {"U1": ("IC", "L:F")},
+        {"unconnected-x": [("U1", "1"), ("U1", "2")], "A": [("U1", "3"), ("U1", "4")]},
+    ))
+    b_path.write_text(make_pcb({"U1": ("L:F", {"1": "unconnected-x", "2": "unconnected-x", "3": "A", "4": "A"})}))
+
+    assert main(["mutate", str(s_path), str(n_path), "--pcb", str(b_path), "--json", str(j_path)]) == 0
+    text = capsys.readouterr().out
+    rep = json.loads(j_path.read_text())
+
+    pnc = next(m for m in rep["mutants"] if m["id"] == "pad_net_cleared-001")
+    assert pnc["classification"] == "invalid"
+    assert pnc["applied"] is True
+    assert pnc["evaluated"] is True
+    assert pnc["detected"] is True
+    assert "pad_net_mismatch" in pnc["finding_kinds"]
+
+    inv_entry = next(m for m in rep["summary"]["invalid"] if m["id"] == "pad_net_cleared-001")
+    assert inv_entry["applied"] is True and inv_entry["detected"] is True
+    assert "pad_net_mismatch" in inv_entry["finding_kinds"]
+
+    assert "not applied" not in text.lower()
+    pnc_line = next(line for line in text.splitlines() if "pad_net_cleared-001:" in line)
+    assert "applied and evaluated" in pnc_line
+    assert "pad_net_mismatch" in pnc_line
+
+
+def test_review5_report_text_matches_json_for_not_applied_applied_invalid_and_equivalent(monkeypatch):
+    from circuitverify import mutate as mod_mutate
+    from circuitverify.report import mutate_report, mutate_text
+
+    # 1) Not-applied invalid mutant (value_changed returns None) + equivalent (flagged) + equivalent (not flagged)
+    d = parse_netlist(_full_two_pin_net(
+        ref="C1", lib="Device", part="C", fp="Capacitor_SMD:C_0603_1608Metric", val="100nF",
+        lib_uri="${KICAD10_SYMBOL_DIR}/Device.kicad_sym", lp_desc="Unpolarized capacitor",
+        lp_pins=(("1", "", "passive"), ("2", "", "passive")),
+    ))
+    sp = parse_spec({
+        "nets": {"A": ["C1.1", "J1.1"], "B": ["C1.2", "J1.2"]},
+        "parts": {"C1": {"value": "100nF"}},
+    })
+    orig_cv = mod_mutate.change_value
+    monkeypatch.setattr(mod_mutate, "change_value", lambda v: None if v == "100nF" else orig_cv(v))
+    res = run_mutation(sp, d, None, seed=0, cap=100)
+    s = summarise(res)
+    rep = mutate_report(res, s, {"tool_version": "t", "created_utc": "u", "files": []}, {}, False, False)
+    text = mutate_text(rep)
+
+    inv_vc = next(m for m in s["invalid"] if m["id"].startswith("value_changed"))
+    assert inv_vc["applied"] is False and inv_vc["evaluated"] is False and inv_vc["detected"] is False
+    vc_line = next(line for line in text.splitlines() if f"{inv_vc['id']}:" in line)
+    assert "not applied" in vc_line
+
+    # Equivalent flagged matches JSON
+    assert len(s["equivalent_flagged"]) == 1
+    eq_id = s["equivalent_flagged"][0]["id"]
+    assert eq_id in text and "false alarms" in text
+
+    # 2) Applied & evaluated but NOT flagged invalid mutant
+    res2 = {
+        "baseline_clean": True, "baseline_findings": [], "seed": 0, "cap_per_operator": 60,
+        "mutants": [{
+            "id": "pin_open-001", "operator": "pin_open", "description": "open pin U1.1",
+            "applied": True, "evaluated": True, "detected": False, "finding_kinds": [],
+            "classification": "invalid", "reason": "diverged from stated fault",
+        }],
+    }
+    s2 = summarise(res2)
+    rep2 = mutate_report(res2, s2, {"tool_version": "t", "created_utc": "u", "files": []}, {}, False, False)
+    text2 = mutate_text(rep2)
+    assert "not applied" not in text2.lower()
+    line2 = next(line for line in text2.splitlines() if "pin_open-001:" in line)
+    assert "applied and evaluated, not flagged" in line2
+
+
+
 
 # ---- Review 4 Class 6: generated mutations stay within supported input constraints
 
