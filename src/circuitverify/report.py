@@ -70,10 +70,14 @@ MUTATION_SCOPE = ("The mutation score applies only to the operators listed above
                   "value, description, board descr/tags, or spec polarized/symmetric flags) and no change to anything an enabled check compares "
                   "(such as net names when --compare-net-names is on). Everything else (project-local libraries, missing or contradictory "
                   "libpart data, unknown symbols, solar cells, diodes, polarised parts) is classified genuine. Equivalent mutants that the "
-                  "pin-specific checks flag are false alarms, not detections. Mutants classified 'ignored' involve a pin excluded by "
-                  "ignore_pins / ignore_parts and leave everything the checks read about compared pins unchanged, so they cannot be "
-                  "detected by declaration; they are listed and left out of the score. "
-                  "A part_added mutant is detected by the new reference designator alone; its bridging connection is not examined.")
+                  "pin-specific checks flag are false alarms, not detections. Mutants classified 'ignored' are out of scope: everything "
+                  "the checks read, as configured, is unchanged (pins or parts excluded by ignore_pins / ignore_parts, net-name-only "
+                  "changes when --compare-net-names is off, values or footprints not stated in the specification), so they cannot "
+                  "be detected by construction; each is listed with its reason and left out of the score, and a large ignored "
+                  "count means the specification or options leave that much unchecked. "
+                  "A part_added mutant adds a part whose reference is chosen so that it does not match ignore_parts (it is "
+                  "ignored if every candidate reference matches); it is detected by that new reference alone (extra_part), and "
+                  "its bridging connection is not examined.")
 
 
 def mutate_report(result, summary, identity, stats, compare_net_names, with_board) -> dict:
@@ -121,8 +125,8 @@ def mutate_text(rep: dict) -> str:
         for m in s["equivalent_flagged"]:
             lines.append(f"  {m['id']}: {m['description']}  [{m['reason']}]")
     if s.get("ignored"):
-        lines.append("Ignored mutants (involve only pins excluded by ignore_pins / ignore_parts as far as any check can see; "
-                     "undetectable by declaration; not in the score):")
+        lines.append("Ignored mutants (out of scope: nothing any enabled check reads is changed, see each reason; "
+                     "undetectable by construction; not in the score):")
         for m in s["ignored"]:
             lines.append(f"  {m['id']}: {m['description']}  [{m['reason']}]")
     if s["invalid"]:

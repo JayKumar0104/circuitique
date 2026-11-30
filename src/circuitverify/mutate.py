@@ -132,7 +132,26 @@ def _preserve_surviving_shared_unconnected(d: Design, shared: frozenset[str], ta
             d.pins[survivors[0]] = keep
 
 
-def netlist_mutants(design: Design, seed: int, cap: int) -> list:
+# part_added reference naming rule: for the k-th part_added mutant the candidates are tried in this order:
+# CVX<k>, CVX<k>_2 .. CVX<k>_<_ADD_SUFFIXES>, then the same for CVADD<k> and ZZMUT<k>. The first candidate that is not
+# a netlist part, not named by the spec, not a board footprint and not matched by ignore_parts is used. If every
+# candidate is matched by ignore_parts the first free one is used and the mutant is classified out of scope (ignored).
+_ADD_PREFIXES = ("CVX", "CVADD", "ZZMUT")
+_ADD_SUFFIXES = 20
+
+
+def _added_part_ref(k: int, taken, ignore_parts) -> str:
+    cands = [f"{pre}{k}" if n == 1 else f"{pre}{k}_{n}" for pre in _ADD_PREFIXES for n in range(1, _ADD_SUFFIXES + 1)]
+    free = [c for c in cands if c not in taken]
+    for c in free:
+        if not any(fnmatchcase(c, g) for g in ignore_parts):
+            return c
+    return free[0] if free else _fresh(f"CVX{k}", taken)
+
+
+def netlist_mutants(design: Design, seed: int, cap: int, *, ignore_parts=(), avoid=()) -> list:
+    """Netlist mutants. ``ignore_parts`` and ``avoid`` (references used elsewhere, e.g. spec parts and board footprints)
+    steer only the choice of a part_added reference (see ``_added_part_ref``)."""
     rng = Rng(seed)
     out: list = []
     shared = design.shared_unconnected_nets()
@@ -251,7 +270,7 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
     cands = [(a, nets[(i + 1 + rng.randrange(len(nets) - 1)) % len(nets)]) for i, a in enumerate(nets)] if len(nets) > 1 else []
     for k, (a, b) in enumerate(_sample(cands, cap, rng), 1):
         d = design.clone()
-        ref = _fresh(f"CVX{k}", design.parts)
+        ref = _added_part_ref(k, set(design.parts) | set(avoid), tuple(ignore_parts))
         d.parts[ref] = Part(ref, "1k", "Resistor_SMD:R_0603_1608Metric")
         d.pins[(ref, "1")] = raw_by_norm[a]
         d.pins[(ref, "2")] = raw_by_norm[b]
@@ -869,12 +888,12 @@ def _verify_mutant(design: Design, board: Board | None, m: Mutant) -> str | None
     return None
 
 
-_PIN_LEVEL_OPERATORS = frozenset({"pin_swap", "pin_moved", "pin_open", "nets_merged", "net_split",
-                                   "pad_net_changed", "pad_net_cleared", "pad_swap", "pad_removed"})
-
-
 def _pin_ignored(spec: Spec, ref: str, pin: str) -> bool:
     return any(fnmatchcase(f"{ref}.{pin}", g) for g in spec.ignore_pins)
+
+
+def _part_ignored(spec: Spec, ref: str) -> bool:
+    return any(fnmatchcase(ref, g) for g in spec.ignore_parts)
 
 
 def _netlist_uncompared(spec: Spec, p) -> bool:
@@ -886,13 +905,13 @@ def _netlist_uncompared(spec: Spec, p) -> bool:
 def _board_uncompared(spec: Spec, design: Design, k) -> bool:
     """A board pad the pad parity check never looks at (the same exemptions as ``check_board``)."""
     r, num = k
-    exempt = r not in spec.parts and any(fnmatchcase(r, g) for g in spec.ignore_parts)
+    exempt = r not in spec.parts and _part_ignored(spec, r)
     return r not in design.parts or exempt or _pin_ignored(spec, r, num)
 
 
 def _netlist_view(spec: Spec, design: Design, cmp_names: bool):
-    """Everything the specification-versus-netlist pin comparison reads: the compared pins and their nets (by name when
-    net names are compared, otherwise as a partition, since the partition comparison does not see names)."""
+    """The compared pins and their nets (by name when net names are compared, otherwise as a partition, since the
+    partition comparison does not see names)."""
     act = {p: n for p, n in design.connected_pins().items() if not _netlist_uncompared(spec, p) and p[0] in design.parts}
     if cmp_names:
         return act
@@ -902,45 +921,85 @@ def _netlist_view(spec: Spec, design: Design, cmp_names: bool):
     return frozenset(frozenset(g) for g in groups.values())
 
 
-def _ignored_reason(design: Design, board: Board | None, m: Mutant, spec: Spec, cmp_names: bool) -> str | None:
-    """Reason why a pin-level mutant cannot be detected BY DECLARATION, or None.
+def _design_check_view(spec: Spec, design: Design, cmp_names: bool) -> dict:
+    """EVERYTHING ``check_design`` reads from the netlist, as configured: which spec parts are present, which
+    non-exempt parts are not in the spec, the raw value / footprint of every part whose value / footprint the spec
+    states, and the compared pins (``_netlist_view``). Equal views give identical findings."""
+    return {
+        "present": frozenset(r for r in spec.parts if r in design.parts),
+        "extra": frozenset(r for r in design.parts if r not in spec.parts and not _part_ignored(spec, r)),
+        "values": {r: design.parts[r].value or "" for r, sp in spec.parts.items()
+                   if sp["value"] is not None and r in design.parts},
+        "footprints": {r: design.parts[r].footprint or "" for r, sp in spec.parts.items()
+                       if sp["footprint"] is not None and r in design.parts},
+        "pins": _netlist_view(spec, design, cmp_names),
+    }
 
-    A pin-level mutant is classified ``ignored`` (and left out of the score) when (1) at least one pin (pad) it involves
-    is excluded from the comparison by ``ignore_pins`` / ``ignore_parts``, and (2) what the checks read about the
-    compared pins (pads) is exactly unchanged. Involved pins are the pins whose net changed plus the other pins of the
-    nets they leave or join. A partially-ignored mutant that changes the net of any compared pin stays in the score.
-    """
-    if m.operator not in _PIN_LEVEL_OPERATORS:
-        return None
+
+def _board_check_view(spec: Spec, design: Design, board: Board) -> dict:
+    """EVERYTHING ``check_board`` reads from the board for this (unmutated) netlist: footprints of non-exempt netlist
+    parts, non-exempt board-only footprints with a pad carrying a net, and the effective nets of every compared pad."""
+    sh = board.shared_unconnected_nets()
+
+    def exempt(r):
+        return r not in spec.parts and _part_ignored(spec, r)
+
+    return {
+        "footprints": {r: board.footprints.get(r) for r in design.parts if not exempt(r)},
+        "extra": frozenset(r for r in board.footprints if r not in design.parts and not exempt(r)
+                           and any(n is not None for (rr, _), nets in board.pads.items() if rr == r for n in nets)),
+        "pads": {k: tuple(board.effective_net(n, _shared=sh) for n in nets) for k, nets in board.pads.items()
+                 if not _board_uncompared(spec, design, k)},
+    }
+
+
+def _scope_details(design: Design, board: Board | None, m: Mutant, spec: Spec, cmp_names: bool) -> str:
+    """A human-readable account of why a mutant whose check view is unchanged lies outside the configured scope."""
+    meta, op = m.meta or {}, m.operator
+    if op == "value_changed":
+        return f"the specification does not state a value for {meta['ref']}, so no check compares it"
+    if op == "footprint_changed":
+        return f"the specification does not state a footprint for {meta['ref']}, so no check compares it"
+    if op == "part_added":
+        return (f"added part {meta['ref']} matches ignore_parts {list(spec.ignore_parts)!r}, and so does every reference the "
+                f"part_added operator may generate ({', '.join(_ADD_PREFIXES)}<k>[_n]); an exempt part is not compared")
+    if op in ("part_removed", "board_footprint_removed"):
+        return f"{meta['ref']} is not named by the specification and is exempted by ignore_parts {list(spec.ignore_parts)!r}"
     if m.design is not None:
-        d = m.design
-        if d.parts != design.parts:
+        changed = {p for p in set(m.design.pins) | set(design.pins) if m.design.pins.get(p) != design.pins.get(p)}
+        unc = sorted(p for p in changed if _netlist_uncompared(spec, p))
+    else:
+        eb, em = _board_effective_pads(board), _board_effective_pads(m.board)
+        unc = sorted(k for k in set(eb) | set(em) if eb.get(k) != em.get(k) and _board_uncompared(spec, design, k))
+    bits = []
+    if unc:
+        bits.append(f"it involves {', '.join(f'{r}.{x}' for r, x in unc)}, excluded from the comparison by ignore_pins / "
+                    f"ignore_parts")
+    if not cmp_names and m.design is not None:
+        bits.append("it changes only net names, which are not compared (compare_net_names is off; connectivity is compared "
+                    "as a partition)" if not unc else "the pin partition of every compared pin is unchanged")
+    return "; ".join(bits) or "it changes nothing that an enabled check reads"
+
+
+def _out_of_scope_reason(design: Design, board: Board | None, m: Mutant, spec: Spec, cmp_names: bool) -> str | None:
+    """Reason why a mutant lies entirely outside the configured verification scope, or None.
+
+    A mutant is out of scope when everything the checks read, as configured (``_design_check_view`` for netlist
+    mutants; ``_board_check_view`` for board mutants, whose netlist is unmutated), is exactly unchanged: by construction
+    no check can then report it. This covers ignored pins and parts (``ignore_pins`` / ``ignore_parts``), net-name-only
+    changes when net names are not compared, and values / footprints the specification does not state. A mutant that
+    changes anything a check reads stays genuine. As a safeguard, ``run_mutation`` keeps any out-of-scope mutant that
+    the checks nevertheless flag in the score as genuine.
+    """
+    if m.design is not None:
+        if _design_check_view(spec, design, cmp_names) != _design_check_view(spec, m.design, cmp_names):
             return None
-        changed = {p for p in set(d.pins) | set(design.pins) if d.pins.get(p) != design.pins.get(p)}
-        base_nets, mut_nets = design.connected_pins(), d.connected_pins()
-        touched_b = {base_nets[p] for p in changed if p in base_nets}
-        touched_m = {mut_nets[p] for p in changed if p in mut_nets}
-        involved = set(changed) | {p for p, n in base_nets.items() if n in touched_b} | {p for p, n in mut_nets.items() if n in touched_m}
-        unc = sorted(p for p in involved if _netlist_uncompared(spec, p))
-        if not unc or _netlist_view(spec, design, cmp_names) != _netlist_view(spec, d, cmp_names):
-            return None
-        names = ", ".join(f"{r}.{x}" for r, x in unc)
     elif m.board is not None and board is not None:
-        b = m.board
-        if b.footprints != board.footprints:
+        if _board_check_view(spec, design, board) != _board_check_view(spec, design, m.board):
             return None
-        eb, em = _board_effective_pads(board), _board_effective_pads(b)
-        changed = {k for k in set(eb) | set(em) if eb.get(k) != em.get(k)}
-        unc = sorted(k for k in changed if _board_uncompared(spec, design, k))
-        view_b = {k: v for k, v in eb.items() if not _board_uncompared(spec, design, k)}
-        view_m = {k: v for k, v in em.items() if not _board_uncompared(spec, design, k)}
-        if not unc or view_b != view_m:
-            return None
-        names = ", ".join(f"{r}.{x}" for r, x in unc)
     else:
         return None
-    return (f"cannot be detected by declaration: it involves {names}, excluded from the comparison by ignore_pins / "
-            f"ignore_parts, and leaves every compared pin unchanged")
+    return f"out of scope: {_scope_details(design, board, m, spec, cmp_names)}; no enabled check reads anything it changes"
 
 
 def classify_mutant(design: Design, board: Board | None, m: Mutant, spec: Spec | None = None,
@@ -952,9 +1011,10 @@ def classify_mutant(design: Design, board: Board | None, m: Mutant, spec: Spec |
                 symmetric non-polar two-terminal part (a stock symbol in ``SYMMETRIC_STOCK_SYMBOLS`` or spec
                 ``symmetric: true``, with no conflicting polarity evidence) that does not change any property
                 compared by an enabled check (such as net names when ``compare_net_names`` is enabled);
-    ignored     an otherwise genuine pin-level mutant that involves a pin excluded by ``ignore_pins`` / ``ignore_parts`` and
-                leaves everything the checks read about compared pins unchanged (see ``_ignored_reason``): undetectable
-                by declaration;
+    ignored     an otherwise genuine mutant of any operator whose entire effect lies outside the configured verification
+                scope: everything the checks read, as configured, is unchanged (see ``_out_of_scope_reason``; ignored
+                pins / parts, net-name-only changes with names not compared, values / footprints the spec does not
+                state); undetectable by construction and recorded with its reason;
     genuine     every other change (including unknown symbols, solar cells, diodes, polarised parts, missing
                 symmetry evidence, and swaps that change compared net names).
     Equivalent, ignored and invalid mutants are listed and left out of the score; an equivalent mutant that the (pin-specific)
@@ -966,9 +1026,9 @@ def classify_mutant(design: Design, board: Board | None, m: Mutant, spec: Spec |
     cmp_names = (spec.compare_net_names if spec is not None else False) if compare_net_names is None else bool(compare_net_names)
     cls, reason = _classify_valid(design, board, m, spec, cmp_names)
     if cls == GENUINE and spec is not None:
-        ign = _ignored_reason(design, board, m, spec, cmp_names)
+        ign = _out_of_scope_reason(design, board, m, spec, cmp_names)
         if ign is not None:
-            return IGNORED, ign
+            return IGNORED, f"{ign} (not equivalent: {reason})" if reason else ign
     return cls, reason
 
 
@@ -1003,7 +1063,8 @@ def _classify_valid(design: Design, board: Board | None, m: Mutant, spec: Spec |
 
 def generate(design: Design, board: Board | None, seed: int = 0, cap: int = 60, spec: Spec | None = None,
              compare_net_names: bool | None = None) -> list:
-    ms = netlist_mutants(design, seed, cap)
+    avoid = (set(spec.parts) if spec is not None else set()) | (set(board.footprints) if board is not None else set())
+    ms = netlist_mutants(design, seed, cap, ignore_parts=spec.ignore_parts if spec is not None else (), avoid=avoid)
     if board is not None:
         ms += board_mutants(design, board, seed, cap)
     counters: dict = {}
@@ -1040,6 +1101,10 @@ def run_mutation(spec: Spec, design: Design, board: Board | None, seed: int = 0,
     for m in generate(design, board, seed, cap, spec=spec, compare_net_names=compare_net_names):
         applied = _model_changed(design, board, m)
         fs = evaluate(spec, design, board, m, compare_net_names) if applied else []
+        if m.classification == IGNORED and fs:
+            # Safeguard: a mutant classified out of scope must be undetectable; if a check flags it, keep it scored.
+            m.classification = GENUINE
+            m.reason = f"classified out of scope ({m.reason}) but flagged by the checks; kept in the score as genuine"
         result["mutants"].append({"id": m.id, "operator": m.operator, "description": m.description,
                                   "applied": applied, "evaluated": applied,
                                   "detected": bool(fs), "finding_kinds": sorted({f.kind for f in fs}),
