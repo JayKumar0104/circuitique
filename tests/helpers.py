@@ -64,7 +64,8 @@ def serialize_design(design):
             if p.description is not None:
                 parts_ls.append(f"(description {q(p.description)})")
             ls = " (libsource " + " ".join(parts_ls) + ")"
-        out.append(f"(comp (ref {q(ref)}) (value {q(p.value or '')}) (footprint {q(p.footprint or '')}){ls})")
+        kw = f' (property (name "ki_keywords") (value {q(p.keywords)}))' if p.keywords is not None else ""
+        out.append(f"(comp (ref {q(ref)}) (value {q(p.value or '')}) (footprint {q(p.footprint or '')}){ls}{kw})")
     out.append(")")
     if design.libparts:
         out.append("(libparts")

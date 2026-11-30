@@ -138,6 +138,7 @@ def parse_netlist(text_: str) -> Design:
         lib = None
         libpart = None
         descs: list[str] = []
+        kws: list[str] = []
         ls = one(comp, "libsource", f"component {ref}")
         if ls is not None:
             check_records(ls, f"component {ref} libsource", _LIBSOURCE_CHILDREN)
@@ -155,8 +156,11 @@ def parse_netlist(text_: str) -> Design:
             pval = text(prop, "value", f"component {ref} property {pname}")
             if pname.lower() == "description" and pval and pval not in descs:
                 descs.append(pval)
+            elif pname.lower() == "ki_keywords" and pval and pval not in kws:
+                kws.append(pval)
         desc = "; ".join(descs) if descs else None
-        d.parts[ref] = Part(ref, val, fp if fp else None, description=desc, libpart=libpart, lib=lib)
+        d.parts[ref] = Part(ref, val, fp if fp else None, description=desc, libpart=libpart, lib=lib,
+                            keywords="; ".join(kws) if kws else None)
     codes: set[int] = set()
     net_reg = NetRegistry("netlist")
     for n, net in enumerate(find(nets, "net"), 1):
