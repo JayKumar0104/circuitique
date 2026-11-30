@@ -37,7 +37,7 @@ circuitverify mutate spec.yaml opamp_buffer.net --pcb opamp_buffer.kicad_pcb --s
 circuitverify hash   spec.yaml opamp_buffer.net opamp_buffer.kicad_pcb -o identity.json
 ```
 
-The first command should print `Result: PASS`. The second prints a table of mutants per operator and lists the mutants that were **not** detected; on the bundled example these are two value changes on connectors, because the specification deliberately states no connector values (see [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)). That is the tool working as intended: a fault the specification does not describe cannot be detected.
+The first command should print `Result: PASS`. The second prints a table of mutants per operator, the score, and the mutants left out of it by name. On the bundled example no genuine mutant goes undetected; two value changes on connectors are listed as **ignored** because the specification deliberately states no connector values (see [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)). That is the tool working as intended: a fault the specification does not describe cannot be detected, and it is reported as out of scope rather than counted.
 
 To use it on your own design: export the netlist (`kicad-cli sch export netlist --format kicadsexpr -o design.net design.kicad_sch`), write the specification from your written circuit description (not from the netlist), and run `check`.
 
