@@ -5,7 +5,7 @@ from circuitverify.values import parse_value, values_equal
 
 @pytest.mark.parametrize("a,b", [
     ("10k", "10k"), ("10k", "10K"), ("4k7", "4.7k"), ("100nF", "0.1uF"), ("100nF", "100n"), ("2R2", "2.2"), ("2R2", "2.2R"),
-    ("1uF", "1µF"), ("10k", " 10k "), ("10kΩ", "10k"), ("1M", "1000k"), ("MCP6001R", "MCP6001R"),
+    ("1uF", "1µF"), ("10k", "10 k"), ("10kΩ", "10k"), ("1M", "1000k"), ("MCP6001R", "MCP6001R"),
 ])
 def test_equal(a, b):
     assert values_equal(a, b)
@@ -13,7 +13,7 @@ def test_equal(a, b):
 
 @pytest.mark.parametrize("a,b", [
     ("10k", "100k"), ("10k", "1k"), ("100nF", "100pF"), ("1M", "1m"), ("MCP6001R", "MCP6001"), ("10k", "10k1"), ("4k7", "4.8k"),
-    ("100nF", "10nF"),
+    ("100nF", "10nF"), ("10k", " 10k "),   # Review 7: surrounding whitespace is not stripped (exact-text rule)
 ])
 def test_not_equal(a, b):
     assert not values_equal(a, b)

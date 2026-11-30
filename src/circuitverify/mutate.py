@@ -91,13 +91,13 @@ def change_value(v: str) -> str | None:
     (or divided by ten near the 1e15 ceiling, or changed from 0 to 10 in the same prefix/unit, staying within
     the normaliser's 64-character and magnitude limits) while preserving their explicit unit (``4k7`` -> ``47kΩ``,
     ``4n7`` -> ``47nF``, ``0R`` -> ``10R``, ``1234567`` -> ``12345670``); returns ``None`` if a valid quantity
-    cannot be mutated within limits. Non-quantity text loses its last character (a one-character text gets ``X``)."""
+    cannot be mutated within limits. Non-quantity text (compared exactly, so whitespace counts) loses its last
+    character (a one-character text gets ``X`` appended)."""
     if normalise_quantity(v) is not None:
         return mutate_quantity(v)
-    t = v.strip()
-    new = t[:-1] if len(t) > 1 else t + "X"
+    new = v[:-1] if len(v) > 1 else v + "X"
     if values_equal(new, v):
-        new = t + "X"
+        new = v + "X"
     return new
 
 
@@ -215,7 +215,7 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
             d, net=n, moved=tuple(moved), new_net=new)
 
     # value_changed
-    refs = sorted(r for r, p in design.parts.items() if p.value and p.value.strip())
+    refs = sorted(r for r, p in design.parts.items() if p.value)
     for r in _sample(refs, cap, rng):
         d = design.clone()
         old = design.parts[r].value
@@ -674,8 +674,8 @@ def _verify_mutant(design: Design, board: Board | None, m: Mutant) -> str | None
                 return f"value_changed on {ref} did not produce a distinct value"
             q_old = normalise_quantity(old_val)
             if q_old is not None:
-                if len(new_val.strip()) > _MAX_TEXT_LEN:
-                    return f"value_changed on {ref} produced a {len(new_val.strip())}-character value exceeding the {_MAX_TEXT_LEN}-character normaliser limit"
+                if len(new_val) > _MAX_TEXT_LEN:
+                    return f"value_changed on {ref} produced a {len(new_val)}-character value exceeding the {_MAX_TEXT_LEN}-character normaliser limit"
                 q_new = normalise_quantity(new_val)
                 if q_new is None:
                     return f"value_changed on {ref} produced {new_val!r}, which does not parse as a valid quantity"
