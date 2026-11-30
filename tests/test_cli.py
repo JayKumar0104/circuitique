@@ -125,7 +125,7 @@ def test_mutate_on_example(tmp_path, capsys):
     rep = json.loads(out.read_text())
     s = rep["summary"]
     assert rep["baseline"] == "PASS" and s["all_total"] == len(rep["mutants"])
-    assert s["total"] > 200 and s["total"] + len(s["equivalent"]) + len(s["invalid"]) == s["all_total"]
+    assert s["total"] > 200 and s["total"] + len(s["equivalent"]) + len(s["invalid"]) + len(s["ignored"]) == s["all_total"]
     assert s["undetected"] == len([m for m in rep["undetected"] if m["classification"] == "genuine"])
     assert {f["role"] for f in rep["identity"]["files"]} == {"spec", "netlist", "board"}
 
@@ -163,9 +163,29 @@ def test_mutate_aborts_when_baseline_fails(tmp_path, capsys):
     assert rep["baseline"] == "FAIL" and rep["mutants"] == [] and rep["summary"] is None
 
 
+def _library_less_footprint_case(tmp_path):
+    """R1's footprint is stated without its library, so a footprint change that keeps the name but changes the library
+    is read by the check but not reported: a genuine, undetected mutant (score 2/3 for footprint_changed)."""
+    net = tmp_path / "lib.net"
+    net.write_text('(export (version "E") (components '
+                   '(comp (ref "R1") (value "1k") (footprint "A:R") (libsource (lib "L") (part "P"))) '
+                   '(comp (ref "R2") (value "1k") (footprint "B:R") (libsource (lib "L") (part "P")))) '
+                   '(nets (net (code "1") (name "N1") (node (ref "R1") (pin "1")) (node (ref "R2") (pin "1"))) '
+                   '(net (code "2") (name "N2") (node (ref "R1") (pin "2")) (node (ref "R2") (pin "2")))))', encoding="utf-8")
+    spec = tmp_path / "lib.yaml"
+    spec.write_text("parts: {R1: {value: 1k, footprint: R}, R2: {value: 1k, footprint: 'B:R'}}\n"
+                    "nets: {N1: [R1.1, R2.1], N2: [R1.2, R2.2]}\n", encoding="utf-8")
+    return str(spec), str(net)
+
+
 def test_mutate_fail_under(tmp_path):
     assert main(["mutate", SPEC, NET, "--fail-under", "50"]) == 0
-    assert main(["mutate", SPEC, NET, "--fail-under", "100"]) == 1      # the J1 / J2 value mutants are undetected
+    # Review 7: the J1 / J2 value mutants are out of scope (the spec states no connector values), so the example scores
+    # 100 %; the threshold is exercised on a case with a genuine miss.
+    assert main(["mutate", SPEC, NET, "--fail-under", "100"]) == 0
+    spec, net = _library_less_footprint_case(tmp_path)
+    assert main(["mutate", spec, net, "--fail-under", "100"]) == 1
+    assert main(["mutate", spec, net, "--fail-under", "50"]) == 0
 
 
 def test_mutate_usage_and_input_errors(tmp_path):
@@ -244,9 +264,12 @@ def test_threshold_comparison_is_exact():
     assert score_gate(7, 7, Fraction(100)) == "ok" and score_gate(6, 7, Fraction(100)) == "below"
 
 
-def test_fail_under_exit_codes(capsys):
-    assert main(["mutate", SPEC, NET, "--pcb", PCB, "--fail-under", "100"]) == 1     # two connector value mutants survive
+def test_fail_under_exit_codes(capsys, tmp_path):
+    # Review 7: the two connector value mutants are out of scope, so the example passes at 100 %.
+    assert main(["mutate", SPEC, NET, "--pcb", PCB, "--fail-under", "100"]) == 0
     assert main(["mutate", SPEC, NET, "--pcb", PCB, "--fail-under", "99"]) == 0
+    spec, net = _library_less_footprint_case(tmp_path)
+    assert main(["mutate", spec, net, "--fail-under", "100"]) == 1
 
 
 @pytest.mark.parametrize("val", ["99999999999999999999", "abc", "-5", "1e3", "253402300800"])

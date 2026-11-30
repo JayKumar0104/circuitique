@@ -61,8 +61,11 @@ def _example_summary(with_board=True, blank=False):
 
 def test_example_mutation_score_is_exactly_the_documented_one():
     s = _example_summary()
-    assert (s["detected"], s["total"], s["all_total"], s["all_detected"]) == (233, 235, 251, 249)
-    assert s["undetected_ids"] == ["value_changed-005", "value_changed-006"]
+    # Review 7: the J1 / J2 value mutants (the spec states no connector values) are out of scope, not genuine misses.
+    assert (s["detected"], s["total"], s["all_total"], s["all_detected"]) == (233, 233, 251, 249)
+    assert s["undetected_ids"] == []
+    assert [m["id"] for m in s["ignored"]] == ["value_changed-005", "value_changed-006"]
+    assert all("does not state a value" in m["reason"] for m in s["ignored"])
     assert sorted({e["id"].rsplit("-", 1)[0] for e in s["equivalent"]}) == ["pad_swap", "pin_swap"] and len(s["equivalent"]) == 16
     assert len(s["equivalent_flagged"]) == 16 and s["equivalent_not_flagged"] == []   # false alarms of a pin-specific spec
     assert s["invalid"] == [] and len(s["trivially_detected"]) == 7
@@ -70,10 +73,12 @@ def test_example_mutation_score_is_exactly_the_documented_one():
 
 def test_example_mutation_score_netlist_only_and_with_a_value_free_spec():
     s = _example_summary(with_board=False)
-    assert (s["detected"], s["total"], s["all_total"], len(s["equivalent"])) == (131, 133, 141, 8)
+    assert (s["detected"], s["total"], s["all_total"], len(s["equivalent"]), len(s["ignored"])) == (131, 131, 141, 8, 2)
     s = _example_summary(with_board=False, blank=True)
-    assert (s["detected"], s["total"]) == (111, 133)                     # all 11 value and 11 footprint mutants are missed
-    assert s["per_operator"]["value_changed"]["detected"] == 0 and s["per_operator"]["footprint_changed"]["detected"] == 0
+    # Review 7: a spec that states no values or footprints cannot see the 11 value and 11 footprint mutants; they are
+    # out of scope (ignored, with reasons), no longer scored as misses.
+    assert (s["detected"], s["total"], len(s["ignored"])) == (111, 111, 22)
+    assert s["per_operator"]["value_changed"]["ignored"] == 11 and s["per_operator"]["footprint_changed"]["ignored"] == 11
 
 
 @pytest.mark.skipif(not os.environ.get("CIRCUITVERIFY_TEST_KICAD"), reason="set CIRCUITVERIFY_TEST_KICAD=1 (needs kicad-cli on PATH)")

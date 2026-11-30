@@ -216,11 +216,13 @@ def test_run_and_summary():
     r = run_mutation(SP, NL, BD, seed=0, cap=1000)
     s = summarise(r)
     assert r["baseline_clean"] and s["all_total"] == len(r["mutants"]) and s["total"] > 50
-    assert s["total"] + len(s["equivalent"]) + len(s["invalid"]) == s["all_total"]
-    # the spec states no J1 value and footprints only for R1: those four mutants cannot be seen
-    assert s["undetected"] == len(s["undetected_ids"]) == 4
+    assert s["total"] + len(s["equivalent"]) + len(s["invalid"]) + len(s["ignored"]) == s["all_total"]
+    # the spec states no J1 value and footprints only for R1: those four mutants cannot be seen. Before Review 7 they
+    # were scored as genuine misses; they are now out of scope (ignored) with a reason.
+    assert s["undetected"] == len(s["undetected_ids"]) == 0
+    assert len(s["ignored"]) == 4 and all("does not state" in m["reason"] for m in s["ignored"])
     fc = s["per_operator"]["footprint_changed"]
-    assert (fc["total"], fc["detected"]) == (4, 1)
+    assert (fc["total"], fc["detected"], fc["ignored"]) == (1, 1, 3)
     assert s["detected"] + s["undetected"] == s["total"]
     assert set(s["per_operator"]) == set(NETLIST_OPERATORS) | set(BOARD_OPERATORS)
 
@@ -491,12 +493,14 @@ def test_u1_swap_on_singleton_nets_is_genuine_and_detected_when_net_names_are_co
     assert _swap(r)["classification"] == "genuine" and _swap(r)["detected"] and "net_name_mismatch" in _swap(r)["finding_kinds"]
 
 
-def test_u1_swap_without_net_name_comparison_is_genuine_and_undetected_a_real_gap():
+def test_u1_swap_without_net_name_comparison_is_out_of_scope_and_listed():
+    # Before Review 7 this was scored as a genuine miss. With net names not compared, the swap of two singleton nets
+    # changes only net names, which no enabled check reads: it is out of scope (ignored), listed with its reason.
     d, sp = _u1_case()
     r = run_mutation(parse_spec(sp), d, None, seed=0, cap=100)
-    assert _swap(r)["classification"] == "genuine" and not _swap(r)["detected"]
+    assert _swap(r)["classification"] == "ignored" and not _swap(r)["detected"] and "net names" in _swap(r)["reason"]
     s = summarise(r)
-    assert _swap(r)["id"] in s["undetected_ids"]
+    assert _swap(r)["id"] in {m["id"] for m in s["ignored"]} and _swap(r)["id"] not in s["undetected_ids"]
 
 
 def test_u1_pad_swap_is_genuine_and_detected_by_pad_parity():
@@ -617,10 +621,12 @@ def test_reported_case_polarity_visible_only_in_board_footprint_is_genuine():
     pin_swaps = [m for m in r["mutants"] if m["operator"] == "pin_swap"]
     assert len(pad_swaps) == 1 and pad_swaps[0]["classification"] == "genuine" and pad_swaps[0]["detected"]
     assert "board footprint" in pad_swaps[0]["reason"]
-    assert len(pin_swaps) == 1 and pin_swaps[0]["classification"] == "genuine" and not pin_swaps[0]["detected"]
+    # Review 7: the netlist swap of two singleton nets changes only net names (not compared): out of scope, and the
+    # polarity reason is still recorded.
+    assert len(pin_swaps) == 1 and pin_swaps[0]["classification"] == "ignored" and not pin_swaps[0]["detected"]
+    assert "board footprint" in pin_swaps[0]["reason"]
     s = summarise(r)
     assert s["equivalent"] == []
-    assert pin_swaps[0]["id"] in s["undetected_ids"]
 
 
 def test_polarity_from_value_description_libsource_and_board_properties():
@@ -657,7 +663,9 @@ def test_missing_or_conflicting_polarity_evidence_prefers_genuine():
     sw_gen = [m for m in generate(d_gen, None) if m.operator == "pin_swap"]
     assert len(sw_gen) == 1 and sw_gen[0].classification == "genuine"
     sp_np_only = parse_spec({"nets": {"A": ["C1.1"], "B": ["C1.2"]}, "parts": {"C1": {"polarized": False}}})
-    assert all(m.classification == "genuine" for m in generate(d_gen, None, spec=sp_np_only) if m.operator == "pin_swap")
+    # Review 7: with names compared the singleton swap is in scope and genuine (without, it is out of scope).
+    assert all(m.classification == "genuine"
+               for m in generate(d_gen, None, spec=sp_np_only, compare_net_names=True) if m.operator == "pin_swap")
 
     # Spec explicitly declares symmetric: true on custom footprint -> equivalent
     sp_sym = parse_spec({"nets": {"A": ["C1.1"], "B": ["C1.2"]}, "parts": {"C1": {"symmetric": True}}})
@@ -667,14 +675,14 @@ def test_missing_or_conflicting_polarity_evidence_prefers_genuine():
     # Conflict: spec says symmetric: true, board footprint says CP_Radial -> genuine
     b_pol = parse_pcb('(kicad_pcb (footprint "Capacitor_THT:CP_Radial_D5.0mm_P2.00mm" (property "Reference" "C1") '
                       '(pad "1" thru_hole circle (net "A")) (pad "2" thru_hole circle (net "B"))))')
-    sw_conf = [m for m in generate(d_miss, b_pol, spec=sp_sym) if m.operator in ("pin_swap", "pad_swap")]
+    sw_conf = [m for m in generate(d_miss, b_pol, spec=sp_sym, compare_net_names=True) if m.operator in ("pin_swap", "pad_swap")]
     assert len(sw_conf) == 2 and all(m.classification == "genuine" and "conflicts" in m.reason for m in sw_conf)
 
     # Conflict: spec says polarized: true on stock Device:C -> genuine
     d_cer = parse_netlist(make_net({"C1": ("100nF", "Capacitor_SMD:C_0603_1608Metric")}, {"A": [("C1", "1")], "B": [("C1", "2")]}))
     d_cer.parts["C1"].lib, d_cer.parts["C1"].libpart = "Device", "C"
     sp_p = parse_spec({"nets": {"A": ["C1.1"], "B": ["C1.2"]}, "parts": {"C1": {"polarized": True}}})
-    sw_p = [m for m in generate(d_cer, None, spec=sp_p) if m.operator == "pin_swap"]
+    sw_p = [m for m in generate(d_cer, None, spec=sp_p, compare_net_names=True) if m.operator == "pin_swap"]
     assert len(sw_p) == 1 and sw_p[0].classification == "genuine" and "polarized=true" in sw_p[0].reason
 
 
@@ -724,7 +732,7 @@ def test_review3_board_footprint_descr_makes_swaps_genuine():
         '(pad "1" thru_hole circle (net "A")) (pad "2" thru_hole circle (net "B"))))'
     )
     sp = parse_spec({"nets": {"A": ["C1.1"], "B": ["C1.2"]}})
-    r = run_mutation(sp, d, b, seed=0, cap=100)
+    r = run_mutation(sp, d, b, seed=0, cap=100, compare_net_names=True)   # Review 7: names on keeps the swap in scope
     assert r["baseline_clean"]
     swaps = [m for m in r["mutants"] if m["operator"] in ("pin_swap", "pad_swap")]
     assert len(swaps) == 2
@@ -909,7 +917,8 @@ def test_review4_spec_symmetric_true_and_false_override_rules():
         "R1", "10k", "Resistor_SMD:R_0603_1608Metric", "Device", "R", {"A": [("R1", "1")], "B": [("R1", "2")]},
     ))
     sp_nosym = parse_spec({"nets": {"A": ["R1.1"], "B": ["R1.2"]}, "parts": {"R1": {"symmetric": False}}})
-    assert all(m.classification == "genuine" for m in generate(d_r, None, spec=sp_nosym) if m.operator == "pin_swap")
+    assert all(m.classification == "genuine"
+               for m in generate(d_r, None, spec=sp_nosym, compare_net_names=True) if m.operator == "pin_swap")
 
 
 def test_review4_compare_net_names_makes_singleton_net_swap_genuine_even_for_device_r():
