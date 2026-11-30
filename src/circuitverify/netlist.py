@@ -184,8 +184,13 @@ def parse_netlist(text_: str) -> Design:
                 raise LoadError(f"net {name!r} has a node on {ref}.{pin}, but {ref} is not a declared component")
             if pin == "":
                 raise LoadError(f"net {name!r}: node on {ref} has an empty pin number")
-            if pfunc or ptype:
-                d.pin_meta.setdefault((ref, pin), (pfunc or "", ptype or ""))
+            # Every occurrence's (pinfunction, pintype) is kept, in file order, without duplicates: a pin listed more
+            # than once with different metadata is an ambiguous definition, which the equivalence assessment treats as
+            # polarity evidence (the swap stays genuine). Nothing is resolved by keeping only one occurrence.
+            entry = (pfunc or "", ptype or "")
+            seen = d.pin_meta.get((ref, pin), ())
+            if entry not in seen:
+                d.pin_meta[(ref, pin)] = seen + (entry,)
             if d.pins.get((ref, pin)) == name:
                 continue   # the same node listed twice in one net (e.g. stacked pins with one number)
             if (ref, pin) in d.pins:

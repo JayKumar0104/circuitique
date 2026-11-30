@@ -91,13 +91,13 @@ def serialize_design(design):
     for i, (name, nodes) in enumerate(nets.items(), 1):
         out.append(f'(net (code {q(str(i))}) (name {q(name)}) (class "Default")')
         for ref, pin in nodes:
-            pfunc, ptype = design.pin_meta.get((ref, pin), ("", ""))
-            extra = ""
-            if pfunc:
-                extra += f" (pinfunction {q(pfunc)})"
-            if ptype:
-                extra += f" (pintype {q(ptype)})"
-            out.append(f'(node (ref {q(ref)}) (pin {q(pin)}){extra})')
+            for pfunc, ptype in design.pin_meta.get((ref, pin), (("", ""),)):
+                extra = ""
+                if pfunc:
+                    extra += f" (pinfunction {q(pfunc)})"
+                if ptype:
+                    extra += f" (pintype {q(ptype)})"
+                out.append(f'(node (ref {q(ref)}) (pin {q(pin)}){extra})')
         out.append(")")
     out.append("))")
     return "\n".join(out)
@@ -120,11 +120,13 @@ def serialize_board(board):
         for (r, num), nets in sorted(board.pads.items()):
             if r != ref:
                 continue
-            for net in nets:
+            metas = board.pad_meta.get((r, num), [("", "")] * len(nets))
+            for net, (pfunc, ptype) in zip(nets, metas):
+                extra = (f" (pinfunction {q(pfunc)})" if pfunc else "") + (f" (pintype {q(ptype)})" if ptype else "")
                 if net is None:
-                    out.append(f'(pad {q(num)} smd rect (at 0 0) (size 1 1) (layers "F.Cu"))')
+                    out.append(f'(pad {q(num)} smd rect (at 0 0) (size 1 1) (layers "F.Cu"){extra})')
                 else:
-                    out.append(f'(pad {q(num)} smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net {q(net)}))')
+                    out.append(f'(pad {q(num)} smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net {q(net)}){extra})')
         out.append(")")
     out.append(")")
     return "\n".join(out)

@@ -65,11 +65,14 @@ MUTATION_SCOPE = ("The mutation score applies only to the operators listed above
                   "part: either a stock non-polar symbol (Device:R, Device:C, Device:L, Device:FerriteBead and their _Small/_US variants) "
                   "mapped to a stock KiCad library URI in (libraries ...) with a matching consistent (libparts ...) entry (matching non-polar "
                   "description and exactly two symmetric passive pins), or an explicit symmetric: true in the spec, with no conflicting "
-                  "polarity or asymmetry evidence (in libsource, libparts, libraries, node pinfunction/pintype, netlist/board/spec footprint, "
+                  "polarity or asymmetry evidence (in libsource, libparts, libraries, node pinfunction/pintype of every occurrence of the pin, "
+                  "board pad pinfunction/pintype (which must also agree with the netlist), netlist/board/spec footprint, "
                   "value, description, board descr/tags, or spec polarized/symmetric flags) and no change to anything an enabled check compares "
                   "(such as net names when --compare-net-names is on). Everything else (project-local libraries, missing or contradictory "
                   "libpart data, unknown symbols, solar cells, diodes, polarised parts) is classified genuine. Equivalent mutants that the "
-                  "pin-specific checks flag are false alarms, not detections. "
+                  "pin-specific checks flag are false alarms, not detections. Mutants classified 'ignored' involve a pin excluded by "
+                  "ignore_pins / ignore_parts and leave everything the checks read about compared pins unchanged, so they cannot be "
+                  "detected by declaration; they are listed and left out of the score. "
                   "A part_added mutant is detected by the new reference designator alone; its bridging connection is not examined.")
 
 
@@ -98,12 +101,13 @@ def mutate_text(rep: dict) -> str:
         return "\n".join(lines)
     s = rep["summary"]
     lines.append(f"Baseline: PASS   seed: {rep['seed']}   max mutants per operator: {rep['cap_per_operator']}")
-    lines.append(f"  {'operator':26s}{'genuine':>8s}{'detected':>10s}{'undetected':>12s}{'equivalent':>12s}{'invalid':>9s}")
+    lines.append(f"  {'operator':26s}{'genuine':>8s}{'detected':>10s}{'undetected':>12s}{'equivalent':>12s}{'invalid':>9s}{'ignored':>9s}")
     for op, v in s["per_operator"].items():
-        lines.append(f"  {op:26s}{v['total']:8d}{v['detected']:10d}{v['total'] - v['detected']:12d}{v['equivalent']:12d}{v['invalid']:9d}")
+        lines.append(f"  {op:26s}{v['total']:8d}{v['detected']:10d}{v['total'] - v['detected']:12d}{v['equivalent']:12d}"
+                     f"{v['invalid']:9d}{v.get('ignored', 0):9d}")
     pct = "n/a" if s["score"] is None else f"{100 * s['score']:.1f}%"
     lines.append(f"Mutation score (genuine mutants only): {s['detected']}/{s['total']} detected ({pct})")
-    lines.append(f"Not in the score: {len(s['equivalent'])} equivalent and {len(s['invalid'])} invalid mutant(s); "
+    lines.append(f"Not in the score: {len(s['equivalent'])} equivalent, {len(s.get('ignored', []))} ignored and {len(s['invalid'])} invalid mutant(s); "
                  f"all mutants generated: {s['all_total']} ({s['all_detected']} flagged by the checks)")
     if s["trivially_detected"]:
         lines.append(f"Of the genuine detections, {len(s['trivially_detected'])} are part_added mutants, detected by the new reference alone "
@@ -115,6 +119,11 @@ def mutate_text(rep: dict) -> str:
     if s["equivalent_flagged"]:
         lines.append("Equivalent mutants, but flagged by pin-specific checks (false alarms of a pin-specific specification, NOT detections; not in the score):")
         for m in s["equivalent_flagged"]:
+            lines.append(f"  {m['id']}: {m['description']}  [{m['reason']}]")
+    if s.get("ignored"):
+        lines.append("Ignored mutants (involve only pins excluded by ignore_pins / ignore_parts as far as any check can see; "
+                     "undetectable by declaration; not in the score):")
+        for m in s["ignored"]:
             lines.append(f"  {m['id']}: {m['description']}  [{m['reason']}]")
     if s["invalid"]:
         lines.append("Invalid mutants (excluded from the score; did not produce the stated single fault):")
