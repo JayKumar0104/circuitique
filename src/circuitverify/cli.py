@@ -15,7 +15,7 @@ from .netlist import load_netlist
 from .pcb import load_pcb
 from .provenance import make_manifest
 from .mutate import run_mutation, summarise
-from .report import check_report, check_text, mutate_report, mutate_text, write_json
+from .report import check_report, check_text, mutate_report, mutate_text, no_score_message, write_json
 from .spec import load_spec
 
 EXIT_OK, EXIT_DIFF, EXIT_ERR = 0, 1, 2
@@ -111,7 +111,7 @@ def cmd_mutate(args) -> int:
         return EXIT_DIFF
     gate = score_gate(summary["detected"], summary["total"], args.fail_under)
     if gate == "no_score":
-        _write_line("error: no mutants were generated, so there is no score to compare with --fail-under", sys.stderr)
+        _write_line(f"error: {no_score_message(summary)}, so --fail-under has no score to compare with", sys.stderr)
         return EXIT_ERR
     return EXIT_DIFF if gate == "below" else EXIT_OK
 
@@ -168,7 +168,8 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--seed", type=_seed_int, default=0, help="seed for the sampled choices (default 0)")
     m.add_argument("--max-per-operator", type=_positive_int, default=60, metavar="N", help="at most N mutants per operator (default 60)")
     m.add_argument("--fail-under", type=_percent, metavar="PCT",
-                   help="exit 1 if the mutation score is below PCT percent (0-100, exact comparison); exit 2 if no mutant was generated")
+                   help="exit 1 if the mutation score is below PCT percent (0-100, exact comparison); exit 2 if there is no "
+                        "genuine mutant to score (none generated, or all equivalent / ignored / invalid)")
     m.add_argument("--json", metavar="OUT", help="write the JSON report to OUT")
     m.set_defaults(func=cmd_mutate)
     h = sub.add_parser("hash", help="write an identity manifest (SHA-256 of files, tool and KiCad versions, UTC time)")

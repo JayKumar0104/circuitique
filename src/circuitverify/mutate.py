@@ -140,13 +140,19 @@ _ADD_PREFIXES = ("CVX", "CVADD", "ZZMUT")
 _ADD_SUFFIXES = 20
 
 
-def _added_part_ref(k: int, taken, ignore_parts) -> str:
+def _added_part_ref(k: int, taken, ignore_parts) -> tuple:
+    """(reference, choice) for the k-th part_added mutant; ``choice`` records which rule picked the reference, so the
+    classification can explain it: ``outside`` (a free candidate outside ignore_parts), or a fallback with the
+    candidates outside ignore_parts that were already taken (``occupied_outside``) and whether every candidate was taken
+    (``exhausted``)."""
     cands = [f"{pre}{k}" if n == 1 else f"{pre}{k}_{n}" for pre in _ADD_PREFIXES for n in range(1, _ADD_SUFFIXES + 1)]
     free = [c for c in cands if c not in taken]
     for c in free:
         if not any(fnmatchcase(c, g) for g in ignore_parts):
-            return c
-    return free[0] if free else _fresh(f"CVX{k}", taken)
+            return c, {"outside": True}
+    occupied_outside = [c for c in cands if c in taken and not any(fnmatchcase(c, g) for g in ignore_parts)]
+    choice = {"outside": False, "occupied_outside": occupied_outside, "exhausted": not free}
+    return (free[0] if free else _fresh(f"CVX{k}", taken)), choice
 
 
 def netlist_mutants(design: Design, seed: int, cap: int, *, ignore_parts=(), avoid=()) -> list:
@@ -270,12 +276,12 @@ def netlist_mutants(design: Design, seed: int, cap: int, *, ignore_parts=(), avo
     cands = [(a, nets[(i + 1 + rng.randrange(len(nets) - 1)) % len(nets)]) for i, a in enumerate(nets)] if len(nets) > 1 else []
     for k, (a, b) in enumerate(_sample(cands, cap, rng), 1):
         d = design.clone()
-        ref = _added_part_ref(k, set(design.parts) | set(avoid), tuple(ignore_parts))
+        ref, choice = _added_part_ref(k, set(design.parts) | set(avoid), tuple(ignore_parts))
         d.parts[ref] = Part(ref, "1k", "Resistor_SMD:R_0603_1608Metric")
         d.pins[(ref, "1")] = raw_by_norm[a]
         d.pins[(ref, "2")] = raw_by_norm[b]
         d.pin_meta[(ref, "1")] = d.pin_meta[(ref, "2")] = (("", ""),)
-        add("part_added", f"add extra part {ref} between {a} and {b}", d, ref=ref, net_a=a, net_b=b)
+        add("part_added", f"add extra part {ref} between {a} and {b}", d, ref=ref, net_a=a, net_b=b, ref_choice=choice)
     return out
 
 
@@ -1053,32 +1059,122 @@ def _board_check_view(spec: Spec, design: Design, board: Board) -> dict:
     }
 
 
-def _scope_details(design: Design, board: Board | None, m: Mutant, spec: Spec, cmp_names: bool) -> str:
-    """A human-readable account of why a mutant whose check view is unchanged lies outside the configured scope."""
+def _first_glob(globs, text: str):
+    return next((g for g in globs if fnmatchcase(text, g)), None)
+
+
+def _part_exclusion(spec: Spec, ref: str) -> str:
+    """Why part ``ref`` is outside the netlist comparison (it is not named by the spec), naming the glob that applied."""
+    g = _first_glob(spec.ignore_parts, ref)
+    return (f"{ref} is not named by the specification and matches ignore_parts {g!r}" if g
+            else f"{ref} is not named by the specification")
+
+
+def _netlist_pin_exclusion(spec: Spec, p) -> str:
+    """Which exclusion applies to the uncompared netlist pin ``p`` (see ``_netlist_uncompared``)."""
+    if p[0] not in spec.parts:
+        return _part_exclusion(spec, p[0])
+    return f"{p[0]}.{p[1]} matches ignore_pins {_first_glob(spec.ignore_pins, f'{p[0]}.{p[1]}')!r}"
+
+
+def _board_pad_exclusion(spec: Spec, design: Design, k) -> str:
+    """Which exclusion applies to the uncompared board pad ``k`` (see ``_board_uncompared``)."""
+    r, num = k
+    if r not in design.parts:
+        return f"{r} is a board-only footprint (not in the netlist), so its pads are not compared with the netlist"
+    if r not in spec.parts and _first_glob(spec.ignore_parts, r):
+        return _part_exclusion(spec, r)
+    return f"{r}.{num} matches ignore_pins {_first_glob(spec.ignore_pins, f'{r}.{num}')!r}"
+
+
+def _pin_list(pins) -> str:
+    return ", ".join(f"{r}.{x}" for r, x in sorted(pins))
+
+
+def _peers(conn: dict, p) -> set:
+    n = conn.get(p)
+    return set() if n is None else {q for q, m in conn.items() if m == n and q != p}
+
+
+def _scope_exclusions(design: Design, board: Board | None, m: Mutant, spec: Spec, cmp_names: bool) -> list:
+    """The exclusion conditions that actually hide each change of a mutant from the checks, derived from the change
+    itself: one entry per changed part, value, footprint, pin net, compared-pin connection or board pad, naming the
+    rule (spec does not state it, ignore_parts / ignore_pins glob, board-only footprint, net names not compared) that
+    applied. Called at classification time; the ignored reason is rendered from this list."""
     meta, op = m.meta or {}, m.operator
-    if op == "value_changed":
-        return f"the specification does not state a value for {meta['ref']}, so no check compares it"
-    if op == "footprint_changed":
-        return f"the specification does not state a footprint for {meta['ref']}, so no check compares it"
-    if op == "part_added":
-        return (f"added part {meta['ref']} matches ignore_parts {list(spec.ignore_parts)!r}, and so does every reference the "
-                f"part_added operator may generate ({', '.join(_ADD_PREFIXES)}<k>[_n]); an exempt part is not compared")
-    if op in ("part_removed", "board_footprint_removed"):
-        return f"{meta['ref']} is not named by the specification and is exempted by ignore_parts {list(spec.ignore_parts)!r}"
+    out: list = []
     if m.design is not None:
-        changed = {p for p in set(m.design.pins) | set(design.pins) if m.design.pins.get(p) != design.pins.get(p)}
-        unc = sorted(p for p in changed if _netlist_uncompared(spec, p))
-    else:
+        old_parts, new_parts = set(design.parts), set(m.design.parts)
+        whole = (old_parts ^ new_parts)
+        for r in sorted(new_parts - old_parts):
+            choice = meta.get("ref_choice") if op == "part_added" and r == meta.get("ref") else None
+            why = _part_exclusion(spec, r)
+            if choice is not None and not choice.get("outside", True):
+                occ = choice.get("occupied_outside") or []
+                if occ:
+                    why += (f"; no candidate reference outside ignore_parts was free ({', '.join(occ)} "
+                            f"{'is' if len(occ) == 1 else 'are'} already used by the netlist, the specification or the "
+                            f"board), so the first free candidate was taken")
+                elif choice.get("exhausted"):
+                    why += "; every candidate reference was already in use, so a fallback reference was taken"
+                else:
+                    why += (f"; every candidate reference the part_added operator may generate "
+                            f"({', '.join(_ADD_PREFIXES)}<k>[_n]) matches ignore_parts {list(spec.ignore_parts)!r}")
+            out.append(f"added part {r}: {why}; it and its pins are not compared (the connection it bridges is not "
+                       f"examined)")
+        for r in sorted(old_parts - new_parts):
+            out.append(f"removed part {r}: {_part_exclusion(spec, r)}, so it and its pins are not compared")
+        for r in sorted(old_parts & new_parts):
+            a, b = design.parts[r], m.design.parts[r]
+            for what, va, vb in (("value", a.value, b.value), ("footprint", a.footprint, b.footprint)):
+                if va == vb:
+                    continue
+                if r not in spec.parts:
+                    out.append(f"{what} of {r}: {_part_exclusion(spec, r)}, so its {what} is not compared")
+                else:
+                    out.append(f"{what} of {r}: the specification does not state a {what} for {r}, so no check "
+                               f"compares it")
+        conn_b, conn_a = design.connected_pins(), m.design.connected_pins()
+        changed = sorted(p for p in set(design.pins) | set(m.design.pins)
+                         if design.pins.get(p) != m.design.pins.get(p) and p[0] not in whole)
+        for p in changed:
+            if _netlist_uncompared(spec, p):
+                out.append(f"net of {p[0]}.{p[1]} changed: {_netlist_pin_exclusion(spec, p)}, so the pin is not compared")
+        connection_changed = False
+        compared = sorted(p for p in set(conn_b) | set(conn_a)
+                          if p[0] not in whole and not _netlist_uncompared(spec, p))
+        for q in compared:
+            before, after = _peers(conn_b, q), _peers(conn_a, q)
+            gained = {x for x in after - before if x[0] not in whole}
+            lost = {x for x in before - after if x[0] not in whole}
+            if gained:
+                connection_changed = True
+                out.append(f"{q[0]}.{q[1]} is newly connected to {_pin_list(gained)}, "
+                           f"{'which is' if len(gained) == 1 else 'which are'} excluded from the comparison")
+            if lost:
+                connection_changed = True
+                out.append(f"{q[0]}.{q[1]} is disconnected from {_pin_list(lost)}, "
+                           f"{'which is' if len(lost) == 1 else 'which are'} excluded from the comparison")
+            if q in changed and not gained and not lost and not cmp_names:
+                out.append(f"net of {q[0]}.{q[1]} renamed ({conn_b.get(q)} -> {conn_a.get(q)}) with the same connections; "
+                           f"net names are not compared (compare_net_names is off; connectivity is compared as a "
+                           f"partition)")
+        if connection_changed or any(_netlist_uncompared(spec, p) for p in changed):
+            out.append("the connections among compared pins are unchanged")
+    elif m.board is not None and board is not None:
+        for r in sorted(set(board.footprints) - set(m.board.footprints)):
+            if r not in design.parts:
+                out.append(f"removed footprint {r}: a board-only footprint with no pad carrying a net, which the board "
+                           f"check does not report")
+            else:
+                out.append(f"removed footprint {r}: {_part_exclusion(spec, r)}, so its footprint and pads are not "
+                           f"compared")
+        removed = set(board.footprints) - set(m.board.footprints)
         eb, em = _board_effective_pads(board), _board_effective_pads(m.board)
-        unc = sorted(k for k in set(eb) | set(em) if eb.get(k) != em.get(k) and _board_uncompared(spec, design, k))
-    bits = []
-    if unc:
-        bits.append(f"it involves {', '.join(f'{r}.{x}' for r, x in unc)}, excluded from the comparison by ignore_pins / "
-                    f"ignore_parts")
-    if not cmp_names and m.design is not None:
-        bits.append("it changes only net names, which are not compared (compare_net_names is off; connectivity is compared "
-                    "as a partition)" if not unc else "the pin partition of every compared pin is unchanged")
-    return "; ".join(bits) or "it changes nothing that an enabled check reads"
+        for k in sorted(set(eb) | set(em)):
+            if eb.get(k) != em.get(k) and k[0] not in removed:
+                out.append(f"board pad {k[0]}.{k[1]} changed: {_board_pad_exclusion(spec, design, k)}")
+    return list(dict.fromkeys(out)) or ["it changes nothing that an enabled check reads"]
 
 
 def _out_of_scope_reason(design: Design, board: Board | None, m: Mutant, spec: Spec, cmp_names: bool) -> str | None:
@@ -1099,7 +1195,9 @@ def _out_of_scope_reason(design: Design, board: Board | None, m: Mutant, spec: S
             return None
     else:
         return None
-    return f"out of scope: {_scope_details(design, board, m, spec, cmp_names)}; no enabled check reads anything it changes"
+    exclusions = _scope_exclusions(design, board, m, spec, cmp_names)
+    m.meta["scope_exclusions"] = exclusions   # recorded at classification time; the reason is rendered from it
+    return f"out of scope: {'; '.join(exclusions)}; no enabled check reads anything it changes"
 
 
 def classify_mutant(design: Design, board: Board | None, m: Mutant, spec: Spec | None = None,
