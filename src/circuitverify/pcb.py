@@ -12,39 +12,37 @@ from .sexp import ParseError, find, is_quoted, parse, uq
 
 _PAD_TYPES = frozenset({"thru_hole", "smd", "connect", "np_thru_hole"})
 _PAD_SHAPES = frozenset({"circle", "rect", "oval", "trapezoid", "roundrect", "custom"})
-# Explicit allow-list of known KiCad 6/7/8/9/10 root-level .kicad_pcb records.
-# Comparison is exact and case-sensitive; unknown records and case variants fail closed with LoadError.
+# Exact, case-sensitive allow-lists of the record keywords KiCad's board writers emit as direct children of each level
+# (pcbnew/plugins/kicad/pcb_plugin.cpp at 6.0.11 / 7.0.11; pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp at 8.0.0,
+# 8.0.9, 9.0.0, 9.0.9 and 10.0.8). docs/KICAD_RECORDS.md lists the writer version(s) behind every name. Unknown records,
+# quoted keywords and case variants fail closed with LoadError.
 _BOARD_CHILDREN = frozenset({
-    "version", "generator", "generator_version", "host",
-    "general", "paper", "page", "title_block", "layers", "setup", "property",
-    "net", "net_class", "footprint",
-    "gr_text", "gr_text_box", "gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_curve", "gr_bbox",
-    "dimension", "segment", "arc", "via", "zone", "rule_area",
-    "group", "target", "image", "table", "barcode", "generated",
-    "embedded_fonts", "embedded_files", "teardrops", "component_classes",
+    "version", "generator", "generator_version", "general", "paper", "title_block", "layers", "setup", "property",
+    "variants", "net", "footprint",
+    "gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_curve", "gr_text", "gr_text_box",
+    "dimension", "image", "point", "target", "barcode", "table",
+    "segment", "arc", "via", "zone", "group", "generated", "embedded_fonts", "embedded_files",
 })
 _FOOTPRINT_CHILDREN = frozenset({
-    "version", "generator", "generator_version", "layer", "tedit", "tstamp", "uuid", "at", "descr", "tags", "path",
+    "version", "generator", "generator_version", "locked", "placed", "layer", "tedit", "tstamp", "uuid", "at",
+    "descr", "tags", "property", "component_classes", "path", "sheetname", "sheetfile", "units",
     "autoplace_cost90", "autoplace_cost180", "solder_mask_margin", "solder_paste_margin", "solder_paste_ratio",
-    "clearance", "zone_connect", "thermal_width", "thermal_gap", "attr",
-    "property", "fp_text", "fp_text_box", "fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve",
-    "dimension", "pad", "zone", "group", "model", "net_tie_pad_groups", "private_layers",
-    "duplicate_pad_numbers_are_jumpers", "embedded_fonts", "embedded_files",
-    "locked", "placed", "sheetname", "sheetfile", "allow_soldermask_bridges",
-    "component_classes", "teardrops", "image", "table", "rule_area",
+    "solder_paste_margin_ratio", "clearance", "zone_connect", "thermal_width", "thermal_gap", "attr", "stackup",
+    "private_layers", "net_tie_pad_groups", "duplicate_pad_numbers_are_jumpers", "jumper_pad_groups",
+    "fp_text", "fp_text_box", "fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve",
+    "dimension", "image", "table", "barcode", "point", "pad", "zone", "group", "variant",
+    "embedded_fonts", "embedded_files", "model",
 })
-_FOOTPRINT_BARE = frozenset({"locked", "placed"})
+_FOOTPRINT_BARE = frozenset({"locked", "placed"})   # KiCad 6 / 7 bare flags; KiCad 8+ writes (locked yes) / (placed yes)
 _PAD_CHILDREN = frozenset({
-    "at", "size", "drill", "layers", "net", "uuid", "tstamp", "property",
-    "roundrect_rratio", "chamfer_ratio", "chamfer", "rect_delta", "die_length",
-    "solder_mask_margin", "solder_paste_margin", "solder_paste_margin_ratio", "solder_paste_ratio",
-    "clearance", "copper_clearance", "solder_mask_clearance", "solder_paste_clearance",
-    "zone_connect", "zone_layer_connections", "thermal_width", "thermal_gap",
-    "thermal_bridge_width", "thermal_bridge_angle", "pinfunction", "pintype",
-    "remove_unused_layers", "keep_end_layers", "options", "primitives",
-    "teardrops", "tenting", "locked", "padstack", "custom",
+    "at", "size", "rect_delta", "drill", "backdrill", "tertiary_drill", "front_post_machining", "back_post_machining",
+    "property", "layers", "remove_unused_layers", "keep_end_layers", "zone_layer_connections",
+    "roundrect_rratio", "chamfer_ratio", "chamfer", "net", "pinfunction", "pintype", "die_length", "die_delay",
+    "solder_mask_margin", "solder_paste_margin", "solder_paste_margin_ratio", "clearance", "zone_connect",
+    "thermal_width", "thermal_bridge_width", "thermal_bridge_angle", "thermal_gap",
+    "options", "primitives", "teardrops", "padstack", "tenting", "tstamp", "uuid",
 })
-_PAD_BARE = frozenset({"locked"})
+_PAD_BARE = frozenset({"locked"})   # KiCad 6 / 7 bare flag; KiCad 8+ writes no pad lock
 
 
 def load_pcb(path: str, data: bytes | None = None) -> Board:
