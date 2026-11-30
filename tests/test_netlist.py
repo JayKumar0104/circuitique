@@ -248,6 +248,10 @@ def test_review4_quoted_node_record_exits_2_end_to_end(tmp_path, capsys):
     '(export (version "E") (components (comp (ref "R1"))) (libraries (Library (logical "Device") (uri "x"))) (nets))',
     '(export (version "E") (Components (comp (ref "R1"))) (components (comp (ref "R1"))) (nets))',
     '(export (version "E") (components (comp (ref "R1"))) (nets (net (code "1") (name "A") (Node (ref "R1") (pin "1")))))',
+    '(export (version "E") (components (comp (ref "R1"))) (libparts (libpart (lib "Device") (part "R") (Unknown "x"))) (nets))',
+    '(export (version "E") (components (comp (ref "R1"))) (libparts (libpart (lib "Device") (part "R") (pins (Pin (num "1"))))) (nets))',
+    '(export (version "E") (components (comp (ref "R1"))) (libparts (libpart (lib "Device") (part "R")) (libpart (lib "Device") (part "R"))) (nets))',
+    '(export (version "E") (components (comp (ref "R1"))) (libraries (library (logical "Device") (uri "a")) (library (logical "Device") (uri "b"))) (nets))',
 ])
 def test_review5_unknown_or_case_variant_netlist_records_rejected(txt):
     with pytest.raises(LoadError):

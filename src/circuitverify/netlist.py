@@ -1,7 +1,7 @@
 """Read a KiCad s-expression netlist (.net, as written by `kicad-cli sch export netlist --format kicadsexpr`)."""
 from __future__ import annotations
 
-from .model import Design, LoadError, Part, decode_input, read_input
+from .model import Design, LibPart, LibPin, LoadError, Part, decode_input, read_input
 from .reader import NetRegistry, check_records, one, parse_nonneg_int, text
 from .sexp import ParseError, find, parse, uq
 
@@ -14,9 +14,26 @@ _COMP_CHILDREN = frozenset({
     "sheetpath", "tstamps", "tstamp", "units", "exclude_from_bom", "exclude_from_board", "dnp",
 })
 _LIBSOURCE_CHILDREN = frozenset({"lib", "part", "description", "docs", "aliases"})
+_LIBPART_CHILDREN = frozenset({"lib", "part", "description", "docs", "footprints", "fields", "aliases", "pins"})
+_LIBPIN_CHILDREN = frozenset({"num", "name", "type"})
+_LIBRARY_CHILDREN = frozenset({"logical", "uri"})
 _PROP_CHILDREN = frozenset({"name", "value"})
 _NET_CHILDREN = frozenset({"code", "name", "class", "node"})
 _NODE_CHILDREN = frozenset({"ref", "pin", "pinfunction", "pintype"})
+
+
+def _collect_field_descriptions(fields_sec, where: str, descs: list[str]) -> None:
+    check_records(fields_sec, f"{where} fields", frozenset({"field"}))
+    for fld in find(fields_sec, "field"):
+        if len(fld) not in (2, 3) or not isinstance(fld[1], list) or not fld[1] or fld[1][0] != "name":
+            raise LoadError(f"{where}: malformed (field ...): expected (field (name \"...\") [\"value\"])")
+        fname = text(fld, "name", f"{where} field", required=True)
+        if len(fld) == 3:
+            if not isinstance(fld[2], str):
+                raise LoadError(f"{where}: malformed {fname!r} field value")
+            fval = uq(fld[2])
+            if fname.lower() == "description" and fval and fval not in descs:
+                descs.append(fval)
 
 
 def load_netlist(path: str, data: bytes | None = None) -> Design:
@@ -51,9 +68,58 @@ def parse_netlist(text_: str) -> Design:
     libparts_sec = one(root, "libparts", "netlist")
     if libparts_sec is not None:
         check_records(libparts_sec, "netlist (libparts ...)", frozenset({"libpart"}))
+        for n, lp in enumerate(find(libparts_sec, "libpart"), 1):
+            where = f"libpart #{n}"
+            check_records(lp, where, _LIBPART_CHILDREN)
+            lp_lib = text(lp, "lib", where, required=True)
+            lp_part = text(lp, "part", where, required=True)
+            if not lp_lib or not lp_part:
+                raise LoadError(f"{where}: empty lib or part name")
+            where = f"libpart {lp_lib}:{lp_part}"
+            if (lp_lib, lp_part) in d.libparts:
+                raise LoadError(f"duplicate {where} in netlist")
+            lp_descs: list[str] = []
+            lp_desc = text(lp, "description", where)
+            if lp_desc:
+                lp_descs.append(lp_desc)
+            lp_fields = one(lp, "fields", where)
+            if lp_fields is not None:
+                _collect_field_descriptions(lp_fields, where, lp_descs)
+            lp_fps = one(lp, "footprints", where)
+            if lp_fps is not None:
+                check_records(lp_fps, f"{where} footprints", frozenset({"fp"}))
+            lp_aliases = one(lp, "aliases", where)
+            if lp_aliases is not None:
+                check_records(lp_aliases, f"{where} aliases", frozenset({"alias"}))
+            lp_pins_list: list[LibPin] = []
+            lp_pins_sec = one(lp, "pins", where)
+            if lp_pins_sec is not None:
+                check_records(lp_pins_sec, f"{where} pins", frozenset({"pin"}))
+                for pnode in find(lp_pins_sec, "pin"):
+                    pwhere = f"{where} pin"
+                    check_records(pnode, pwhere, _LIBPIN_CHILDREN)
+                    pnum = text(pnode, "num", pwhere, required=True)
+                    if pnum == "":
+                        raise LoadError(f"{pwhere}: empty pin number")
+                    pname = text(pnode, "name", pwhere) or ""
+                    ptype = text(pnode, "type", pwhere) or ""
+                    lp_pins_list.append(LibPin(pnum, pname, ptype))
+            d.libparts[(lp_lib, lp_part)] = LibPart(
+                lp_lib, lp_part, "; ".join(lp_descs) if lp_descs else None, tuple(lp_pins_list),
+            )
     libraries_sec = one(root, "libraries", "netlist")
     if libraries_sec is not None:
         check_records(libraries_sec, "netlist (libraries ...)", frozenset({"library"}))
+        for n, libnode in enumerate(find(libraries_sec, "library"), 1):
+            where = f"library #{n}"
+            check_records(libnode, where, _LIBRARY_CHILDREN)
+            logical = text(libnode, "logical", where, required=True)
+            uri = text(libnode, "uri", where, required=True)
+            if not logical:
+                raise LoadError(f"{where}: empty logical library name")
+            if logical in d.libraries:
+                raise LoadError(f"duplicate library {logical!r} in netlist")
+            d.libraries[logical] = uri
     comps = one(root, "components", "netlist")
     nets = one(root, "nets", "netlist")
     if comps is None or nets is None:
@@ -82,17 +148,7 @@ def parse_netlist(text_: str) -> Design:
                 descs.append(ls_desc)
         fields_sec = one(comp, "fields", f"component {ref}")
         if fields_sec is not None:
-            check_records(fields_sec, f"component {ref} fields", frozenset({"field"}))
-            for fld in find(fields_sec, "field"):
-                if len(fld) not in (2, 3) or not isinstance(fld[1], list) or not fld[1] or fld[1][0] != "name":
-                    raise LoadError(f"component {ref}: malformed (field ...): expected (field (name \"...\") [\"value\"])")
-                fname = text(fld, "name", f"component {ref} field", required=True)
-                if len(fld) == 3:
-                    if not isinstance(fld[2], str):
-                        raise LoadError(f"component {ref}: malformed {fname!r} field value")
-                    fval = uq(fld[2])
-                    if fname.lower() == "description" and fval and fval not in descs:
-                        descs.append(fval)
+            _collect_field_descriptions(fields_sec, f"component {ref}", descs)
         for prop in find(comp, "property"):
             check_records(prop, f"component {ref} property", _PROP_CHILDREN)
             pname = text(prop, "name", f"component {ref} property", required=True)
@@ -122,12 +178,14 @@ def parse_netlist(text_: str) -> Design:
             check_records(node, f"node in net {name!r}", _NODE_CHILDREN)
             ref = text(node, "ref", f"node in net {name!r}", required=True)
             pin = text(node, "pin", f"node in net {name!r}", required=True)
-            text(node, "pinfunction", f"node in net {name!r}")
-            text(node, "pintype", f"node in net {name!r}")
+            pfunc = text(node, "pinfunction", f"node in net {name!r}")
+            ptype = text(node, "pintype", f"node in net {name!r}")
             if ref not in d.parts:
                 raise LoadError(f"net {name!r} has a node on {ref}.{pin}, but {ref} is not a declared component")
             if pin == "":
                 raise LoadError(f"net {name!r}: node on {ref} has an empty pin number")
+            if pfunc or ptype:
+                d.pin_meta.setdefault((ref, pin), (pfunc or "", ptype or ""))
             if d.pins.get((ref, pin)) == name:
                 continue   # the same node listed twice in one net (e.g. stacked pins with one number)
             if (ref, pin) in d.pins:

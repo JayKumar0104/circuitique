@@ -4,7 +4,7 @@ import copy
 import pytest
 
 from circuitverify.check import check_board, check_design
-from circuitverify.model import norm_net
+from circuitverify.model import LibPart, LibPin, norm_net
 from circuitverify.values import values_equal
 from circuitverify.mutate import (BOARD_OPERATORS, NETLIST_OPERATORS, change_value, evaluate, generate, run_mutation,
                                   summarise)
@@ -350,6 +350,26 @@ def test_skipped_pads_are_reported():
 
 # ---- Review A9: genuine / equivalent / invalid classification and the meaningful score
 
+_STOCK_DESC = {
+    "R": "Resistor", "R_Small": "Resistor, small symbol",
+    "R_US": "Resistor, US symbol", "R_Small_US": "Resistor, small US symbol",
+    "C": "Unpolarized capacitor", "C_Small": "Unpolarized capacitor, small symbol",
+    "L": "Inductor", "L_Small": "Inductor, small symbol",
+    "FerriteBead": "Ferrite bead", "FerriteBead_Small": "Ferrite bead, small symbol",
+}
+
+
+def _set_stock_symbol(design, ref, lib, part):
+    """Attach a consistent stock KiCad libsource, (libraries ...) URI, and (libparts ...) entry to ``ref``."""
+    design.parts[ref].lib = lib
+    design.parts[ref].libpart = part
+    if lib == "Device" and part in _STOCK_DESC:
+        design.libraries[lib] = "${KICAD10_SYMBOL_DIR}/Device.kicad_sym"
+        design.libparts[(lib, part)] = LibPart(
+            lib, part, _STOCK_DESC[part], (LibPin("1", "", "passive"), LibPin("2", "", "passive")),
+        )
+
+
 def _cls(design, board, op, pred):
     ms = [m for m in generate(design, board, seed=0, cap=1000) if m.operator == op and pred(m)]
     assert ms
@@ -358,7 +378,7 @@ def _cls(design, board, op, pred):
 
 def test_symmetric_two_terminal_pin_swap_is_equivalent_and_a_connector_swap_is_genuine():
     d = NL.clone()
-    d.parts["R1"].lib, d.parts["R1"].libpart = "Device", "R"
+    _set_stock_symbol(d, "R1", "Device", "R")
     r1 = _cls(d, BD, "pin_swap", lambda m: "R1.1" in m.description and "R1.2" in m.description)
     assert [m.classification for m in r1] == ["equivalent"] and "two-terminal" in r1[0].reason
     j1 = _cls(d, BD, "pin_swap", lambda m: "J1.1" in m.description and "J1.2" in m.description)
@@ -379,14 +399,14 @@ def test_unchanged_model_is_invalid():
 
 def test_board_swap_on_a_two_terminal_part_is_equivalent():
     d = NL.clone()
-    d.parts["R1"].lib, d.parts["R1"].libpart = "Device", "R"
+    _set_stock_symbol(d, "R1", "Device", "R")
     ms = _cls(d, BD, "pad_swap", lambda m: m.description.startswith("board pads R1."))
     assert all(m.classification == "equivalent" for m in ms)
 
 
 def test_meaningful_score_excludes_equivalent_and_lists_them_by_name():
     d = NL.clone()
-    d.parts["R1"].lib, d.parts["R1"].libpart = "Device", "R"
+    _set_stock_symbol(d, "R1", "Device", "R")
     s = summarise(run_mutation(SP, d, BD, seed=0, cap=1000))
     assert s["equivalent"] and all({"id", "description", "reason", "detected"} <= set(e) for e in s["equivalent"])
     assert s["all_total"] > s["total"] and s["detected"] <= s["total"]
@@ -490,7 +510,7 @@ def test_u1_pad_swap_is_genuine_and_detected_by_pad_parity():
 def test_resistor_swap_is_equivalent_regardless_of_detection_and_listed_as_flagged():
     d = parse_netlist(make_net({"R1": ("1k", "R"), "R2": ("1k", "R")}, {"A": [("R1", "1"), ("R2", "1")], "B": [("R1", "2"), ("R2", "2")]}))
     for r in ("R1", "R2"):
-        d.parts[r].lib, d.parts[r].libpart = "Device", "R"
+        _set_stock_symbol(d, r, "Device", "R")
     sp = parse_spec({"nets": {"A": ["R1.1", "R2.1"], "B": ["R1.2", "R2.2"]}})
     s = summarise(run_mutation(sp, d, None, seed=0, cap=100))
     swaps = [e for e in s["equivalent"] if e["id"].startswith("pin_swap")]
@@ -506,8 +526,8 @@ def test_polarised_capacitor_swap_is_genuine():
     d = parse_netlist(make_net({"C1": ("10u", "Capacitor_THT:CP_Radial_D5.0mm_P2.00mm"), "C2": ("100n", "Capacitor_SMD:C_0603_1608Metric"),
                                 "R1": ("1k", "R")}, {"A": [("C1", "1"), ("C2", "1"), ("R1", "1")], "B": [("C1", "2"), ("C2", "2"), ("R1", "2")]}))
     d.parts["C1"].lib, d.parts["C1"].libpart = "Device", "C_Polarized"
-    d.parts["C2"].lib, d.parts["C2"].libpart = "Device", "C"
-    d.parts["R1"].lib, d.parts["R1"].libpart = "Device", "R"
+    _set_stock_symbol(d, "C2", "Device", "C")
+    _set_stock_symbol(d, "R1", "Device", "R")
     ms = {m.description: m.classification for m in generate(d, None, seed=0, cap=100) if m.operator == "pin_swap"}
     assert any("C1." in k and v == "genuine" for k, v in ms.items())
     assert any("C2." in k and v == "equivalent" for k, v in ms.items())
@@ -669,7 +689,7 @@ def test_missing_or_conflicting_polarity_evidence_prefers_genuine():
 ])
 def test_diodes_leds_ics_connectors_never_equivalent_while_two_terminal_r_l_fb_are(ref, lib, part, want):
     d = parse_netlist(make_net({ref: ("val", "L:F")}, {"A": [(ref, "1")], "B": [(ref, "2")]}))
-    d.parts[ref].lib, d.parts[ref].libpart = lib, part
+    _set_stock_symbol(d, ref, lib, part)
     b = parse_pcb(f'(kicad_pcb (footprint "L:F" (property "Reference" "{ref}") '
                   '(pad "1" smd rect (net "A")) (pad "2" smd rect (net "B"))))')
     swaps = [m for m in generate(d, b) if m.operator in ("pin_swap", "pad_swap")]
@@ -768,6 +788,9 @@ def test_diode_or_led_footprint_on_r_ref_is_genuine_while_device_r_stays_equival
     d_r = parse_netlist(
         '(export (version "E") (components '
         '(comp (ref "R1") (value "10k") (footprint "Resistor_SMD:R_0603_1608Metric") (libsource (lib "Device") (part "R")))) '
+        '(libparts (libpart (lib "Device") (part "R") (description "Resistor") '
+        '(pins (pin (num "1") (name "") (type "passive")) (pin (num "2") (name "") (type "passive"))))) '
+        '(libraries (library (logical "Device") (uri "${KICAD10_SYMBOL_DIR}/Device.kicad_sym"))) '
         '(nets (net (code "1") (name "A") (node (ref "R1") (pin "1"))) '
         '(net (code "2") (name "B") (node (ref "R1") (pin "2")))))'
     )
@@ -784,15 +807,22 @@ def test_diode_or_led_footprint_on_r_ref_is_genuine_while_device_r_stays_equival
 
 # ---- Review 4 Class 4: positive-only equivalence allow-list, spec symmetric, compare_net_names
 
-def _net_with_symbol(ref, val, fp, lib, libpart, nets, desc=""):
+def _net_with_symbol(ref, val, fp, lib, libpart, nets, desc="", stock_meta=False):
     desc_sexp = f' (description "{desc}")' if desc else ""
     ls = f' (libsource (lib "{lib}") (part "{libpart}"){desc_sexp})' if (lib or libpart) else ""
+    meta_sec = ""
+    if stock_meta and lib == "Device" and libpart in _STOCK_DESC:
+        meta_sec = (
+            f' (libparts (libpart (lib "{lib}") (part "{libpart}") (description "{_STOCK_DESC[libpart]}") '
+            f'(pins (pin (num "1") (name "") (type "passive")) (pin (num "2") (name "") (type "passive")))))'
+            f' (libraries (library (logical "{lib}") (uri "${{KICAD10_SYMBOL_DIR}}/Device.kicad_sym")))'
+        )
     net_parts = []
     for i, (n, pins) in enumerate(nets.items(), 1):
         nodes = " ".join(f'(node (ref "{r}") (pin "{p}"))' for r, p in pins)
         net_parts.append(f'(net (code "{i}") (name "{n}") {nodes})')
     return (
-        f'(export (version "E") (components (comp (ref "{ref}") (value "{val}") (footprint "{fp}"){ls})) '
+        f'(export (version "E") (components (comp (ref "{ref}") (value "{val}") (footprint "{fp}"){ls})){meta_sec} '
         f'(nets {" ".join(net_parts)}))'
     )
 
@@ -828,7 +858,7 @@ def test_review4_solar_cell_under_r1_is_genuine_and_counted_in_score():
 ])
 def test_review4_stock_nonpolar_allowlist_is_equivalent(lib, part):
     d = parse_netlist(_net_with_symbol(
-        "R1", "10k", "Custom:TwoPin", lib, part, {"A": [("R1", "1")], "B": [("R1", "2")]},
+        "R1", "10k", "Custom:TwoPin", lib, part, {"A": [("R1", "1")], "B": [("R1", "2")]}, stock_meta=True,
     ))
     b = parse_pcb(
         '(kicad_pcb (footprint "Custom:TwoPin" (property "Reference" "R1") '
@@ -875,6 +905,7 @@ def test_review4_spec_symmetric_true_and_false_override_rules():
 def test_review4_compare_net_names_makes_singleton_net_swap_genuine_even_for_device_r():
     d = parse_netlist(_net_with_symbol(
         "R1", "10k", "Resistor_SMD:R_0603_1608Metric", "Device", "R", {"A": [("R1", "1")], "B": [("R1", "2")]},
+        stock_meta=True,
     ))
     b = parse_pcb(
         '(kicad_pcb (footprint "Resistor_SMD:R_0603_1608Metric" (property "Reference" "R1") '
@@ -894,6 +925,9 @@ def test_review4_compare_net_names_makes_singleton_net_swap_genuine_even_for_dev
         '(export (version "E") (components '
         '(comp (ref "R1") (value "10k") (footprint "Resistor_SMD:R_0603_1608Metric") (libsource (lib "Device") (part "R"))) '
         '(comp (ref "R2") (value "10k") (footprint "Resistor_SMD:R_0603_1608Metric") (libsource (lib "Device") (part "R")))) '
+        '(libparts (libpart (lib "Device") (part "R") (description "Resistor") '
+        '(pins (pin (num "1") (name "") (type "passive")) (pin (num "2") (name "") (type "passive"))))) '
+        '(libraries (library (logical "Device") (uri "${KICAD10_SYMBOL_DIR}/Device.kicad_sym"))) '
         '(nets (net (code "1") (name "A") (node (ref "R1") (pin "1")) (node (ref "R2") (pin "1"))) '
         '(net (code "2") (name "B") (node (ref "R1") (pin "2")) (node (ref "R2") (pin "2")))))'
     )
@@ -998,6 +1032,145 @@ def test_review4_divergent_mutant_classified_invalid_and_excluded_from_score():
                meta={"pin": ("U1", "1"), "src_net": "A"})
     cls, reason = classify_mutant(d, None, m)
     assert cls == "invalid" and reason
+
+
+# ---- Review 5 Defect 3: equivalence requires consistent positive evidence (libraries + libparts + footprints + spec)
+
+def _full_two_pin_net(
+    ref="U1",
+    lib="Device",
+    part="C",
+    fp="Capacitor_SMD:C_0603_1608Metric",
+    val="10uF",
+    lib_uri="${KICAD10_SYMBOL_DIR}/Device.kicad_sym",
+    lp_desc="Unpolarized capacitor",
+    lp_pins=(("1", "", "passive"), ("2", "", "passive")),
+    include_libparts=True,
+    include_libraries=True,
+    node_pinfuncs=None,
+    node_pintypes=None,
+):
+    parts_sec = (
+        f'(components '
+        f'(comp (ref "{ref}") (value "{val}") (footprint "{fp}") (libsource (lib "{lib}") (part "{part}"))) '
+        f'(comp (ref "J1") (value "Conn_01x02") (footprint "Connector_PinHeader:PinHeader_1x02") '
+        f'(libsource (lib "Connector_Generic") (part "Conn_01x02"))))'
+    )
+    lp_sec = ""
+    if include_libparts:
+        pins_s = " ".join(
+            f'(pin (num "{num}") (name "{name}") (type "{ptype}"))'
+            for num, name, ptype in lp_pins
+        )
+        desc_s = f' (description "{lp_desc}")' if lp_desc is not None else ""
+        lp_sec = f' (libparts (libpart (lib "{lib}") (part "{part}"){desc_s} (pins {pins_s})))'
+    libs_sec = ""
+    if include_libraries:
+        libs_sec = f' (libraries (library (logical "{lib}") (uri "{lib_uri}")))'
+
+    def _node(r, p):
+        extra = ""
+        if r == ref and node_pinfuncs and p in node_pinfuncs:
+            extra += f' (pinfunction "{node_pinfuncs[p]}")'
+        if r == ref and node_pintypes and p in node_pintypes:
+            extra += f' (pintype "{node_pintypes[p]}")'
+        return f'(node (ref "{r}") (pin "{p}"){extra})'
+
+    nets_sec = (
+        f'(nets '
+        f'(net (code "1") (name "A") {_node(ref, "1")} (node (ref "J1") (pin "1"))) '
+        f'(net (code "2") (name "B") {_node(ref, "2")} (node (ref "J1") (pin "2"))))'
+    )
+    return f'(export (version "E") {parts_sec}{lp_sec}{libs_sec} {nets_sec})'
+
+
+def _full_two_pin_board(ref="U1", fp="Capacitor_SMD:C_0603_1608Metric"):
+    return parse_pcb(
+        f'(kicad_pcb (version 20260206) (generator "pcbnew") '
+        f'(footprint "{fp}" (property "Reference" "{ref}") '
+        f'(pad "1" smd rect (net "A")) (pad "2" smd rect (net "B"))) '
+        f'(footprint "Connector_PinHeader:PinHeader_1x02" (property "Reference" "J1") '
+        f'(pad "1" thru_hole circle (net "A")) (pad "2" thru_hole circle (net "B"))))'
+    )
+
+
+def test_review5_reported_project_local_device_c_polarized_is_genuine():
+    """Codex review 5 defect 3: U1 with Device:C mapped to project-local library + libparts Polarized capacitor & +/- pins."""
+    d = parse_netlist(_full_two_pin_net(
+        ref="U1",
+        lib="Device",
+        part="C",
+        lib_uri="${KIPRJMOD}/Device.kicad_sym",
+        lp_desc="Polarized capacitor",
+        lp_pins=(("1", "+", "passive"), ("2", "\u2212", "passive")),
+    ))
+    b = _full_two_pin_board(ref="U1")
+    sp = parse_spec({"nets": {"A": ["U1.1", "J1.1"], "B": ["U1.2", "J1.2"]}})
+    r = run_mutation(sp, d, b, seed=0, cap=100)
+    assert r["baseline_clean"]
+    swaps = [m for m in r["mutants"] if m["operator"] in ("pin_swap", "pad_swap") and "U1." in m["description"]]
+    assert len(swaps) == 2
+    assert all(m["classification"] == "genuine" and m["detected"] and m["reason"] for m in swaps)
+    assert summarise(r)["equivalent"] == []
+
+
+@pytest.mark.parametrize("case,kwargs,board_fp", [
+    # Description only in libparts contradicts non-polar
+    ("desc_only_polarized", {"lp_desc": "Polarized capacitor"}, None),
+    ("desc_only_electrolytic", {"lp_desc": "Electrolytic capacitor"}, None),
+    ("desc_only_tantalum", {"lp_desc": "Tantalum capacitor"}, None),
+    ("desc_only_diode", {"lp_desc": "Schottky diode"}, None),
+    ("desc_missing", {"lp_desc": None}, None),
+    # Pin names only in libparts contradict symmetric passive
+    ("pin_names_plus_ascii_minus", {"lp_pins": (("1", "+", "passive"), ("2", "-", "passive"))}, None),
+    ("pin_names_plus_unicode_minus", {"lp_pins": (("1", "+", "passive"), ("2", "\u2212", "passive"))}, None),
+    ("pin_names_anode_cathode", {"lp_pins": (("1", "A", "passive"), ("2", "K", "passive"))}, None),
+    ("pin_names_asymmetric", {"lp_pins": (("1", "Pin_1", "passive"), ("2", "Pin_2", "passive"))}, None),
+    # Pin types only in libparts contradict passive
+    ("pin_types_input_output", {"lp_pins": (("1", "", "input"), ("2", "", "output"))}, None),
+    # Pin count only in libparts (3-pin symbol even though only 2 pins appear in nets)
+    ("pin_count_three", {"lp_pins": (("1", "", "passive"), ("2", "", "passive"), ("3", "", "passive"))}, None),
+    ("pin_count_zero", {"lp_pins": ()}, None),
+    # Node-level pinfunction / pintype contradicts
+    ("node_pinfunction_polar", {"node_pinfuncs": {"1": "+", "2": "-"}}, None),
+    ("node_pintype_power", {"node_pintypes": {"1": "power_in", "2": "passive"}}, None),
+    # Project-local library mapping alone (even with clean libparts)
+    ("project_local_lib_uri", {"lib_uri": "${KIPRJMOD}/Device.kicad_sym"}, None),
+    ("relative_lib_uri", {"lib_uri": "./libs/Device.kicad_sym"}, None),
+    ("missing_libraries_section", {"include_libraries": False}, None),
+    # Missing libparts section
+    ("missing_libparts_section", {"include_libparts": False}, None),
+    # Polarised footprint on board only
+    ("polarised_board_footprint", {"fp": ""}, "Capacitor_THT:CP_Radial_D5.0mm_P2.00mm"),
+    # Polarised footprint on netlist and board
+    ("polarised_netlist_footprint", {"fp": "Capacitor_THT:CP_Radial_D5.0mm_P2.00mm"}, "Capacitor_THT:CP_Radial_D5.0mm_P2.00mm"),
+])
+def test_review5_missing_or_contradictory_evidence_makes_swap_genuine(case, kwargs, board_fp):
+    d = parse_netlist(_full_two_pin_net(**kwargs))
+    b = _full_two_pin_board(fp=board_fp or kwargs.get("fp") or "Capacitor_SMD:C_0603_1608Metric")
+    sp = parse_spec({"nets": {"A": ["U1.1", "J1.1"], "B": ["U1.2", "J1.2"]}})
+    swaps = [m for m in generate(d, b, seed=0, cap=100, spec=sp) if m.operator in ("pin_swap", "pad_swap") and "U1." in m.description]
+    assert len(swaps) == 2, case
+    assert all(m.classification == "genuine" and m.reason for m in swaps), (case, [(m.classification, m.reason) for m in swaps])
+
+
+def test_review5_consistent_stock_device_entry_remains_equivalent():
+    d = parse_netlist(_full_two_pin_net(
+        ref="C1",
+        lib="Device",
+        part="C",
+        fp="Capacitor_SMD:C_0603_1608Metric",
+        val="100nF",
+        lib_uri="${KICAD10_SYMBOL_DIR}/Device.kicad_sym",
+        lp_desc="Unpolarized capacitor",
+        lp_pins=(("1", "", "passive"), ("2", "", "passive")),
+    ))
+    b = _full_two_pin_board(ref="C1")
+    sp = parse_spec({"nets": {"A": ["C1.1", "J1.1"], "B": ["C1.2", "J1.2"]}})
+    swaps = [m for m in generate(d, b, seed=0, cap=100, spec=sp) if m.operator in ("pin_swap", "pad_swap") and "C1." in m.description]
+    assert len(swaps) == 2
+    assert all(m.classification == "equivalent" for m in swaps)
+
 
 
 # ---- Review 4 Class 6: generated mutations stay within supported input constraints
