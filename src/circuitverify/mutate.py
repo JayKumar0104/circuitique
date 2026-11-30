@@ -1081,7 +1081,10 @@ def _board_pad_exclusion(spec: Spec, design: Design, k) -> str:
     """Which exclusion applies to the uncompared board pad ``k`` (see ``_board_uncompared``)."""
     r, num = k
     if r not in design.parts:
-        return f"{r} is a board-only footprint (not in the netlist), so its pads are not compared with the netlist"
+        why = f"{r} is a board-only footprint (not in the netlist), so its pads are not compared with the netlist"
+        g = None if r in spec.parts else _first_glob(spec.ignore_parts, r)
+        return (f"{why}, and it is not named by the specification and matches ignore_parts {g!r}, so the board check "
+                f"does not report it as an extra footprint" if g else why)
     if r not in spec.parts and _first_glob(spec.ignore_parts, r):
         return _part_exclusion(spec, r)
     return f"{r}.{num} matches ignore_pins {_first_glob(spec.ignore_pins, f'{r}.{num}')!r}"
@@ -1111,12 +1114,15 @@ def _scope_exclusions(design: Design, board: Board | None, m: Mutant, spec: Spec
             why = _part_exclusion(spec, r)
             if choice is not None and not choice.get("outside", True):
                 occ = choice.get("occupied_outside") or []
-                if occ:
+                if choice.get("exhausted"):
+                    why += (f"; every candidate reference the part_added operator may generate "
+                            f"({', '.join(_ADD_PREFIXES)}<k>[_n], {len(_ADD_PREFIXES) * _ADD_SUFFIXES} in all) was "
+                            f"already used by the netlist, the specification or the board, so the fallback reference "
+                            f"{r} was taken")
+                elif occ:
                     why += (f"; no candidate reference outside ignore_parts was free ({', '.join(occ)} "
                             f"{'is' if len(occ) == 1 else 'are'} already used by the netlist, the specification or the "
                             f"board), so the first free candidate was taken")
-                elif choice.get("exhausted"):
-                    why += "; every candidate reference was already in use, so a fallback reference was taken"
                 else:
                     why += (f"; every candidate reference the part_added operator may generate "
                             f"({', '.join(_ADD_PREFIXES)}<k>[_n]) matches ignore_parts {list(spec.ignore_parts)!r}")
@@ -1164,8 +1170,14 @@ def _scope_exclusions(design: Design, board: Board | None, m: Mutant, spec: Spec
     elif m.board is not None and board is not None:
         for r in sorted(set(board.footprints) - set(m.board.footprints)):
             if r not in design.parts:
-                out.append(f"removed footprint {r}: a board-only footprint with no pad carrying a net, which the board "
-                           f"check does not report")
+                g = None if r in spec.parts else _first_glob(spec.ignore_parts, r)
+                if g:
+                    out.append(f"removed footprint {r}: a board-only footprint (not in the netlist) that is not named by "
+                               f"the specification and matches ignore_parts {g!r}, so the board check does not report "
+                               f"it")
+                else:
+                    out.append(f"removed footprint {r}: a board-only footprint with no pad carrying a net, which the "
+                               f"board check does not report")
             else:
                 out.append(f"removed footprint {r}: {_part_exclusion(spec, r)}, so its footprint and pads are not "
                            f"compared")

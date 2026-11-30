@@ -79,8 +79,8 @@ MUTATION_SCOPE = ("The mutation score applies only to the operators listed above
                   "be detected by construction; each is listed with its reason and left out of the score, and a large ignored "
                   "count means the specification or options leave that much unchecked. "
                   "A part_added mutant adds a part whose reference is chosen so that it does not match ignore_parts (it is "
-                  "ignored if every free candidate reference matches; candidates outside ignore_parts that are already used are "
-                  "skipped); it is detected by that new reference alone (extra_part), and "
+                  "ignored if every free candidate reference matches, or if every candidate is already used and the fallback "
+                  "reference matches; candidates outside ignore_parts that are already used are skipped); it is detected by that new reference alone (extra_part), and "
                   "its bridging connection is not examined.")
 
 
