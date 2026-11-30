@@ -107,8 +107,8 @@ NETLIST_COMP_CONFLICTS = [
     ('(value "C_*")', '(value "C_* CP_*")'),
     ('"Capacitor_SMD:C_0603_1608Metric")', '"Capacitor_SMD:CP_Elec_4x5.4")'),             # fields/Footprint
     ('"Capacitor_SMD:C_0603_1608Metric")', '"Capacitor_SMD:C_0805_2012Metric")'),         # fields/Footprint, disagrees
-    ('(datasheet "~")', '(datasheet "tantalum_chip.pdf")'),
-    ('(name "Datasheet") "~")', '(name "Datasheet") "electrolytic.pdf")'),
+    ('(datasheet "~")', '(datasheet "tantalum_chip_datasheet")'),
+    ('(name "Datasheet") "~")', '(name "Datasheet") "electrolytic_datasheet")'),
     ('(fields', '(fields\n\t\t\t\t(field\n\t\t\t\t\t(name "Polarity") "marked")'),          # user field
     ('(property', '(property\n\t\t\t\t(name "ki_description")\n\t\t\t\t(value "Polarized capacitor"))\n\t\t\t(property'),
     ('(property', '(property\n\t\t\t\t(name "ki_description")\n\t\t\t\t(value "Capacitor"))\n\t\t\t(property'),
@@ -135,8 +135,8 @@ LIBPART_CONFLICTS = [
     ('(name "Value") "C")', '(name "Value") "C_Polarized")'),
     ('(name "Value") "C")', '(name "Value") "C2")'),                                     # not the symbol name
     ('(name "Footprint")\n\t\t\t\t)', '(name "Footprint") "Capacitor_SMD:CP_Elec_4x5.4")'),
-    ('(name "Datasheet")\n\t\t\t\t)', '(name "Datasheet") "tantalum.pdf")'),
-    ('(description "Unpolarized capacitor")', '(description "Unpolarized capacitor")\n\t\t\t(docs "electrolytic.pdf")'),
+    ('(name "Datasheet")\n\t\t\t\t)', '(name "Datasheet") "tantalum_datasheet")'),
+    ('(description "Unpolarized capacitor")', '(description "Unpolarized capacitor")\n\t\t\t(docs "electrolytic_datasheet")'),
     ('(fields', '(fields\n\t\t\t\t(field\n\t\t\t\t\t(name "Polarity") "anode marked")'),
 ]
 
@@ -153,7 +153,7 @@ def test_one_conflicting_libpart_copy_makes_every_device_c_swap_genuine(old, new
 BOARD_CONFLICTS = [
     ('(property "Description" ""', '(property "Description" "Polarized capacitor"'),
     ('(property "Description" ""', '(property "Description" "Capacitor"'),                     # disagrees
-    ('(property "Datasheet" ""', '(property "Datasheet" "tantalum.pdf"'),
+    ('(property "Datasheet" ""', '(property "Datasheet" "tantalum_datasheet"'),
     ('(property "KiLib_Generator" "SMD_2terminal_chip_molded"', '(property "KiLib_Generator" "CP_Elec"'),
     ('(attr smd)', '(attr smd)\n\t\t(property "Footprint" "Capacitor_SMD:C_0805_2012Metric")'),  # disagrees
     ('(attr smd)', '(attr smd)\n\t\t(property "Polarity" "marked")'),
