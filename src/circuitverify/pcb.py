@@ -6,7 +6,7 @@ comes from ``(property "Reference" ...)`` (KiCad 8+) or ``(fp_text reference ...
 """
 from __future__ import annotations
 
-from .model import Board, LoadError, decode_input, read_input, short_repr
+from .model import Board, LoadError, decode_input, metadata_entry, read_input, short_repr
 from .reader import NetRegistry, check_records, one, parse_nonneg_int, text as field_text
 from .sexp import ParseError, find, is_quoted, parse, uq
 
@@ -55,21 +55,30 @@ def load_pcb(path: str, data: bytes | None = None) -> Board:
 
 
 def _footprint_meta(fp, where):
-    """Extract (ref, value_or_None, description_or_None) from footprint property / fp_text records."""
+    """Extract (ref, value_or_None, description_or_None, evidence) from footprint property / fp_text records.
+
+    ``evidence`` holds EVERY metadata copy except the Reference, as (source, kind, text) (see ``metadata_entry``).
+    """
     refs = []
     vals = []
     descs = []
+    ev = []
     for p in find(fp, "property"):
         if len(p) < 3 or not isinstance(p[1], str) or not isinstance(p[2], str):
             raise LoadError(f"{where}: malformed (property ...): expected name and value text tokens")
-        kind = uq(p[1]).lower()
+        name = uq(p[1])
+        kind = name.lower()
         val = uq(p[2])
         if kind == "reference":
             refs.append(val)
-        elif kind == "value" and val and val not in vals:
+            continue
+        if kind == "value" and val and val not in vals:
             vals.append(val)
         elif kind == "description" and val and val not in descs:
             descs.append(val)
+        entry = metadata_entry("board property", name, val)
+        if entry is not None:
+            ev.append(entry)
     for t in find(fp, "fp_text"):
         if len(t) < 3 or not isinstance(t[1], str) or not isinstance(t[2], str):
             raise LoadError(f"{where}: malformed (fp_text ...): expected kind and text tokens")
@@ -77,11 +86,17 @@ def _footprint_meta(fp, where):
         val = uq(t[2])
         if kind == "reference":
             refs.append(val)
-        elif kind == "value" and val and val not in vals:
-            vals.append(val)
+        elif kind == "value":
+            if val and val not in vals:
+                vals.append(val)
+            if val:
+                ev.append(("board fp_text value", "value", val))
+        elif val:
+            ev.append((f"board fp_text {kind}", "text", val))
     if len(refs) > 1:
         raise LoadError(f"{where}: more than one Reference ({', '.join(map(repr, refs))})")
-    return (refs[0] if refs else None), ("; ".join(vals) if vals else None), ("; ".join(descs) if descs else None)
+    return ((refs[0] if refs else None), ("; ".join(vals) if vals else None), ("; ".join(descs) if descs else None),
+            ev)
 
 
 def _net_table(root, net_reg: NetRegistry):
@@ -163,7 +178,7 @@ def parse_pcb(text: str) -> Board:
         if len(fp) < 2 or not isinstance(fp[1], str):
             raise LoadError(f"{where}: missing or malformed footprint name")
         check_records(fp, where, _FOOTPRINT_CHILDREN, start=2, allowed_bare=_FOOTPRINT_BARE)
-        ref, fval, fdesc = _footprint_meta(fp, where)
+        ref, fval, fdesc, fev = _footprint_meta(fp, where)
         if ref is None or ref == "":
             raise LoadError(f"{where}: footprint without a Reference")
         where = f"footprint {ref}"
@@ -177,9 +192,12 @@ def parse_pcb(text: str) -> Board:
         fdescr = field_text(fp, "descr", where)
         if fdescr:
             b.descr[ref] = fdescr
+            fev.append(("board descr", "text", fdescr))
         ftags = field_text(fp, "tags", where)
         if ftags:
             b.tags[ref] = ftags
+            fev.append(("board tags", "text", ftags))
+        b.evidence[ref] = tuple(fev)
         for pad in find(fp, "pad"):
             if len(pad) < 4 or not isinstance(pad[1], str):
                 raise LoadError(f"{where}: malformed (pad ...): expected (pad NUMBER TYPE SHAPE ...)")
