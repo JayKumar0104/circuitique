@@ -1,16 +1,13 @@
-"""Review 7: exact-text values, fail-safe polarity classification, out-of-scope mutants, added-part references."""
+"""Review 7 (B): out-of-scope mutants of every operator are listed as ignored; added parts avoid ignore_parts."""
 import json
 
 import pytest
 
-from circuitverify.check import check_design
-from circuitverify.cli import main
-from circuitverify.mutate import change_value, generate, netlist_mutants, run_mutation, summarise
+from circuitverify.mutate import netlist_mutants, run_mutation, summarise
 from circuitverify.netlist import parse_netlist
 from circuitverify.pcb import parse_pcb
 from circuitverify.report import MUTATION_SCOPE, mutate_report, mutate_text
 from circuitverify.spec import parse_spec
-from circuitverify.values import normalise_quantity, values_equal
 
 LIB_URI = "${KICAD10_SYMBOL_DIR}/Device.kicad_sym"
 
