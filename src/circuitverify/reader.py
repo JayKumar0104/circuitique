@@ -39,10 +39,10 @@ def atom(x, where):
     return x
 
 
-def check_records(node, where: str, allowed_heads=None, *, start: int = 1, allowed_bare=frozenset()) -> None:
+def check_records(node, where: str, allowed_heads, *, start: int = 1, allowed_bare=frozenset()) -> None:
     """Validate every child item of ``node[start:]`` so no record can silently disappear.
 
-    Every list child must be non-empty with an unquoted keyword head (in ``allowed_heads`` when provided);
+    Every list child must be non-empty with an unquoted keyword head in ``allowed_heads`` (exact, case-sensitive);
     any bare atom must be unquoted and in ``allowed_bare``.
     """
     for item in node[start:]:
@@ -52,7 +52,7 @@ def check_records(node, where: str, allowed_heads=None, *, start: int = 1, allow
             head = item[0]
             if not isinstance(head, str) or is_quoted(head):
                 raise LoadError(f"{where}: record keyword {head!r} must be an unquoted identifier")
-            if allowed_heads is not None and head not in allowed_heads:
+            if head not in allowed_heads:
                 raise LoadError(f"{where}: unrecognised record ({head} ...)")
         else:
             if is_quoted(item) or item not in allowed_bare:

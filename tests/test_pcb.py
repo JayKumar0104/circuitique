@@ -412,3 +412,63 @@ def test_review4_quoted_pad_in_board_exits_2_end_to_end(tmp_path, capsys):
     b.write_text('(kicad_pcb (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net "A")) ("pad" "2" smd rect (net "B"))))')
     assert main(["check", str(s), str(n), "--pcb", str(b)]) == 2
     assert "error:" in capsys.readouterr().err
+
+
+# ---- Review 5 Defect 1: board root allow-list (exact, case-sensitive)
+
+@pytest.mark.parametrize("bad_rec,expected_name", [
+    ('(Footprint "L:F" (property "Reference" "R999") (pad "1" smd rect (net "GND")))', "Footprint"),
+    ('(FOOTPRINT "L:F" (property "Reference" "R999") (pad "1" smd rect (net "GND")))', "FOOTPRINT"),
+    ('(Net 1 "A")', "Net"),
+    ('(NET 1 "A")', "NET"),
+    ('(Version 20260206)', "Version"),
+    ('(unknown_board_record "x")', "unknown_board_record"),
+    ('(fp "L:F")', "fp"),
+])
+def test_review5_unknown_or_case_variant_board_root_records_rejected(bad_rec, expected_name):
+    txt = f'(kicad_pcb (version 20260206) (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net "A"))) {bad_rec})'
+    with pytest.raises(LoadError, match=expected_name):
+        parse_pcb(txt)
+
+
+def test_review5_capitalized_footprint_in_bundled_board_exits_2(tmp_path, capsys):
+    """Codex review 5 defect 1: appending (Footprint ...) inside the bundled board root must exit 2, never PASS."""
+    from circuitverify.cli import main
+    ex_dir = os.path.dirname(EXAMPLE)
+    spec = os.path.join(ex_dir, "spec.yaml")
+    net = os.path.join(ex_dir, "opamp_buffer.net")
+    raw_pcb = open(EXAMPLE, encoding="utf-8").read()
+    idx = raw_pcb.rindex(")")
+    bad_pcb = tmp_path / "bad.kicad_pcb"
+    bad_pcb.write_text(
+        raw_pcb[:idx] + '\n\t(Footprint "L:F" (property "Reference" "R999") (pad "1" smd rect (net "GND")))\n)\n',
+        encoding="utf-8",
+    )
+    assert main(["check", spec, net, "--pcb", str(bad_pcb)]) == 2
+    err = capsys.readouterr().err
+    assert "Footprint" in err
+
+
+def test_review5_case_variants_inside_footprint_and_pad_rejected():
+    for txt in (
+        '(kicad_pcb (footprint "L:F" (property "Reference" "R1") (Pad "1" smd rect (net "A"))))',
+        '(kicad_pcb (footprint "L:F" (Property "Reference" "R1") (pad "1" smd rect (net "A"))))',
+        '(kicad_pcb (footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (Net "A"))))',
+    ):
+        with pytest.raises(LoadError):
+            parse_pcb(txt)
+
+
+def test_review5_legitimate_kicad_root_metadata_records_accepted():
+    txt = (
+        '(kicad_pcb (version 20260206) (generator "pcbnew") (generator_version "10.0") '
+        '(general (thickness 1.6)) (paper "A4") (title_block (title "T")) '
+        '(layers (0 "F.Cu" signal)) (setup (pad_to_mask_clearance 0)) '
+        '(property "Sheet" "1") (embedded_fonts no) (embedded_files) '
+        '(gr_line (start 0 0) (end 10 0)) (gr_text "hi") (gr_rect) (gr_circle) (gr_arc) (gr_poly) (gr_curve) '
+        '(segment (start 0 0) (end 1 1)) (arc) (via) (zone) (group) (dimension) (target) (image) (table) (generated) '
+        '(footprint "L:F" (property "Reference" "R1") (pad "1" smd rect (net "A"))))'
+    )
+    b = parse_pcb(txt)
+    assert b.pads == {("R1", "1"): ["A"]}
+
