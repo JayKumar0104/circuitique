@@ -27,6 +27,31 @@ def decode_input(data: bytes, path: str, what: str, error=LoadError) -> str:
         raise error(f"cannot read {what} {path}: {e}") from e
 
 
+def short_repr(obj, max_len: int = 80) -> str:
+    """Safe, non-recursive bounded representation of an untrusted value for error messages."""
+    if obj is None or isinstance(obj, bool):
+        return repr(obj)
+    if isinstance(obj, int):
+        if obj.bit_length() > 256:
+            return "<oversized int>"
+        s = repr(obj)
+    elif isinstance(obj, float):
+        s = repr(obj)
+    elif isinstance(obj, str):
+        s = repr(obj if len(obj) <= max_len else obj[:max_len] + "...")
+    elif isinstance(obj, list):
+        return f"<list of length {len(obj)}>"
+    elif isinstance(obj, dict):
+        return f"<mapping of length {len(obj)}>"
+    elif isinstance(obj, tuple):
+        return f"<tuple of length {len(obj)}>"
+    elif isinstance(obj, (set, frozenset)):
+        return f"<{type(obj).__name__} of length {len(obj)}>"
+    else:
+        return f"<{type(obj).__name__}>"
+    return s if len(s) <= max_len else s[: max_len - 3] + "..."
+
+
 def strip_net(name: str | None) -> str | None:
     """Strip leading '/' characters from a KiCad net name; empty and slash-only names map to None."""
     if name is None:

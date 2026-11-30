@@ -189,6 +189,9 @@ def main(argv=None) -> int:
     except LoadError as e:
         _write_line(f"error: {e}", sys.stderr)
         return EXIT_ERR
+    except RecursionError:
+        _write_line("error: input nesting exceeds maximum supported depth", sys.stderr)
+        return EXIT_ERR
     except OSError as e:
         _write_line(f"error: {e}", sys.stderr)
         return EXIT_ERR

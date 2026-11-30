@@ -414,3 +414,125 @@ def test_review4_spec_symmetric_field_accepted_and_validated(tmp_path):
     ):
         with pytest.raises(SpecError):
             _load(tmp_path, bad)
+
+
+# ---- Review 5 Defect 2: bounded YAML nesting depth, alias chains, cycles, merge keys, and safe error formatting
+
+def _alias_chain_yaml(n: int, indent: str = "    ") -> str:
+    lines = [f"{indent}- &a0 []"]
+    for i in range(1, n):
+        lines.append(f"{indent}- &a{i} [*a{i - 1}]")
+    return "\n".join(lines) + "\n"
+
+
+def test_review5_alias_chain_1050_exits_2_without_recursion_error(tmp_path, capsys):
+    """Codex review 5 defect 2: 1,050-deep alias chain in options.compare_net_names must exit 2 on 3.10, 3.11, 3.13."""
+    from circuitverify.cli import main
+    from helpers import make_net
+    body = "nets:\n  A: [U1.1]\noptions:\n  compare_net_names:\n" + _alias_chain_yaml(1050)
+    with pytest.raises(SpecError, match="depth"):
+        _load(tmp_path, body)
+    s = tmp_path / "s.yaml"; s.write_text(body)
+    n = tmp_path / "n.net"; n.write_text(make_net({"U1": ("IC", "")}, {"A": [("U1", "1")]}))
+    assert main(["check", str(s), str(n)]) == 2
+    err = capsys.readouterr().err
+    assert "error:" in err
+    assert "Traceback" not in err
+
+
+@pytest.mark.parametrize("section_body", [
+    "nets:\n  A:\n" + _alias_chain_yaml(50),
+    "nets:\n  A: [U1.1]\nparts:\n  U1:\n    polarized:\n" + _alias_chain_yaml(50, "      "),
+    "nets:\n  A: [U1.1]\nparts:\n  U1:\n    symmetric:\n" + _alias_chain_yaml(50, "      "),
+    "nets:\n  A: [U1.1]\nparts:\n  U1:\n    value:\n" + _alias_chain_yaml(50, "      "),
+    "nets:\n  A: [U1.1]\noptions:\n  compare_net_names:\n" + _alias_chain_yaml(50),
+    "nets:\n  A: [U1.1]\noptions:\n  ignore_parts:\n" + _alias_chain_yaml(50),
+    "nets:\n  A: [U1.1]\noptions:\n  ignore_pins:\n" + _alias_chain_yaml(50),
+    "nets:\n  A: [U1.1]\nextra:\n" + _alias_chain_yaml(50, "  "),
+])
+def test_review5_alias_chains_rejected_in_every_spec_section(tmp_path, section_body):
+    with pytest.raises(SpecError, match="depth"):
+        _load(tmp_path, section_body)
+
+
+@pytest.mark.parametrize("depth", [40, 1200])
+def test_review5_deep_sequences_and_mappings_rejected(tmp_path, depth):
+    seq = "[" * depth + "]" * depth
+    mp = "{a: " * depth + "1" + "}" * depth
+    for body in (
+        f"nets:\n  A: {seq}\n",
+        f"nets:\n  A: [U1.1]\nparts:\n  U1: {{value: {seq}}}\n",
+        f"nets:\n  A: [U1.1]\noptions:\n  compare_net_names: {seq}\n",
+        f"nets:\n  A: [U1.1]\nparts:\n  U1: {mp}\n",
+        f"nets:\n  A: [U1.1]\noptions:\n  compare_net_names: {mp}\n",
+        f"nets: {mp}\n",
+    ):
+        with pytest.raises(SpecError, match="depth"):
+            _load(tmp_path, body)
+
+
+def test_review5_cyclic_aliases_and_billion_laughs_rejected(tmp_path):
+    for body in (
+        "nets:\n  A: &cyc [*cyc]\n",
+        "nets:\n  A: [U1.1]\noptions:\n  compare_net_names: &cyc {x: *cyc}\n",
+    ):
+        with pytest.raises(SpecError, match="cyclic|depth"):
+            _load(tmp_path, body)
+    # Exponential alias expansion ("billion laughs")
+    lines = ["nets:", "  A: [U1.1]", "options:", "  compare_net_names:", "    - &b0 [x, x]"]
+    for i in range(1, 22):
+        lines.append(f"    - &b{i} [*b{i - 1}, *b{i - 1}]")
+    with pytest.raises(SpecError, match="size|nodes|depth"):
+        _load(tmp_path, "\n".join(lines) + "\n")
+
+
+@pytest.mark.parametrize("body", [
+    "anchor: &m {A: [U1.1]}\nnets:\n  <<: *m\n",
+    "anchor: &m {U1: {value: 1k}}\nnets:\n  A: [U1.1]\nparts:\n  <<: *m\n",
+    "anchor: &m {value: 1k}\nnets:\n  A: [U1.1]\nparts:\n  U1:\n    <<: *m\n",
+    "anchor: &m {compare_net_names: true}\nnets:\n  A: [U1.1]\noptions:\n  <<: *m\n",
+    "anchor: &m {nets: {A: [U1.1]}}\n<<: *m\n",
+])
+def test_review5_merge_keys_rejected_in_every_spec_section(tmp_path, body):
+    with pytest.raises(SpecError, match="merge"):
+        _load(tmp_path, body)
+
+
+def test_review5_parse_spec_deep_and_cyclic_python_objects_and_error_formatting():
+    # Build a 1,100-deep Python list without recursion
+    deep = []
+    cur = deep
+    for _ in range(1100):
+        nxt = []
+        cur.append(nxt)
+        cur = nxt
+    for bad in (
+        {"nets": {"A": ["U1.1"]}, "options": {"compare_net_names": deep}},
+        {"nets": {"A": ["U1.1"]}, "parts": {"U1": {"polarized": deep}}},
+        {"nets": {"A": ["U1.1"]}, "parts": {"U1": {"symmetric": deep}}},
+        {"nets": {"A": [deep]}},
+    ):
+        with pytest.raises(SpecError, match="depth"):
+            parse_spec(bad)
+    cyc = []
+    cyc.append(cyc)
+    with pytest.raises(SpecError, match="cyclic"):
+        parse_spec({"nets": {"A": ["U1.1"]}, "options": {"compare_net_names": cyc}})
+    # Moderate list in invalid option triggers safe error message (never dumps unbounded repr)
+    with pytest.raises(SpecError, match="options.compare_net_names"):
+        parse_spec({"nets": {"A": ["U1.1"]}, "options": {"compare_net_names": [["nested"]]}})
+
+
+def test_review5_cli_recursion_error_safety_net(tmp_path, monkeypatch, capsys):
+    from circuitverify import cli
+    from helpers import make_net
+    s = tmp_path / "s.yaml"; s.write_text("nets:\n  A: [U1.1]\n")
+    n = tmp_path / "n.net"; n.write_text(make_net({"U1": ("IC", "")}, {"A": [("U1", "1")]}))
+    def boom(*a, **kw):
+        raise RecursionError("simulated recursion")
+    monkeypatch.setattr(cli, "load_spec", boom)
+    assert cli.main(["check", str(s), str(n)]) == 2
+    err = capsys.readouterr().err
+    assert "error:" in err
+    assert "Traceback" not in err
+
