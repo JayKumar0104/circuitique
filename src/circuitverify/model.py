@@ -106,7 +106,9 @@ class Design:
     tool: str | None = None
     libparts: dict = field(default_factory=dict)   # (lib, part) -> LibPart
     libraries: dict = field(default_factory=dict)  # logical library name -> uri
-    pin_meta: dict = field(default_factory=dict)   # (ref, pin) -> (pinfunction, pintype)
+    # (ref, pin) -> tuple of the distinct (pinfunction, pintype) pairs of every node occurrence, in file order
+    # (missing fields are ""); more than one pair means the netlist defines the pin ambiguously.
+    pin_meta: dict = field(default_factory=dict)
 
     def shared_unconnected_nets(self) -> frozenset[str]:
         """Stripped ``unconnected-*`` net names shared by two or more distinct (ref, pin) terminals."""
@@ -159,6 +161,8 @@ class Board:
     descriptions: dict = field(default_factory=dict) # ref -> board Description property text (when present)
     descr: dict = field(default_factory=dict)        # ref -> board footprint (descr ...) text (when present)
     tags: dict = field(default_factory=dict)         # ref -> board footprint (tags ...) text (when present)
+    # (ref, pad number) -> list of (pinfunction, pintype), one per physical pad, parallel to ``pads`` ("" = absent)
+    pad_meta: dict = field(default_factory=dict)
 
     def shared_unconnected_nets(self) -> frozenset[str]:
         """Stripped ``unconnected-*`` net names shared by two or more distinct (ref, pad) terminals."""

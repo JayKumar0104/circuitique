@@ -199,4 +199,6 @@ def parse_pcb(text: str) -> Board:
                     raise LoadError(f"{where}: unnumbered pad carries net {net!r} and cannot be checked against the netlist")
                 continue
             b.pads.setdefault((ref, num), []).append(net)
+            b.pad_meta.setdefault((ref, num), []).append(
+                (field_text(pad, "pinfunction", pad_where) or "", field_text(pad, "pintype", pad_where) or ""))
     return b

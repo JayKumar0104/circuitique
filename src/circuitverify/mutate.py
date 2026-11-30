@@ -255,6 +255,7 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
         d.parts[ref] = Part(ref, "1k", "Resistor_SMD:R_0603_1608Metric")
         d.pins[(ref, "1")] = raw_by_norm[a]
         d.pins[(ref, "2")] = raw_by_norm[b]
+        d.pin_meta[(ref, "1")] = d.pin_meta[(ref, "2")] = (("", ""),)
         add("part_added", f"add extra part {ref} between {a} and {b}", d, ref=ref, net_a=a, net_b=b)
     return out
 
@@ -316,15 +317,17 @@ def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
         b.descr.pop(r, None)
         b.tags.pop(r, None)
         b.pads = {k: v for k, v in b.pads.items() if k[0] != r}
+        b.pad_meta = {k: v for k, v in b.pad_meta.items() if k[0] != r}
         add("board_footprint_removed", f"remove footprint {r} from the board", b, ref=r)
     for k in _sample(numbered, cap, rng):
         b = board.clone()
         del b.pads[k]
+        b.pad_meta.pop(k, None)
         add("pad_removed", f"remove board pad {k[0]}.{k[1]}", b, pad=k)
     return out
 
 
-GENUINE, EQUIVALENT, INVALID = "genuine", "equivalent", "invalid"
+GENUINE, EQUIVALENT, INVALID, IGNORED = "genuine", "equivalent", "invalid", "ignored"
 
 # Explicit allow-list of stock KiCad non-polar symmetric two-terminal symbols and their expected description family.
 # Equivalence is NEVER inferred from reference prefix or library nickname alone: a stock symbol also requires
@@ -403,7 +406,9 @@ def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec 
       1. Either ``spec`` explicitly sets ``symmetric: true``, OR ``libsource`` is in ``SYMMETRIC_STOCK_SYMBOLS`` AND
          ``(libraries ...)`` maps that library nickname to a stock KiCad library URI AND ``(libparts ...)`` contains
          a matching entry with a consistent non-polar description and exactly two symmetric passive pins.
-      2. No source (``libsource``, ``libparts`` description/pins/types, ``libraries``, node ``pinfunction``/``pintype``,
+      2. No source (``libsource``, ``libparts`` description/pins/types, ``libraries``, node ``pinfunction``/``pintype`` of
+         every occurrence of the pin (several different occurrences are themselves contrary evidence), board pad
+         ``pinfunction``/``pintype`` (which must equal the netlist node's when present),
          netlist/board/spec footprints, values, descriptions, board ``descr``/``tags``, spec ``polarized``/``symmetric``)
          may contradict non-polar symmetry.
     - Missing or contradictory evidence is classified as genuine with an explicit reason.
@@ -469,19 +474,42 @@ def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec 
                     polar.append(f"libpart asymmetric pin names ({lp.pins[0].name!r}, {lp.pins[1].name!r})")
 
     p1_num, p2_num = sorted(design_pins)
-    fn1, pt1 = design.pin_meta.get((ref, p1_num), ("", ""))
-    fn2, pt2 = design.pin_meta.get((ref, p2_num), ("", ""))
-    if pt1 and pt1.lower() != "passive":
-        polar.append(f"node {ref}.{p1_num} pintype {pt1!r}")
-    if pt2 and pt2.lower() != "passive":
-        polar.append(f"node {ref}.{p2_num} pintype {pt2!r}")
-    if fn1 or fn2:
-        c1 = _norm_pin_name(fn1, p1_num)
-        c2 = _norm_pin_name(fn2, p2_num)
-        if _POLAR_PIN_NAME.match(c1) or _POLAR_PIN_NAME.match(c2):
-            polar.append(f"node polarised pin functions ({fn1!r}, {fn2!r})")
-        elif c1 != c2:
-            polar.append(f"node asymmetric pin functions ({fn1!r}, {fn2!r})")
+
+    def check_pin_labels(src: str, fn1: str, pt1: str, fn2: str, pt2: str) -> None:
+        """Polarity / asymmetry evidence in the (pinfunction, pintype) pair of each terminal from one source."""
+        if pt1 and pt1.lower() != "passive":
+            polar.append(f"{src} {ref}.{p1_num} pintype {pt1!r}")
+        if pt2 and pt2.lower() != "passive":
+            polar.append(f"{src} {ref}.{p2_num} pintype {pt2!r}")
+        if fn1 or fn2:
+            c1 = _norm_pin_name(fn1, p1_num)
+            c2 = _norm_pin_name(fn2, p2_num)
+            if _POLAR_PIN_NAME.match(c1) or _POLAR_PIN_NAME.match(c2):
+                polar.append(f"{src} polarised pin functions ({fn1!r}, {fn2!r})")
+            elif c1 != c2:
+                polar.append(f"{src} asymmetric pin functions ({fn1!r}, {fn2!r})")
+
+    def single(src: str, num: str, entries) -> tuple:
+        """The one (pinfunction, pintype) pair of a terminal; several different pairs are an ambiguous definition."""
+        distinct = list(dict.fromkeys(entries))
+        if len(distinct) > 1:
+            polar.append(f"{src} {ref}.{num} is defined more than once with different pinfunction/pintype {distinct!r}")
+            for fn, pt in distinct:   # every occurrence is still checked for explicit polarity labels
+                check_pin_labels(f"{src} (one occurrence)", fn, pt, "", "")
+        return distinct[0] if distinct else ("", "")
+
+    net1 = single("node", p1_num, design.pin_meta.get((ref, p1_num), ()))
+    net2 = single("node", p2_num, design.pin_meta.get((ref, p2_num), ()))
+    check_pin_labels("node", net1[0], net1[1], net2[0], net2[1])
+
+    if board is not None and ref in board.footprints:
+        pad1 = single("board pad", p1_num, board.pad_meta.get((ref, p1_num), ()))
+        pad2 = single("board pad", p2_num, board.pad_meta.get((ref, p2_num), ()))
+        check_pin_labels("board pad", pad1[0], pad1[1], pad2[0], pad2[1])
+        for num, nm, bm in ((p1_num, net1, pad1), (p2_num, net2, pad2)):
+            # A board pad that carries metadata must carry exactly the netlist node's (KiCad copies it on update).
+            if bm != ("", "") and bm != nm:
+                polar.append(f"netlist node and board pad {ref}.{num} disagree on pinfunction/pintype ({nm!r} vs {bm!r})")
 
     if board is not None:
         check_fp("board", board.footprints.get(ref))
@@ -745,6 +773,80 @@ def _verify_mutant(design: Design, board: Board | None, m: Mutant) -> str | None
     return None
 
 
+_PIN_LEVEL_OPERATORS = frozenset({"pin_swap", "pin_moved", "pin_open", "nets_merged", "net_split",
+                                   "pad_net_changed", "pad_net_cleared", "pad_swap", "pad_removed"})
+
+
+def _pin_ignored(spec: Spec, ref: str, pin: str) -> bool:
+    return any(fnmatchcase(f"{ref}.{pin}", g) for g in spec.ignore_pins)
+
+
+def _netlist_uncompared(spec: Spec, p) -> bool:
+    """A netlist pin the specification check never looks at by declaration: matched by ``ignore_pins``, or on a part the
+    spec does not list (with a clean baseline such a part can only be one exempted by ``ignore_parts``)."""
+    return p[0] not in spec.parts or _pin_ignored(spec, p[0], p[1])
+
+
+def _board_uncompared(spec: Spec, design: Design, k) -> bool:
+    """A board pad the pad parity check never looks at (the same exemptions as ``check_board``)."""
+    r, num = k
+    exempt = r not in spec.parts and any(fnmatchcase(r, g) for g in spec.ignore_parts)
+    return r not in design.parts or exempt or _pin_ignored(spec, r, num)
+
+
+def _netlist_view(spec: Spec, design: Design, cmp_names: bool):
+    """Everything the specification-versus-netlist pin comparison reads: the compared pins and their nets (by name when
+    net names are compared, otherwise as a partition, since the partition comparison does not see names)."""
+    act = {p: n for p, n in design.connected_pins().items() if not _netlist_uncompared(spec, p) and p[0] in design.parts}
+    if cmp_names:
+        return act
+    groups: dict = {}
+    for p, n in act.items():
+        groups.setdefault(n, set()).add(p)
+    return frozenset(frozenset(g) for g in groups.values())
+
+
+def _ignored_reason(design: Design, board: Board | None, m: Mutant, spec: Spec, cmp_names: bool) -> str | None:
+    """Reason why a pin-level mutant cannot be detected BY DECLARATION, or None.
+
+    A pin-level mutant is classified ``ignored`` (and left out of the score) when (1) at least one pin (pad) it involves
+    is excluded from the comparison by ``ignore_pins`` / ``ignore_parts``, and (2) what the checks read about the
+    compared pins (pads) is exactly unchanged. Involved pins are the pins whose net changed plus the other pins of the
+    nets they leave or join. A partially-ignored mutant that changes the net of any compared pin stays in the score.
+    """
+    if m.operator not in _PIN_LEVEL_OPERATORS:
+        return None
+    if m.design is not None:
+        d = m.design
+        if d.parts != design.parts:
+            return None
+        changed = {p for p in set(d.pins) | set(design.pins) if d.pins.get(p) != design.pins.get(p)}
+        base_nets, mut_nets = design.connected_pins(), d.connected_pins()
+        touched_b = {base_nets[p] for p in changed if p in base_nets}
+        touched_m = {mut_nets[p] for p in changed if p in mut_nets}
+        involved = set(changed) | {p for p, n in base_nets.items() if n in touched_b} | {p for p, n in mut_nets.items() if n in touched_m}
+        unc = sorted(p for p in involved if _netlist_uncompared(spec, p))
+        if not unc or _netlist_view(spec, design, cmp_names) != _netlist_view(spec, d, cmp_names):
+            return None
+        names = ", ".join(f"{r}.{x}" for r, x in unc)
+    elif m.board is not None and board is not None:
+        b = m.board
+        if b.footprints != board.footprints:
+            return None
+        eb, em = _board_effective_pads(board), _board_effective_pads(b)
+        changed = {k for k in set(eb) | set(em) if eb.get(k) != em.get(k)}
+        unc = sorted(k for k in changed if _board_uncompared(spec, design, k))
+        view_b = {k: v for k, v in eb.items() if not _board_uncompared(spec, design, k)}
+        view_m = {k: v for k, v in em.items() if not _board_uncompared(spec, design, k)}
+        if not unc or view_b != view_m:
+            return None
+        names = ", ".join(f"{r}.{x}" for r, x in unc)
+    else:
+        return None
+    return (f"cannot be detected by declaration: it involves {names}, excluded from the comparison by ignore_pins / "
+            f"ignore_parts, and leaves every compared pin unchanged")
+
+
 def classify_mutant(design: Design, board: Board | None, m: Mutant, spec: Spec | None = None,
                     compare_net_names: bool | None = None) -> tuple:
     """(classification, reason) for one mutant.
@@ -754,15 +856,28 @@ def classify_mutant(design: Design, board: Board | None, m: Mutant, spec: Spec |
                 symmetric non-polar two-terminal part (a stock symbol in ``SYMMETRIC_STOCK_SYMBOLS`` or spec
                 ``symmetric: true``, with no conflicting polarity evidence) that does not change any property
                 compared by an enabled check (such as net names when ``compare_net_names`` is enabled);
+    ignored     an otherwise genuine pin-level mutant that involves a pin excluded by ``ignore_pins`` / ``ignore_parts`` and
+                leaves everything the checks read about compared pins unchanged (see ``_ignored_reason``): undetectable
+                by declaration;
     genuine     every other change (including unknown symbols, solar cells, diodes, polarised parts, missing
                 symmetry evidence, and swaps that change compared net names).
-    Equivalent and invalid mutants are listed and left out of the score; an equivalent mutant that the (pin-specific)
+    Equivalent, ignored and invalid mutants are listed and left out of the score; an equivalent mutant that the (pin-specific)
     checks flag is reported as a false alarm, not as a detection.
     """
     invalid_reason = _verify_mutant(design, board, m)
     if invalid_reason is not None:
         return INVALID, invalid_reason
     cmp_names = (spec.compare_net_names if spec is not None else False) if compare_net_names is None else bool(compare_net_names)
+    cls, reason = _classify_valid(design, board, m, spec, cmp_names)
+    if cls == GENUINE and spec is not None:
+        ign = _ignored_reason(design, board, m, spec, cmp_names)
+        if ign is not None:
+            return IGNORED, ign
+    return cls, reason
+
+
+def _classify_valid(design: Design, board: Board | None, m: Mutant, spec: Spec | None, cmp_names: bool) -> tuple:
+    """Genuine or equivalent, for a mutant that is not invalid."""
     if m.design is not None:
         if m.operator == "pin_swap":
             changed = sorted(p for p in m.design.pins if m.design.pins[p] != design.pins.get(p))
@@ -839,12 +954,12 @@ def run_mutation(spec: Spec, design: Design, board: Board | None, seed: int = 0,
 
 
 def summarise(result: dict) -> dict:
-    """Counts. ``total`` / ``detected`` / ``score`` are for GENUINE mutants only (the meaningful score); equivalent and invalid
-    mutants are listed by name and counted separately. ``all_total`` / ``all_detected`` count every mutant."""
+    """Counts. ``total`` / ``detected`` / ``score`` are for GENUINE mutants only (the meaningful score); equivalent, ignored and
+    invalid mutants are listed by name and counted separately. ``all_total`` / ``all_detected`` count every mutant."""
     ms = result["mutants"]
     per: dict = {}
     for m in ms:
-        p = per.setdefault(m["operator"], {"all": 0, "total": 0, "detected": 0, "equivalent": 0, "invalid": 0})
+        p = per.setdefault(m["operator"], {"all": 0, "total": 0, "detected": 0, "equivalent": 0, "invalid": 0, "ignored": 0})
         p["all"] += 1
         if m["classification"] == GENUINE:
             p["total"] += 1
@@ -865,6 +980,8 @@ def summarise(result: dict) -> dict:
             "equivalent": equiv,
             "equivalent_flagged": [e for e in equiv if e["detected"]],       # false alarms of a pin-specific specification
             "equivalent_not_flagged": [e for e in equiv if not e["detected"]],
+            "ignored": [{"id": m["id"], "description": m["description"], "reason": m["reason"], "detected": m["detected"]}
+                        for m in ms if m["classification"] == IGNORED],
             "invalid": [{
                 "id": m["id"], "description": m["description"], "reason": m["reason"],
                 "applied": m.get("applied", bool(m["detected"])),
