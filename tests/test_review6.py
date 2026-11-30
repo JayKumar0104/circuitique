@@ -134,9 +134,14 @@ def test_board_and_netlist_metadata_disagreement_makes_swap_genuine():
 
 
 def test_board_metadata_matching_netlist_stays_equivalent():
+    # Review 7: the stock Device:C pins are unnamed, so matching unnamed ("~") functions stay equivalent, while a
+    # named function ("X") contradicts the stock libpart and is genuine (it was equivalent before Review 7).
+    d = parse_netlist(_net([_node("1", "~")], [_node("2", "~")]))
+    b = _board(' (pinfunction "~") (pintype "passive")', ' (pinfunction "~") (pintype "passive")')
+    assert all(m.classification == "equivalent" for m in _swaps(d, b))
     d = parse_netlist(_net([_node("1", "X")], [_node("2", "X")]))
     b = _board(' (pinfunction "X") (pintype "passive")', ' (pinfunction "X") (pintype "passive")')
-    assert all(m.classification == "equivalent" for m in _swaps(d, b))
+    assert all(m.classification == "genuine" for m in _swaps(d, b))
     assert b.pad_meta[("C1", "1")] == [("X", "passive")]
 
 

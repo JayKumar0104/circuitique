@@ -508,7 +508,8 @@ def test_u1_pad_swap_is_genuine_and_detected_by_pad_parity():
 
 
 def test_resistor_swap_is_equivalent_regardless_of_detection_and_listed_as_flagged():
-    d = parse_netlist(make_net({"R1": ("1k", "R"), "R2": ("1k", "R")}, {"A": [("R1", "1"), ("R2", "1")], "B": [("R1", "2"), ("R2", "2")]}))
+    fp = "Resistor_SMD:R_0603_1608Metric"   # Review 7: a stock non-polar footprint is required positive evidence
+    d = parse_netlist(make_net({"R1": ("1k", fp), "R2": ("1k", fp)}, {"A": [("R1", "1"), ("R2", "1")], "B": [("R1", "2"), ("R2", "2")]}))
     for r in ("R1", "R2"):
         _set_stock_symbol(d, r, "Device", "R")
     sp = parse_spec({"nets": {"A": ["R1.1", "R2.1"], "B": ["R1.2", "R2.2"]}})
@@ -688,12 +689,17 @@ def test_missing_or_conflicting_polarity_evidence_prefers_genuine():
     ("FB1", "Device", "FerriteBead", "equivalent"),
 ])
 def test_diodes_leds_ics_connectors_never_equivalent_while_two_terminal_r_l_fb_are(ref, lib, part, want):
-    d = parse_netlist(make_net({ref: ("val", "L:F")}, {"A": [(ref, "1")], "B": [(ref, "2")]}))
-    _set_stock_symbol(d, ref, lib, part)
-    b = parse_pcb(f'(kicad_pcb (footprint "L:F" (property "Reference" "{ref}") '
-                  '(pad "1" smd rect (net "A")) (pad "2" smd rect (net "B"))))')
-    swaps = [m for m in generate(d, b) if m.operator in ("pin_swap", "pad_swap")]
-    assert len(swaps) == 2 and all(m.classification == want for m in swaps)
+    # Review 7: a stock non-polar footprint of the symbol's family is required positive evidence, so the R / L / FB
+    # cases use stock footprints; the same parts on the custom footprint "L:F" are genuine.
+    stock_fp = {"R": "Resistor_SMD:R_0603_1608Metric", "L": "Inductor_SMD:L_0603_1608Metric",
+                "FerriteBead": "Inductor_SMD:L_0603_1608Metric"}
+    for fp, expect in ((stock_fp.get(part, "L:F"), want), ("L:F", "genuine")):
+        d = parse_netlist(make_net({ref: ("val", fp)}, {"A": [(ref, "1")], "B": [(ref, "2")]}))
+        _set_stock_symbol(d, ref, lib, part)
+        b = parse_pcb(f'(kicad_pcb (footprint "{fp}" (property "Reference" "{ref}") '
+                      '(pad "1" smd rect (net "A")) (pad "2" smd rect (net "B"))))')
+        swaps = [m for m in generate(d, b) if m.operator in ("pin_swap", "pad_swap")]
+        assert len(swaps) == 2 and all(m.classification == expect for m in swaps), (fp, [m.reason for m in swaps])
 
 
 def test_three_terminal_resistor_or_extra_board_pad_is_genuine():
@@ -857,15 +863,19 @@ def test_review4_solar_cell_under_r1_is_genuine_and_counted_in_score():
     ("Device", "FerriteBead"), ("Device", "FerriteBead_Small"),
 ])
 def test_review4_stock_nonpolar_allowlist_is_equivalent(lib, part):
-    d = parse_netlist(_net_with_symbol(
-        "R1", "10k", "Custom:TwoPin", lib, part, {"A": [("R1", "1")], "B": [("R1", "2")]}, stock_meta=True,
-    ))
-    b = parse_pcb(
-        '(kicad_pcb (footprint "Custom:TwoPin" (property "Reference" "R1") '
-        '(pad "1" smd rect (net "A")) (pad "2" smd rect (net "B"))))'
-    )
-    swaps = [m for m in generate(d, b) if m.operator in ("pin_swap", "pad_swap")]
-    assert len(swaps) == 2 and all(m.classification == "equivalent" for m in swaps)
+    # Review 7: the stock footprint family is now required positive evidence (it used "Custom:TwoPin", which is now
+    # genuine: a custom footprint does not establish a non-polar part).
+    fp = {"R": "Resistor_SMD:R_0603_1608Metric", "C": "Capacitor_SMD:C_0603_1608Metric"}.get(part[0], "Inductor_SMD:L_0603_1608Metric")
+    for footprint, want in ((fp, "equivalent"), ("Custom:TwoPin", "genuine")):
+        d = parse_netlist(_net_with_symbol(
+            "R1", "10k", footprint, lib, part, {"A": [("R1", "1")], "B": [("R1", "2")]}, stock_meta=True,
+        ))
+        b = parse_pcb(
+            f'(kicad_pcb (footprint "{footprint}" (property "Reference" "R1") '
+            '(pad "1" smd rect (net "A")) (pad "2" smd rect (net "B"))))'
+        )
+        swaps = [m for m in generate(d, b) if m.operator in ("pin_swap", "pad_swap")]
+        assert len(swaps) == 2 and all(m.classification == want for m in swaps), (footprint, [m.reason for m in swaps])
 
 
 @pytest.mark.parametrize("lib,part", [

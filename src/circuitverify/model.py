@@ -95,6 +95,7 @@ class Part:
     description: str | None = None
     libpart: str | None = None
     lib: str | None = None
+    keywords: str | None = None   # symbol keywords (netlist ki_keywords property); used only to defeat equivalence
 
 
 @dataclass
