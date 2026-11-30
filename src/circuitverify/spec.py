@@ -24,9 +24,11 @@ import re
 
 import yaml
 
-from .model import LoadError, decode_input, norm_net, read_input
+from .model import LoadError, decode_input, norm_net, read_input, short_repr
 from .values import DEC_CTX, format_decimal
 
+MAX_YAML_DEPTH = 32     # maximum container nesting depth (including resolved aliases), well below Python's recursion limit
+MAX_YAML_NODES = 100_000   # maximum expanded node count (guards against exponential alias expansion)
 _MAX_INT = 10**18 - 1   # 18 decimal digits: rejects absurd / 4301-digit Python integers in parse_spec()
 _MAX_FLOAT_EXP = 18
 _MIN_FLOAT_MAG = Decimal("1e-18")
@@ -73,13 +75,60 @@ class _StrictLoader(yaml.BaseLoader):
 
     yaml_implicit_resolvers = {}
 
+    def __init__(self, stream):
+        super().__init__(stream)
+        self._compose_depth = 0
+        self._node_height: dict[int, int] = {}
+        self._node_weight: dict[int, int] = {}
+
     def compose_node(self, parent, index):
         event = self.peek_event()
+        if isinstance(event, yaml.AliasEvent):
+            anchor = event.anchor
+            if anchor not in self.anchors:
+                return super().compose_node(parent, index)   # PyYAML raises ComposerError for undefined alias
+            target = self.anchors[anchor]
+            nid = id(target)
+            if nid not in self._node_height:
+                raise yaml.composer.ComposerError(
+                    None, None, f"cyclic YAML alias {anchor!r} is not allowed", event.start_mark)
+            if self._compose_depth + self._node_height[nid] > MAX_YAML_DEPTH:
+                raise yaml.composer.ComposerError(
+                    None, None, f"YAML nesting depth exceeds {MAX_YAML_DEPTH}", event.start_mark)
+            return super().compose_node(parent, index)
         tag = getattr(event, "tag", None)
         if tag is not None:
             raise yaml.composer.ComposerError(
                 None, None, f"explicit YAML tag {tag!r} is not allowed in specifications", event.start_mark)
-        return super().compose_node(parent, index)
+        if self._compose_depth >= MAX_YAML_DEPTH:
+            raise yaml.composer.ComposerError(
+                None, None, f"YAML nesting depth exceeds {MAX_YAML_DEPTH}", event.start_mark)
+        self._compose_depth += 1
+        try:
+            node = super().compose_node(parent, index)
+        finally:
+            self._compose_depth -= 1
+        if isinstance(node, yaml.SequenceNode):
+            h = 1 + max((self._node_height[id(c)] for c in node.value), default=0)
+            w = 1 + sum(self._node_weight[id(c)] for c in node.value)
+        elif isinstance(node, yaml.MappingNode):
+            h = 1 + max(
+                (max(self._node_height[id(k)], self._node_height[id(v)]) for k, v in node.value),
+                default=0,
+            )
+            w = 1 + sum(self._node_weight[id(k)] + self._node_weight[id(v)] for k, v in node.value)
+        else:
+            h = 1
+            w = 1
+        if self._compose_depth + h > MAX_YAML_DEPTH:
+            raise yaml.composer.ComposerError(
+                None, None, f"YAML nesting depth exceeds {MAX_YAML_DEPTH}", event.start_mark)
+        if w > MAX_YAML_NODES:
+            raise yaml.composer.ComposerError(
+                None, None, f"YAML expanded size exceeds {MAX_YAML_NODES} nodes", event.start_mark)
+        self._node_height[id(node)] = h
+        self._node_weight[id(node)] = w
+        return node
 
     def construct_mapping(self, node, deep=False):
         if isinstance(node, yaml.MappingNode):
@@ -96,7 +145,7 @@ class _StrictLoader(yaml.BaseLoader):
                     continue   # unhashable keys are reported by the base class
                 if key in seen:
                     raise yaml.constructor.ConstructorError(
-                        None, None, f"duplicate key {key!r}", knode.start_mark)
+                        None, None, f"duplicate key {short_repr(key)}", knode.start_mark)
                 seen.add(key)
         return super().construct_mapping(node, deep)
 
@@ -175,13 +224,47 @@ def _key(k, where):
     raise SpecError(f"{where}: key must be text, found {type(k).__name__}")
 
 
+def _check_depth(obj, max_depth: int = MAX_YAML_DEPTH, max_nodes: int = MAX_YAML_NODES) -> None:
+    """Iteratively bound container nesting depth, cycles, and node count so parse_spec never recurses unboundedly."""
+    stack: list[tuple[object, int, bool]] = [(obj, 1, False)]
+    active: set[int] = set()
+    visited = 0
+    while stack:
+        cur, depth, exiting = stack.pop()
+        if exiting:
+            active.discard(id(cur))
+            continue
+        if depth > max_depth:
+            raise SpecError(f"spec nesting depth exceeds {max_depth}")
+        visited += 1
+        if visited > max_nodes:
+            raise SpecError(f"spec size exceeds {max_nodes} nodes")
+        if isinstance(cur, (list, tuple, set, frozenset)):
+            cid = id(cur)
+            if cid in active:
+                raise SpecError("spec contains a cyclic reference")
+            active.add(cid)
+            stack.append((cur, depth, True))
+            for item in cur:
+                stack.append((item, depth + 1, False))
+        elif isinstance(cur, dict):
+            cid = id(cur)
+            if cid in active:
+                raise SpecError("spec contains a cyclic reference")
+            active.add(cid)
+            stack.append((cur, depth, True))
+            for k, v in cur.items():
+                stack.append((v, depth + 1, False))
+                stack.append((k, depth + 1, False))
+
+
 def split_pin(s: str, where: str) -> tuple:
     if not isinstance(s, str) or "." not in s:
-        raise SpecError(f"{where}: {s!r} is not of the form REF.PIN")
+        raise SpecError(f"{where}: {short_repr(s)} is not of the form REF.PIN")
     _check_text(s, where)
     ref, _, pin = s.partition(".")
     if not ref or not pin:
-        raise SpecError(f"{where}: {s!r} is not of the form REF.PIN")
+        raise SpecError(f"{where}: {short_repr(s)} is not of the form REF.PIN")
     return ref, pin
 
 
@@ -222,11 +305,12 @@ def _as_str_or_none(v, where, numbers=True):
 
 
 def parse_spec(data) -> Spec:
+    _check_depth(data)
     if not isinstance(data, dict):
         raise SpecError("spec must be a YAML mapping with a 'nets' section")
     unknown = set(data) - {"parts", "nets", "options"}
     if unknown:
-        raise SpecError(f"unknown top-level key(s): {sorted(map(str, unknown))}")
+        raise SpecError(f"unknown top-level key(s): {sorted(short_repr(k) for k in unknown)}")
     if not isinstance(data.get("nets"), dict) or not data["nets"]:
         raise SpecError("spec needs a non-empty 'nets' mapping")
     sp = Spec()
@@ -235,9 +319,9 @@ def parse_spec(data) -> Spec:
         name = _key(name, "nets")
         shown = norm_net(name)
         if shown is None:
-            raise SpecError(f"net name {name!r} is empty or begins with 'unconnected-', which means 'no net'")
+            raise SpecError(f"net name {short_repr(name)} is empty or begins with 'unconnected-', which means 'no net'")
         if shown in sp.nets:
-            raise SpecError(f"net names {name!r} and {shown!r} are the same net name once a leading '/' is removed")
+            raise SpecError(f"net names {short_repr(name)} and {short_repr(shown)} are the same net name once a leading '/' is removed")
         name = shown   # normalised exactly like the netlist's names
         if not isinstance(pins, list) or not pins:
             raise SpecError(f"net {name}: expected a non-empty list of REF.PIN")
@@ -258,7 +342,7 @@ def parse_spec(data) -> Spec:
         if ref == "":
             raise SpecError("parts: empty component reference")
         if ref in sp.parts:
-            raise SpecError(f"part {ref!r} is listed twice (two keys become the same text)")
+            raise SpecError(f"part {short_repr(ref)} is listed twice (two keys become the same text)")
         attrs = {} if raw_attrs is None else raw_attrs
         if not isinstance(attrs, dict) or set(attrs) - {"value", "footprint", "polarized", "polarised", "symmetric"}:
             raise SpecError(f"part {ref}: expected a mapping with optional keys value, footprint, polarized, symmetric")
@@ -267,11 +351,11 @@ def parse_spec(data) -> Spec:
         pol_key = "polarized" if "polarized" in attrs else ("polarised" if "polarised" in attrs else None)
         if pol_key is not None and attrs[pol_key] is not None:
             if not isinstance(attrs[pol_key], bool):
-                raise SpecError(f"part {ref} {pol_key}: expected true or false, found {attrs[pol_key]!r}")
+                raise SpecError(f"part {ref} {pol_key}: expected true or false, found {short_repr(attrs[pol_key])}")
             sp.polarized[ref] = attrs[pol_key]
         if "symmetric" in attrs and attrs["symmetric"] is not None:
             if not isinstance(attrs["symmetric"], bool):
-                raise SpecError(f"part {ref} symmetric: expected true or false, found {attrs['symmetric']!r}")
+                raise SpecError(f"part {ref} symmetric: expected true or false, found {short_repr(attrs['symmetric'])}")
             sp.symmetric[ref] = attrs["symmetric"]
         if sp.symmetric.get(ref) is True and sp.polarized.get(ref) is True:
             raise SpecError(f"part {ref}: cannot be both symmetric=true and polarized=true")
@@ -285,7 +369,7 @@ def parse_spec(data) -> Spec:
         raise SpecError("options: allowed keys are compare_net_names, ignore_parts, ignore_pins")
     cmp_names = opts.get("compare_net_names", False)
     if not isinstance(cmp_names, bool):
-        raise SpecError(f"options.compare_net_names: expected true or false, found {cmp_names!r}")
+        raise SpecError(f"options.compare_net_names: expected true or false, found {short_repr(cmp_names)}")
     sp.compare_net_names = cmp_names
     for k in ("ignore_parts", "ignore_pins"):
         v = opts.get(k, [])

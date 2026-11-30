@@ -6,7 +6,7 @@ comes from ``(property "Reference" ...)`` (KiCad 8+) or ``(fp_text reference ...
 """
 from __future__ import annotations
 
-from .model import Board, LoadError, decode_input, read_input
+from .model import Board, LoadError, decode_input, read_input, short_repr
 from .reader import NetRegistry, check_records, one, parse_nonneg_int, text as field_text
 from .sexp import ParseError, find, is_quoted, parse, uq
 
@@ -91,7 +91,7 @@ def _net_table(root, net_reg: NetRegistry):
     table: dict[int, str] = {}
     for n in find(root, "net"):
         if len(n) != 3 or not isinstance(n[1], str) or not isinstance(n[2], str):
-            raise LoadError(f"board net table: malformed entry {n!r}; expected (net NUMBER \"NAME\")")
+            raise LoadError(f"board net table: malformed entry {short_repr(n)}; expected (net NUMBER \"NAME\")")
         num = parse_nonneg_int(n[1], "board net table", allow_quoted=False)
         name = uq(n[2])
         if num == 0 and name != "":
@@ -188,9 +188,9 @@ def parse_pcb(text: str) -> Board:
             num = uq(pad[1])
             pad_where = f"{where} pad {num!r}"
             if not isinstance(pad[2], str) or is_quoted(pad[2]) or pad[2] not in _PAD_TYPES:
-                raise LoadError(f"{pad_where}: invalid pad type {pad[2]!r}")
+                raise LoadError(f"{pad_where}: invalid pad type {short_repr(pad[2])}")
             if not isinstance(pad[3], str) or is_quoted(pad[3]) or pad[3] not in _PAD_SHAPES:
-                raise LoadError(f"{pad_where}: invalid pad shape {pad[3]!r}")
+                raise LoadError(f"{pad_where}: invalid pad shape {short_repr(pad[3])}")
             check_records(pad, pad_where, _PAD_CHILDREN, start=4, allowed_bare=_PAD_BARE)
             net = _pad_net(pad, table, pad_where)
             net_reg.observe(net)

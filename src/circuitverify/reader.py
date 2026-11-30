@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from .model import LoadError, strip_net
+from .model import LoadError, short_repr, strip_net
 from .sexp import find, is_quoted, uq
 
 # At most 18 digits: guards against Python's int-string digit limit (4300) and absurd codes/net IDs.
@@ -51,12 +51,12 @@ def check_records(node, where: str, allowed_heads, *, start: int = 1, allowed_ba
                 raise LoadError(f"{where}: empty expression () is not allowed")
             head = item[0]
             if not isinstance(head, str) or is_quoted(head):
-                raise LoadError(f"{where}: record keyword {head!r} must be an unquoted identifier")
+                raise LoadError(f"{where}: record keyword {short_repr(head)} must be an unquoted identifier")
             if head not in allowed_heads:
                 raise LoadError(f"{where}: unrecognised record ({head} ...)")
         else:
             if is_quoted(item) or item not in allowed_bare:
-                raise LoadError(f"{where}: unexpected token {item!r}")
+                raise LoadError(f"{where}: unexpected token {short_repr(item)}")
 
 
 def parse_nonneg_int(token, where: str, *, allow_quoted: bool = False) -> int:
