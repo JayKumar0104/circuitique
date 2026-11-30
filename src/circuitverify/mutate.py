@@ -243,6 +243,7 @@ def netlist_mutants(design: Design, seed: int, cap: int) -> list:
         d = design.clone()
         del d.parts[r]
         d.pins = {p: n for p, n in d.pins.items() if p[0] != r}
+        d.pin_meta = {p: v for p, v in d.pin_meta.items() if p[0] != r}
         _preserve_surviving_shared_unconnected(d, shared, set(base_taken))
         add("part_removed", f"remove part {r}", d, ref=r)
 
@@ -325,52 +326,87 @@ def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
 
 GENUINE, EQUIVALENT, INVALID = "genuine", "equivalent", "invalid"
 
-# Explicit allow-list of stock KiCad non-polar symmetric two-terminal symbols.
-# Equivalence is NEVER inferred from reference prefix alone; a part must either carry one of these
-# stock symbols (with no conflicting polarity evidence) or be explicitly marked ``symmetric: true`` in the spec.
-SYMMETRIC_STOCK_SYMBOLS = frozenset({
-    ("Device", "R"),
-    ("Device", "R_Small"),
-    ("Device", "R_US"),
-    ("Device", "R_Small_US"),
-    ("Device", "C"),
-    ("Device", "C_Small"),
-    ("Device", "L"),
-    ("Device", "L_Small"),
-    ("Device", "FerriteBead"),
-    ("Device", "FerriteBead_Small"),
-})
+# Explicit allow-list of stock KiCad non-polar symmetric two-terminal symbols and their expected description family.
+# Equivalence is NEVER inferred from reference prefix or library nickname alone: a stock symbol also requires
+# a stock KiCad library URI in (libraries ...) and a consistent matching (libparts ...) entry (2 passive symmetric
+# pins and a matching non-polar description), or an explicit ``symmetric: true`` in the spec with no contradictions.
+_STOCK_SYMBOL_FAMILY = {
+    ("Device", "R"): "resistor",
+    ("Device", "R_Small"): "resistor",
+    ("Device", "R_US"): "resistor",
+    ("Device", "R_Small_US"): "resistor",
+    ("Device", "C"): "capacitor",
+    ("Device", "C_Small"): "capacitor",
+    ("Device", "L"): "inductor",
+    ("Device", "L_Small"): "inductor",
+    ("Device", "FerriteBead"): "ferrite",
+    ("Device", "FerriteBead_Small"): "ferrite",
+}
+SYMMETRIC_STOCK_SYMBOLS = frozenset(_STOCK_SYMBOL_FAMILY)
+
+_STOCK_LIB_PREFIX = re.compile(
+    r"^(?:\$\{KICAD[0-9]*_SYMBOL_DIR\}"
+    r"|/usr/(?:local/)?share/kicad/symbols"
+    r"|/Applications/KiCad/KiCad\.app/Contents/SharedSupport/symbols"
+    r"|[A-Za-z]:/Program Files/KiCad/(?:[0-9.]+/)?share/kicad/symbols)$"
+)
 
 _POLAR_FP = re.compile(
     r"(?i)(?:^|[:_\-/])CP(?:[_0-9\-]|$)"
     r"|(?<!un)(?<!non)(?<!non-)polari[sz]ed"
     r"|tantalum|electrolytic|supercap|niobium"
-    r"|(?:^|[:_\-/])(?:pol|polar|elec|diode|led|zener|schottky)(?:$|[:_\-/])"
+    r"|(?:^|[:_\-/])(?:pol|polar|elec|diode|led|zener|schottky|anode|cathode|battery)(?:$|[:_\-/])"
 )
 _POLAR_TEXT = re.compile(
     r"(?i)(?<!un)(?<!non)(?<!non-)\bpolari[sz]ed\b"
     r"|\btantalum\b|\btant\b|\belectrolytic\b|\bal-?elec\b|\bsupercap\b|\bpolar\b|\bniobium\b"
-    r"|\bdiode\b|\bzener\b|\bschottky\b|\btvs\b|\bphotodiode\b|\banode\b|\bcathode\b|\bcp\b"
+    r"|\bdiode\b|\bled\b|\bzener\b|\bschottky\b|\btvs\b|\bphotodiode\b|\banode\b|\bcathode\b|\bcp\b"
+    r"|\bbattery\b|\bsolar\b|\bbuzzer\b|\brectifier\b|\bvaractor\b"
 )
 _POLAR_LIBPART = re.compile(
     r"(?i)^(?:C_Polari[sz]ed(?:_|$)|CP(?:[0-9_]|$)|D(?:_|$)|LED(?:_|$)"
     r"|Battery(?:_|$)|Buzzer(?:_|$)|Photodiode(?:_|$)|Zener(?:_|$)|Schottky(?:_|$)|Solar_Cell(?:_|$))"
 )
 _POLAR_LIB = re.compile(r"(?i)^(?:Diode|LED)(?:_|$)")
+_POLAR_PIN_NAME = re.compile(
+    r"(?i)^(?:\+|-|\u2212|\u2013|a|k|anode|cathode|pos|positive|neg|negative|plus|minus"
+    r"|v\+|v-|v\u2212|vcc|vdd|gnd|vss|in|out|input|output|g|d|s|b|c|e)$"
+)
+
+
+def _is_stock_library_uri(lib: str, uri: str | None) -> bool:
+    """True only when ``uri`` points directly to the stock KiCad symbol library ``{lib}.kicad_sym`` (or ``.lib``)."""
+    if not uri or ".." in uri:
+        return False
+    norm = uri.replace("\\", "/")
+    prefix, sep, fname = norm.rpartition("/")
+    if not sep or fname not in (f"{lib}.kicad_sym", f"{lib}.lib"):
+        return False
+    return bool(_STOCK_LIB_PREFIX.match(prefix))
+
+
+def _norm_pin_name(name: str, pin_num: str | None = None) -> str:
+    s = name.strip()
+    if pin_num and s.endswith(f"_{pin_num}"):
+        s = s[: -(len(pin_num) + 1)].strip()
+    if s.startswith("~{") and s.endswith("}"):
+        s = s[2:-1].strip()
+    return "" if s in ("", "~") else s
 
 
 def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec | None, ref: str) -> tuple[bool, str]:
-    """Decide whether swapping the two terminals of ``ref`` is positively established as symmetric and non-polar.
+    """Decide whether swapping the two terminals of ``ref`` is positively and consistently established as symmetric.
 
     Returns ``(is_equivalent, reason)``.
     - A part must have exactly two pins in the netlist (and the same two numbered pads on the board if present).
-    - Equivalence requires POSITIVE identification: either the netlist ``libsource`` is in ``SYMMETRIC_STOCK_SYMBOLS``
-      (``Device:R``, ``Device:C``, ``Device:L``, ``Device:FerriteBead`` and their ``_Small``/``_US`` variants), OR the
-      spec explicitly sets ``symmetric: true`` for ``ref``.
-    - Any explicit ``symmetric: false`` or ``polarized: true`` in the spec, or any conflicting polarity evidence in
-      inspected netlist / board / spec fields (footprint, value, description, board ``descr`` / ``tags``, polar symbol),
-      overrides equivalence and classifies the swap as genuine.
-    - Everything else (unknown symbols, solar cells, diodes, LEDs, connectors, missing symbol evidence) is genuine.
+    - Equivalence requires consistent positive evidence across ALL available sources:
+      1. Either ``spec`` explicitly sets ``symmetric: true``, OR ``libsource`` is in ``SYMMETRIC_STOCK_SYMBOLS`` AND
+         ``(libraries ...)`` maps that library nickname to a stock KiCad library URI AND ``(libparts ...)`` contains
+         a matching entry with a consistent non-polar description and exactly two symmetric passive pins.
+      2. No source (``libsource``, ``libparts`` description/pins/types, ``libraries``, node ``pinfunction``/``pintype``,
+         netlist/board/spec footprints, values, descriptions, board ``descr``/``tags``, spec ``polarized``/``symmetric``)
+         may contradict non-polar symmetry.
+    - Missing or contradictory evidence is classified as genuine with an explicit reason.
     """
     design_pins = {p for (r, p) in design.pins if r == ref}
     if len(design_pins) != 2:
@@ -400,6 +436,7 @@ def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec 
         if txt and _POLAR_TEXT.search(txt):
             polar.append(f"{src} {txt!r}")
 
+    lp = None
     if part is not None:
         check_fp("netlist", part.footprint)
         check_text("netlist value", part.value)
@@ -407,8 +444,44 @@ def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec 
         sym_label = f"{part.lib}:{part.libpart}" if part.lib and part.libpart else (part.libpart or part.lib)
         if (part.lib and _POLAR_LIB.match(part.lib)) or (part.libpart and _POLAR_LIBPART.match(part.libpart)):
             polar.append(f"netlist symbol {sym_label!r}")
+        if part.lib and part.libpart:
+            lp = design.libparts.get((part.lib, part.libpart))
     else:
         sym_label = None
+
+    if lp is not None:
+        check_text("libpart description", lp.description)
+        if lp.pins:
+            if len(lp.pins) != 2:
+                polar.append(f"libpart defines {len(lp.pins)} pins (expected 2)")
+            else:
+                lp_nums = {p.num for p in lp.pins}
+                if lp_nums != design_pins:
+                    polar.append(f"libpart pin numbers {sorted(lp_nums)!r} do not match netlist pins {sorted(design_pins)!r}")
+                for p in lp.pins:
+                    if p.pin_type.lower() != "passive":
+                        polar.append(f"libpart pin {p.num} has non-passive type {p.pin_type!r}")
+                n1 = _norm_pin_name(lp.pins[0].name)
+                n2 = _norm_pin_name(lp.pins[1].name)
+                if _POLAR_PIN_NAME.match(n1) or _POLAR_PIN_NAME.match(n2):
+                    polar.append(f"libpart polarised pin names ({lp.pins[0].name!r}, {lp.pins[1].name!r})")
+                elif n1 != n2:
+                    polar.append(f"libpart asymmetric pin names ({lp.pins[0].name!r}, {lp.pins[1].name!r})")
+
+    p1_num, p2_num = sorted(design_pins)
+    fn1, pt1 = design.pin_meta.get((ref, p1_num), ("", ""))
+    fn2, pt2 = design.pin_meta.get((ref, p2_num), ("", ""))
+    if pt1 and pt1.lower() != "passive":
+        polar.append(f"node {ref}.{p1_num} pintype {pt1!r}")
+    if pt2 and pt2.lower() != "passive":
+        polar.append(f"node {ref}.{p2_num} pintype {pt2!r}")
+    if fn1 or fn2:
+        c1 = _norm_pin_name(fn1, p1_num)
+        c2 = _norm_pin_name(fn2, p2_num)
+        if _POLAR_PIN_NAME.match(c1) or _POLAR_PIN_NAME.match(c2):
+            polar.append(f"node polarised pin functions ({fn1!r}, {fn2!r})")
+        elif c1 != c2:
+            polar.append(f"node asymmetric pin functions ({fn1!r}, {fn2!r})")
 
     if board is not None:
         check_fp("board", board.footprints.get(ref))
@@ -425,15 +498,32 @@ def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec 
 
     if polar:
         if stock_sym or spec_sym:
-            return False, f"polarity evidence for {ref} conflicts ({'; '.join(polar)}); treated as genuine"
+            return False, f"polarity/asymmetry evidence for {ref} conflicts ({'; '.join(polar)}); treated as genuine"
         return False, f"{ref} is polarised ({'; '.join(polar)})"
 
-    if not stock_sym and not spec_sym:
-        if sym_label:
-            return False, f"symbol {sym_label!r} for {ref} is not in the symmetric non-polar allow-list and spec does not set symmetric=true"
-        return False, f"missing stock symmetric symbol or spec symmetric=true for {ref}; treated as genuine"
+    if spec_sym:
+        return True, ""
 
-    return True, ""
+    if stock_sym:
+        lib_uri = design.libraries.get(part.lib)
+        if not _is_stock_library_uri(part.lib, lib_uri):
+            if lib_uri is None:
+                return False, f"missing (libraries ...) entry for {part.lib!r} on {ref}; library nickname alone does not establish stock identity"
+            return False, f"library {part.lib!r} for {ref} maps to non-stock URI {lib_uri!r}; treated as genuine"
+        if lp is None:
+            return False, f"missing matching (libparts ...) entry for {sym_label!r} on {ref}; treated as genuine"
+        if not lp.pins:
+            return False, f"matching (libparts ...) entry for {sym_label!r} on {ref} has no pin definitions; treated as genuine"
+        if not lp.description:
+            return False, f"matching (libparts ...) entry for {sym_label!r} on {ref} has no description; treated as genuine"
+        family = _STOCK_SYMBOL_FAMILY[(part.lib, part.libpart)]
+        if family not in lp.description.lower():
+            return False, f"libpart description {lp.description!r} for {ref} does not match stock {sym_label!r} ({family}); treated as genuine"
+        return True, ""
+
+    if sym_label:
+        return False, f"symbol {sym_label!r} for {ref} is not in the symmetric non-polar allow-list and spec does not set symmetric=true"
+    return False, f"missing stock symmetric symbol or spec symmetric=true for {ref}; treated as genuine"
 
 
 def _swap_changes_compared_net_names(design: Design, spec: Spec | None, a, b) -> tuple[bool, str]:

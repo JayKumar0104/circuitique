@@ -65,14 +65,39 @@ def serialize_design(design):
                 parts_ls.append(f"(description {q(p.description)})")
             ls = " (libsource " + " ".join(parts_ls) + ")"
         out.append(f"(comp (ref {q(ref)}) (value {q(p.value or '')}) (footprint {q(p.footprint or '')}){ls})")
-    out.append(") (nets")
+    out.append(")")
+    if design.libparts:
+        out.append("(libparts")
+        for (_lib, _part), lp in sorted(design.libparts.items()):
+            desc = f" (description {q(lp.description)})" if lp.description is not None else ""
+            pins_s = ""
+            if lp.pins:
+                p_items = " ".join(
+                    f"(pin (num {q(p.num)}) (name {q(p.name)}) (type {q(p.pin_type)}))"
+                    for p in lp.pins
+                )
+                pins_s = f" (pins {p_items})"
+            out.append(f"(libpart (lib {q(lp.lib)}) (part {q(lp.part)}){desc}{pins_s})")
+        out.append(")")
+    if design.libraries:
+        out.append("(libraries")
+        for logical, uri in sorted(design.libraries.items()):
+            out.append(f"(library (logical {q(logical)}) (uri {q(uri)}))")
+        out.append(")")
+    out.append("(nets")
     nets = {}
     for (ref, pin), raw in sorted(design.pins.items()):
         nets.setdefault(raw, []).append((ref, pin))
     for i, (name, nodes) in enumerate(nets.items(), 1):
         out.append(f'(net (code {q(str(i))}) (name {q(name)}) (class "Default")')
         for ref, pin in nodes:
-            out.append(f'(node (ref {q(ref)}) (pin {q(pin)}) (pintype "passive"))')
+            pfunc, ptype = design.pin_meta.get((ref, pin), ("", ""))
+            extra = ""
+            if pfunc:
+                extra += f" (pinfunction {q(pfunc)})"
+            if ptype:
+                extra += f" (pintype {q(ptype)})"
+            out.append(f'(node (ref {q(ref)}) (pin {q(pin)}){extra})')
         out.append(")")
     out.append("))")
     return "\n".join(out)

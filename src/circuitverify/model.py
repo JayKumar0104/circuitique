@@ -73,6 +73,21 @@ def norm_net(name: str | None) -> str | None:
 
 
 @dataclass
+class LibPin:
+    num: str
+    name: str = ""
+    pin_type: str = ""
+
+
+@dataclass
+class LibPart:
+    lib: str
+    part: str
+    description: str | None = None
+    pins: tuple = ()   # tuple[LibPin, ...]
+
+
+@dataclass
 class Part:
     ref: str
     value: str | None = None
@@ -86,9 +101,12 @@ class Part:
 class Design:
     """Parts plus the net of every netlist node. ``pins`` maps (ref, pin) to the RAW net name."""
 
-    parts: dict = field(default_factory=dict)   # ref -> Part
-    pins: dict = field(default_factory=dict)    # (ref, pin) -> raw net name
+    parts: dict = field(default_factory=dict)      # ref -> Part
+    pins: dict = field(default_factory=dict)       # (ref, pin) -> raw net name
     tool: str | None = None
+    libparts: dict = field(default_factory=dict)   # (lib, part) -> LibPart
+    libraries: dict = field(default_factory=dict)  # logical library name -> uri
+    pin_meta: dict = field(default_factory=dict)   # (ref, pin) -> (pinfunction, pintype)
 
     def shared_unconnected_nets(self) -> frozenset[str]:
         """Stripped ``unconnected-*`` net names shared by two or more distinct (ref, pin) terminals."""
