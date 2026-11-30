@@ -12,6 +12,17 @@ from .sexp import ParseError, find, is_quoted, parse, uq
 
 _PAD_TYPES = frozenset({"thru_hole", "smd", "connect", "np_thru_hole"})
 _PAD_SHAPES = frozenset({"circle", "rect", "oval", "trapezoid", "roundrect", "custom"})
+# Explicit allow-list of known KiCad 6/7/8/9/10 root-level .kicad_pcb records.
+# Comparison is exact and case-sensitive; unknown records and case variants fail closed with LoadError.
+_BOARD_CHILDREN = frozenset({
+    "version", "generator", "generator_version", "host",
+    "general", "paper", "page", "title_block", "layers", "setup", "property",
+    "net", "net_class", "footprint",
+    "gr_text", "gr_text_box", "gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_curve", "gr_bbox",
+    "dimension", "segment", "arc", "via", "zone", "rule_area",
+    "group", "target", "image", "table", "barcode", "generated",
+    "embedded_fonts", "embedded_files", "teardrops", "component_classes",
+})
 _FOOTPRINT_CHILDREN = frozenset({
     "version", "generator", "generator_version", "layer", "tedit", "tstamp", "uuid", "at", "descr", "tags", "path",
     "autoplace_cost90", "autoplace_cost180", "solder_mask_margin", "solder_paste_margin", "solder_paste_ratio",
@@ -138,9 +149,9 @@ def parse_pcb(text: str) -> Board:
         raise LoadError(str(e)) from e
     if not root or root[0] != "kicad_pcb":
         raise LoadError("not a KiCad board: top-level form is not (kicad_pcb ...)")
-    check_records(root, "board", allowed_heads=None)
     if find(root, "module"):
         raise LoadError("board: legacy (module ...) footprints are not supported; convert to KiCad 6+ (footprint ...) format")
+    check_records(root, "board", _BOARD_CHILDREN)
     b = Board()
     v = one(root, "version", "board")
     if v is not None:

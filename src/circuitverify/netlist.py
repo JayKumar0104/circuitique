@@ -8,6 +8,7 @@ from .sexp import ParseError, find, parse, uq
 _EXPORT_CHILDREN = frozenset({
     "version", "design", "components", "groups", "variants", "libparts", "libraries", "nets",
 })
+_DESIGN_CHILDREN = frozenset({"source", "date", "tool", "sheet", "comment", "title_block"})
 _COMP_CHILDREN = frozenset({
     "ref", "value", "footprint", "datasheet", "description", "fields", "libsource", "property",
     "sheetpath", "tstamps", "tstamp", "units", "exclude_from_bom", "exclude_from_board", "dnp",
@@ -35,11 +36,24 @@ def parse_netlist(text_: str) -> Design:
     if not root or root[0] != "export":
         raise LoadError("not a KiCad netlist: top-level form is not (export ...)")
     check_records(root, "netlist", _EXPORT_CHILDREN)
+    text(root, "version", "netlist")
     d = Design()
     design = one(root, "design", "netlist")
     if design is not None:
-        check_records(design, "netlist design", allowed_heads=None)
+        check_records(design, "netlist design", _DESIGN_CHILDREN)
         d.tool = text(design, "tool", "netlist design")
+    groups = one(root, "groups", "netlist")
+    if groups is not None:
+        check_records(groups, "netlist (groups ...)", frozenset({"group"}))
+    variants = one(root, "variants", "netlist")
+    if variants is not None:
+        check_records(variants, "netlist (variants ...)", frozenset({"variant"}))
+    libparts_sec = one(root, "libparts", "netlist")
+    if libparts_sec is not None:
+        check_records(libparts_sec, "netlist (libparts ...)", frozenset({"libpart"}))
+    libraries_sec = one(root, "libraries", "netlist")
+    if libraries_sec is not None:
+        check_records(libraries_sec, "netlist (libraries ...)", frozenset({"library"}))
     comps = one(root, "components", "netlist")
     nets = one(root, "nets", "netlist")
     if comps is None or nets is None:
