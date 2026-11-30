@@ -335,6 +335,7 @@ def board_mutants(design: Design, board: Board, seed: int, cap: int) -> list:
         b.descriptions.pop(r, None)
         b.descr.pop(r, None)
         b.tags.pop(r, None)
+        b.evidence.pop(r, None)
         b.pads = {k: v for k, v in b.pads.items() if k[0] != r}
         b.pad_meta = {k: v for k, v in b.pad_meta.items() if k[0] != r}
         add("board_footprint_removed", f"remove footprint {r} from the board", b, ref=r)
@@ -400,6 +401,25 @@ _DESC_VOCAB = {
     "inductor": ("inductor", frozenset({"inductor", "small", "symbol"})),
     "ferrite": ("ferrite", frozenset({"ferrite", "bead", "small", "symbol"})),
 }
+
+# Stock keyword and footprint-filter allow-lists (KiCad 10.0.8 Device library: ki_keywords / ki_fp_filters of the
+# allow-listed symbols). A keywords copy must use only these words (case-insensitive); a footprint-filter copy must use
+# only these filters. A filter that selects polarised footprints ("CP_*") or anything else unlisted gives no positive
+# evidence, so the swap stays genuine.
+_KEYWORD_VOCAB = {
+    "resistor": frozenset({"r", "res", "resistor"}),
+    "capacitor": frozenset({"cap", "capacitor"}),
+    "inductor": frozenset({"inductor", "choke", "coil", "reactor", "magnetic"}),
+    "ferrite": frozenset({"l", "ferrite", "bead", "inductor", "filter"}),
+}
+_FP_FILTERS = {
+    "resistor": frozenset({"R_*"}),
+    "capacitor": frozenset({"C_*"}),
+    "inductor": frozenset({"Choke_*", "*Coil*", "Inductor_*", "L_*"}),
+    "ferrite": frozenset({"Inductor_*", "L_*", "*Ferrite*"}),
+}
+# Stock libpart Reference field (the reference prefix) per family.
+_REF_PREFIX = {"resistor": "R", "capacitor": "C", "inductor": "L", "ferrite": "FB"}
 
 # ---- Defeating (free-text) evidence: words that indicate polarity or asymmetry. Text is split into words on anything
 # that is not a letter or digit (underscores, hyphens, punctuation, whitespace) and again on camelCase / letter-digit
@@ -484,27 +504,133 @@ def _norm_pin_name(name: str, pin_num: str | None = None) -> str:
     return "" if s in ("", "~") else s
 
 
+def _evidence_copies(design: Design, board: Board | None, spec: Spec | None, ref: str) -> list:
+    """EVERY metadata copy of ``ref`` that the accepted records carry, as (source, kind, text), non-empty only.
+
+    One path for all inputs: the netlist comp record (value, footprint and ``Part.evidence``: direct description and
+    datasheet, libsource description, every field and property except the sheet name / file), its matching libpart
+    (``LibPart.evidence``: description, docs, every field, footprint filters; the libpart's Value / Footprint /
+    Reference fields get the kinds ``lib_value`` / ``lib_footprint`` / ``lib_reference``), the board footprint (its
+    name and ``Board.evidence``: every property except Reference, fp_text value / user, descr, tags) and the
+    specification (``spec_value`` / ``spec_footprint``). Models built directly in code without the readers fall back to
+    the joined ``description`` / ``keywords`` / board text fields.
+    """
+    out: list = []
+    part = design.parts.get(ref)
+    if part is not None:
+        out.append(("netlist footprint", "footprint", part.footprint))
+        out.append(("netlist value", "value", part.value))
+        if part.evidence:
+            out.extend(part.evidence)
+        else:
+            out.append(("netlist description", "description", part.description))
+            out.append(("netlist keywords", "keywords", part.keywords))
+        lp = design.libparts.get((part.lib, part.libpart)) if part.lib and part.libpart else None
+        if lp is not None:
+            lib_kinds = {"value": "lib_value", "footprint": "lib_footprint", "reference": "lib_reference"}
+            if lp.evidence:
+                out.extend((src, lib_kinds.get(kind, kind), txt) for src, kind, txt in lp.evidence)
+            else:
+                out.append(("libpart description", "description", lp.description))
+    if board is not None and ref in board.footprints:
+        out.append(("board footprint", "footprint", board.footprints[ref]))
+        if ref in board.evidence:
+            out.extend(board.evidence[ref])
+        else:
+            out += [("board value", "value", board.values.get(ref)),
+                    ("board description", "description", board.descriptions.get(ref)),
+                    ("board descr", "text", board.descr.get(ref)), ("board tags", "text", board.tags.get(ref))]
+    if spec is not None and ref in spec.parts:
+        out.append(("spec value", "spec_value", spec.parts[ref].get("value")))
+        out.append(("spec footprint", "spec_footprint", spec.parts[ref].get("footprint")))
+    return [(src, kind, txt) for src, kind, txt in out if isinstance(txt, str) and txt]
+
+
+def _stock_copy_conflicts(family: str, lp, part, copies: list) -> list:
+    """Every way the collected copies disagree with the stock non-polar evidence of ``family`` (empty list = none).
+
+    Allow-list rules: all description copies are one identical text in the family's stock vocabulary, and at least one
+    comes from the libpart; all keyword copies are one identical text of stock keywords; every footprint-filter copy is
+    the same set of stock filters; all footprint copies (netlist comp, its fields / properties, board name and
+    properties) are one identical footprint in the stock non-polar family; a libpart default footprint is in that family;
+    the spec footprint equals the netlist footprint or its name part; the libpart Value field is the symbol name and its
+    Reference field the stock prefix. Values (netlist, board, spec), datasheets and other free text have no stock form:
+    they are not equivalence evidence and are covered by the polarity veto only (a netlist / board value difference is
+    a value-parity question, which the board check does not compare).
+    """
+    by_kind: dict = {}
+    for src, kind, txt in copies:
+        by_kind.setdefault(kind, []).append((src, txt))
+    bad: list = []
+
+    def disagree(kind: str, label: str) -> bool:
+        texts = by_kind.get(kind, [])
+        if len({t for _, t in texts}) > 1:
+            bad.append(f"{label} copies disagree ({'; '.join(f'{s} {t!r}' for s, t in texts)})")
+            return True
+        return False
+
+    descs = by_kind.get("description", [])
+    if not disagree("description", "description"):
+        if not any(src.startswith("libpart") for src, _ in descs):
+            bad.append("no libpart description, so there is no stock description evidence")
+        for src, txt in descs[:1]:
+            if not _stock_description_ok(family, txt, required=True):
+                bad.append(f"{src} {txt!r} is not a recognised stock {family} description")
+    if not disagree("keywords", "keywords"):
+        for src, txt in by_kind.get("keywords", [])[:1]:
+            if not _plain_words(txt) <= _KEYWORD_VOCAB[family]:
+                bad.append(f"{src} {txt!r} is not in the stock {family} keyword vocabulary")
+    filter_sets = [(src, txt, frozenset(txt.split())) for src, txt in by_kind.get("fp_filters", [])]
+    if len({fs for _, _, fs in filter_sets}) > 1:
+        bad.append(f"footprint filter copies disagree ({'; '.join(f'{s} {t!r}' for s, t, _ in filter_sets)})")
+    for src, txt, fs in filter_sets:
+        if not fs <= _FP_FILTERS[family]:
+            bad.append(f"{src} {txt!r} selects footprints outside the stock {family} filters "
+                       f"({' '.join(sorted(_FP_FILTERS[family]))})")
+    fp_re = _STOCK_FP_FAMILY[family]
+    if not disagree("footprint", "footprint"):
+        for src, txt in by_kind.get("footprint", [])[:1]:
+            if not fp_re.match(txt):
+                bad.append(f"{src} {txt!r} is not in the stock non-polar {family} footprint families")
+    for src, txt in by_kind.get("lib_footprint", []):
+        if not fp_re.match(txt):
+            bad.append(f"{src} {txt!r} is not in the stock non-polar {family} footprint families")
+    for src, txt in by_kind.get("spec_footprint", []):
+        nfp = part.footprint or ""
+        if txt not in (nfp, nfp.split(":", 1)[-1]):
+            bad.append(f"{src} {txt!r} differs from the netlist footprint {nfp!r}")
+    for src, txt in by_kind.get("lib_value", []):
+        if txt != lp.part:
+            bad.append(f"{src} {txt!r} is not the stock symbol name {lp.part!r}")
+    for src, txt in by_kind.get("lib_reference", []):
+        if txt != _REF_PREFIX[family]:
+            bad.append(f"{src} {txt!r} is not the stock reference prefix {_REF_PREFIX[family]!r}")
+    return bad
+
+
 def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec | None, ref: str) -> tuple[bool, str]:
     """Decide whether swapping the two terminals of ``ref`` is positively and consistently established as symmetric.
 
     Returns ``(is_equivalent, reason)``. The design fails safe: equivalence needs POSITIVE structured evidence, and
-    anything missing, unknown or contradictory makes the swap genuine.
+    anything missing, unknown or contradictory makes the swap genuine. Every metadata copy is collected through one
+    path (``_evidence_copies``), so no accepted record is left out.
 
     Positive evidence (one of):
       * spec ``symmetric: true`` (an explicit human declaration), or
       * ALL of: a ``libsource`` in ``SYMMETRIC_STOCK_SYMBOLS``; ``(libraries ...)`` mapping that nickname to a stock
         KiCad library URI; a matching ``(libparts ...)`` entry with exactly two pins whose numbers equal the netlist's,
-        both of type exactly ``passive`` and both unnamed (``""`` / ``"~"``); a libpart description written only in the
-        family's stock vocabulary; netlist (and board, when present) component descriptions in the same vocabulary;
-        and a netlist footprint (and board footprint, when present) in the stock non-polar footprint family of the
-        symbol (``_STOCK_FP_FAMILY``). A part with no footprint has no positive footprint evidence.
-    Defeating evidence (any one makes the swap genuine, whatever the positive evidence):
+        both of type exactly ``passive`` and both unnamed (``""`` / ``"~"``); and EVERY collected copy consistent with
+        the stock non-polar evidence of the symbol's family (``_stock_copy_conflicts``: identical copies, each in the
+        stock allow-list of descriptions, keywords, footprint filters and non-polar footprints). A part with no
+        footprint has no positive footprint evidence.
+    Defeating evidence (any one makes the swap genuine, whatever the positive evidence, ``symmetric: true`` included):
       * spec ``symmetric: false`` / ``polarized: true``; a part that is not exactly two pins (pads) on both sides;
-      * a polarity / asymmetry word (see ``_polarity_words``) in any free-text field: netlist value, description,
-        keywords, footprint, symbol names; libpart description and pin names; board footprint, value, Description,
-        ``descr``, ``tags``; spec value and footprint;
+      * a polarity / asymmetry word (see ``_polarity_words``) in ANY collected copy (``_evidence_copies``), or a
+        polarised symbol name;
       * node / board pad ``pinfunction`` / ``pintype``: non-passive types, polarity names, differing names, several
-        different definitions of one pin, or a board pad whose metadata differs from the netlist node's.
+        different definitions of one pin, or a board pad whose metadata differs from the netlist node's; libpart pin
+        count, types or names.
     """
     design_pins = {p for (r, p) in design.pins if r == ref}
     if len(design_pins) != 2:
@@ -525,8 +651,8 @@ def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec 
     spec_sym = spec is not None and spec.symmetric.get(ref) is True
 
     polar: list[str] = []
-
-    def check_text(src: str, txt: str | None) -> None:
+    copies = _evidence_copies(design, board, spec, ref)
+    for src, _kind, txt in copies:
         ws = _polarity_words(txt)
         if ws:
             polar.append(f"{src} {txt!r} (polarity word(s) {', '.join(ws)})")
@@ -534,12 +660,10 @@ def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec 
     lp = None
     sym_label = None
     if part is not None:
-        check_text("netlist footprint", part.footprint)
-        check_text("netlist value", part.value)
-        check_text("netlist description", part.description)
-        check_text("netlist keywords", part.keywords)
         sym_label = f"{part.lib}:{part.libpart}" if part.lib and part.libpart else (part.libpart or part.lib)
-        check_text("netlist symbol", sym_label)
+        ws = _polarity_words(sym_label)
+        if ws:
+            polar.append(f"netlist symbol {sym_label!r} (polarity word(s) {', '.join(ws)})")
         if (part.lib and _POLAR_LIB.match(part.lib)) or (part.libpart and _POLAR_LIBPART.match(part.libpart)):
             polar.append(f"netlist symbol {sym_label!r}")
         if part.lib and part.libpart:
@@ -547,7 +671,6 @@ def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec 
 
     lp_names: tuple = ()
     if lp is not None:
-        check_text("libpart description", lp.description)
         if lp.pins:
             if len(lp.pins) != 2:
                 polar.append(f"libpart defines {len(lp.pins)} pins (expected 2)")
@@ -600,9 +723,7 @@ def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec 
     net2 = single("node", p2_num, design.pin_meta.get((ref, p2_num), ()))
     check_pin_labels("node", net1[0], net1[1], net2[0], net2[1])
 
-    board_fp = None
     if board is not None and ref in board.footprints:
-        board_fp = board.footprints.get(ref)
         pad1 = single("board pad", p1_num, board.pad_meta.get((ref, p1_num), ()))
         pad2 = single("board pad", p2_num, board.pad_meta.get((ref, p2_num), ()))
         check_pin_labels("board pad", pad1[0], pad1[1], pad2[0], pad2[1])
@@ -610,19 +731,6 @@ def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec 
             # A board pad that carries metadata must carry exactly the netlist node's (KiCad copies it on update).
             if bm != ("", "") and bm != nm:
                 polar.append(f"netlist node and board pad {ref}.{num} disagree on pinfunction/pintype ({nm!r} vs {bm!r})")
-
-    if board is not None:
-        check_text("board footprint", board.footprints.get(ref))
-        check_text("board value", board.values.get(ref))
-        check_text("board description", board.descriptions.get(ref))
-        check_text("board descr", board.descr.get(ref))
-        check_text("board tags", board.tags.get(ref))
-
-    if spec is not None:
-        sp_part = spec.parts.get(ref)
-        if sp_part is not None:
-            check_text("spec footprint", sp_part.get("footprint"))
-            check_text("spec value", sp_part.get("value"))
 
     if polar:
         if stock_sym or spec_sym:
@@ -637,7 +745,7 @@ def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec 
             return False, f"symbol {sym_label!r} for {ref} is not in the symmetric non-polar allow-list and spec does not set symmetric=true"
         return False, f"missing stock symmetric symbol or spec symmetric=true for {ref}; treated as genuine"
 
-    # Stock symbol: every piece of positive evidence must be present and recognised.
+    # Stock symbol: every piece of positive evidence must be present and recognised, and every copy must agree.
     family = _STOCK_SYMBOL_FAMILY[(part.lib, part.libpart)]
     lib_uri = design.libraries.get(part.lib)
     if not _is_stock_library_uri(part.lib, lib_uri):
@@ -652,20 +760,12 @@ def _assess_passive_equivalence(design: Design, board: Board | None, spec: Spec 
         return False, f"libpart pins of {sym_label!r} on {ref} are named {lp_names!r}; stock symmetric pins are unnamed; treated as genuine"
     if named_functions:
         return False, f"named pin functions on {ref} ({'; '.join(named_functions)}); stock symmetric pins are unnamed; treated as genuine"
-    if not _stock_description_ok(family, lp.description, required=True):
-        return False, (f"libpart description {lp.description!r} for {ref} is not a recognised stock {sym_label!r} ({family}) "
-                       f"description; treated as genuine")
-    for src, txt in (("netlist description", part.description),
-                     ("board description", board.descriptions.get(ref) if board is not None else None)):
-        if not _stock_description_ok(family, txt, required=False):
-            return False, f"{src} {txt!r} for {ref} is not a recognised stock {family} description; treated as genuine"
-    fp_re = _STOCK_FP_FAMILY[family]
     if not part.footprint:
         return False, f"{ref} has no footprint, so there is no positive stock non-polar footprint evidence; treated as genuine"
-    for src, fp in (("netlist", part.footprint), ("board", board_fp)):
-        if fp is not None and not fp_re.match(fp):
-            return False, (f"{src} footprint {fp!r} of {ref} is not in the stock non-polar {family} footprint families; "
-                           f"treated as genuine")
+    conflicts = _stock_copy_conflicts(family, lp, part, copies)
+    if conflicts:
+        return False, (f"metadata of {ref} is not consistent with stock {sym_label!r} non-polar evidence "
+                       f"({'; '.join(conflicts)}); treated as genuine")
     return True, ""
 
 

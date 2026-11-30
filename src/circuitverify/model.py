@@ -72,6 +72,29 @@ def norm_net(name: str | None) -> str | None:
     return stripped
 
 
+# Metadata kinds by (case-insensitive) KiCad field / property name. Any other name is free text ("text"), kept as
+# "NAME: VALUE" so a user field such as "Polarity" is visible to the polarity veto. Names that describe the sheet a
+# symbol sits on, not the part, carry no part evidence and are not collected.
+METADATA_KINDS = {
+    "description": "description", "ki_description": "description", "ki_keywords": "keywords",
+    "ki_fp_filters": "fp_filters", "footprint": "footprint", "value": "value", "datasheet": "datasheet",
+    "reference": "reference",
+}
+NOT_PART_METADATA = frozenset({"sheetname", "sheetfile"})
+
+
+def metadata_entry(source: str, name: str, value: str | None):
+    """One collected metadata copy ``(source, kind, text)`` for field / property ``name``, or None (empty value, or a
+    sheet-level name)."""
+    if not value:
+        return None
+    key = name.lower()
+    if key in NOT_PART_METADATA:
+        return None
+    kind = METADATA_KINDS.get(key, "text")
+    return (f"{source} {name!r}", kind, value if kind != "text" else f"{name}: {value}")
+
+
 @dataclass
 class LibPin:
     num: str
@@ -85,6 +108,10 @@ class LibPart:
     part: str
     description: str | None = None
     pins: tuple = ()   # tuple[LibPin, ...]
+    # Every metadata copy of the libpart record, as (source, kind, text) (see ``metadata_entry``); used only by the
+    # equivalence assessment, which collects ALL copies uniformly. Read-only metadata, never mutated, so it is left out
+    # of model equality (a mutant never changes it).
+    evidence: tuple = field(default=(), compare=False)
 
 
 @dataclass
@@ -96,6 +123,10 @@ class Part:
     libpart: str | None = None
     lib: str | None = None
     keywords: str | None = None   # symbol keywords (netlist ki_keywords property); used only to defeat equivalence
+    # Every metadata copy of the comp record other than (value) / (footprint), as (source, kind, text) (see
+    # ``metadata_entry``): direct description and datasheet, libsource description, every field and property.
+    # Read-only (no mutant changes it) and left out of model equality.
+    evidence: tuple = field(default=(), compare=False)
 
 
 @dataclass
@@ -164,6 +195,10 @@ class Board:
     tags: dict = field(default_factory=dict)         # ref -> board footprint (tags ...) text (when present)
     # (ref, pad number) -> list of (pinfunction, pintype), one per physical pad, parallel to ``pads`` ("" = absent)
     pad_meta: dict = field(default_factory=dict)
+    # ref -> tuple of every metadata copy of the footprint record other than its name, as (source, kind, text) (see
+    # ``metadata_entry``): every property except Reference, fp_text value / user, descr, tags. Read-only metadata,
+    # left out of model equality.
+    evidence: dict = field(default_factory=dict, compare=False)
 
     def shared_unconnected_nets(self) -> frozenset[str]:
         """Stripped ``unconnected-*`` net names shared by two or more distinct (ref, pad) terminals."""

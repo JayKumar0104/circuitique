@@ -1,7 +1,7 @@
 """Read a KiCad s-expression netlist (.net, as written by `kicad-cli sch export netlist --format kicadsexpr`)."""
 from __future__ import annotations
 
-from .model import Design, LibPart, LibPin, LoadError, Part, decode_input, read_input
+from .model import Design, LibPart, LibPin, LoadError, Part, decode_input, metadata_entry, read_input
 from .reader import NetRegistry, check_records, one, parse_nonneg_int, text
 from .sexp import ParseError, find, parse, uq
 
@@ -25,7 +25,10 @@ _NET_CHILDREN = frozenset({"code", "name", "class", "node"})
 _NODE_CHILDREN = frozenset({"ref", "pin", "pinfunction", "pintype"})
 
 
-def _collect_field_descriptions(fields_sec, where: str, descs: list[str]) -> None:
+def _collect_field_descriptions(fields_sec, where: str, descs: list[str], evidence: list | None = None,
+                                source: str = "") -> None:
+    """Validate a (fields ...) section; collect its Description values into ``descs`` and EVERY non-empty field into
+    ``evidence`` as a metadata copy (see ``metadata_entry``)."""
     check_records(fields_sec, f"{where} fields", frozenset({"field"}))
     for fld in find(fields_sec, "field"):
         if len(fld) not in (2, 3) or not isinstance(fld[1], list) or not fld[1] or fld[1][0] != "name":
@@ -37,6 +40,13 @@ def _collect_field_descriptions(fields_sec, where: str, descs: list[str]) -> Non
             fval = uq(fld[2])
             if fname.lower() == "description" and fval and fval not in descs:
                 descs.append(fval)
+            if evidence is not None:
+                _add_evidence(evidence, metadata_entry(f"{source} field", fname, fval))
+
+
+def _add_evidence(evidence: list, entry) -> None:
+    if entry is not None:
+        evidence.append(entry)
 
 
 def load_netlist(path: str, data: bytes | None = None) -> Design:
@@ -82,15 +92,27 @@ def parse_netlist(text_: str) -> Design:
             if (lp_lib, lp_part) in d.libparts:
                 raise LoadError(f"duplicate {where} in netlist")
             lp_descs: list[str] = []
+            lp_ev: list = []
             lp_desc = text(lp, "description", where)
             if lp_desc:
                 lp_descs.append(lp_desc)
+                lp_ev.append(("libpart description", "description", lp_desc))
+            lp_docs = text(lp, "docs", where)
+            if lp_docs:
+                lp_ev.append(("libpart docs", "datasheet", lp_docs))
             lp_fields = one(lp, "fields", where)
             if lp_fields is not None:
-                _collect_field_descriptions(lp_fields, where, lp_descs)
+                _collect_field_descriptions(lp_fields, where, lp_descs, lp_ev, "libpart")
             lp_fps = one(lp, "footprints", where)
             if lp_fps is not None:
                 check_records(lp_fps, f"{where} footprints", frozenset({"fp"}))
+                filters = []
+                for fpn in find(lp_fps, "fp"):
+                    if len(fpn) != 2 or not isinstance(fpn[1], str):
+                        raise LoadError(f"{where}: malformed (fp ...): expected exactly one footprint filter text")
+                    filters.append(uq(fpn[1]))
+                if any(filters):
+                    lp_ev.append(("libpart footprints", "fp_filters", " ".join(filters)))
             lp_pins_list: list[LibPin] = []
             lp_pins_sec = one(lp, "pins", where)
             if lp_pins_sec is not None:
@@ -105,7 +127,7 @@ def parse_netlist(text_: str) -> Design:
                     ptype = text(pnode, "type", pwhere) or ""
                     lp_pins_list.append(LibPin(pnum, pname, ptype))
             d.libparts[(lp_lib, lp_part)] = LibPart(
-                lp_lib, lp_part, "; ".join(lp_descs) if lp_descs else None, tuple(lp_pins_list),
+                lp_lib, lp_part, "; ".join(lp_descs) if lp_descs else None, tuple(lp_pins_list), tuple(lp_ev),
             )
     libraries_sec = one(root, "libraries", "netlist")
     if libraries_sec is not None:
@@ -139,6 +161,16 @@ def parse_netlist(text_: str) -> Design:
         libpart = None
         descs: list[str] = []
         kws: list[str] = []
+        # Every metadata copy the record carries (Review 8): nothing accepted by the allow-list is dropped before the
+        # equivalence assessment, which needs every copy to agree with the stock non-polar evidence.
+        ev: list = []
+        c_desc = text(comp, "description", f"component {ref}")
+        if c_desc:
+            descs.append(c_desc)
+            ev.append(("netlist comp description", "description", c_desc))
+        c_ds = text(comp, "datasheet", f"component {ref}")
+        if c_ds:
+            ev.append(("netlist comp datasheet", "datasheet", c_ds))
         ls = one(comp, "libsource", f"component {ref}")
         if ls is not None:
             check_records(ls, f"component {ref} libsource", _LIBSOURCE_CHILDREN)
@@ -146,21 +178,24 @@ def parse_netlist(text_: str) -> Design:
             libpart = text(ls, "part", f"component {ref} libsource") or None
             ls_desc = text(ls, "description", f"component {ref} libsource")
             if ls_desc:
-                descs.append(ls_desc)
+                if ls_desc not in descs:
+                    descs.append(ls_desc)
+                ev.append(("netlist libsource description", "description", ls_desc))
         fields_sec = one(comp, "fields", f"component {ref}")
         if fields_sec is not None:
-            _collect_field_descriptions(fields_sec, f"component {ref}", descs)
+            _collect_field_descriptions(fields_sec, f"component {ref}", descs, ev, "netlist comp")
         for prop in find(comp, "property"):
             check_records(prop, f"component {ref} property", _PROP_CHILDREN)
             pname = text(prop, "name", f"component {ref} property", required=True)
             pval = text(prop, "value", f"component {ref} property {pname}")
+            _add_evidence(ev, metadata_entry("netlist comp property", pname, pval))
             if pname.lower() == "description" and pval and pval not in descs:
                 descs.append(pval)
             elif pname.lower() == "ki_keywords" and pval and pval not in kws:
                 kws.append(pval)
         desc = "; ".join(descs) if descs else None
         d.parts[ref] = Part(ref, val, fp if fp else None, description=desc, libpart=libpart, lib=lib,
-                            keywords="; ".join(kws) if kws else None)
+                            keywords="; ".join(kws) if kws else None, evidence=tuple(ev))
     codes: set[int] = set()
     net_reg = NetRegistry("netlist")
     for n, net in enumerate(find(nets, "net"), 1):
