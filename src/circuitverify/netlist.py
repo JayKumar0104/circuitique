@@ -5,16 +5,19 @@ from .model import Design, LibPart, LibPin, LoadError, Part, decode_input, read_
 from .reader import NetRegistry, check_records, one, parse_nonneg_int, text
 from .sexp import ParseError, find, parse, uq
 
+# Exact, case-sensitive allow-lists of the records KiCad's netlist exporter writes at each level
+# (eeschema/netlist_exporters/netlist_exporter_xml.cpp, written as s-expressions by netlist_exporter_kicad.cpp, at
+# 6.0.11, 7.0.11, 8.0.0, 8.0.9, 9.0.0, 9.0.9 and 10.0.8; attributes become child records). See docs/KICAD_RECORDS.md.
 _EXPORT_CHILDREN = frozenset({
     "version", "design", "components", "groups", "variants", "libparts", "libraries", "nets",
 })
-_DESIGN_CHILDREN = frozenset({"source", "date", "tool", "sheet", "comment", "title_block"})
+_DESIGN_CHILDREN = frozenset({"source", "date", "tool", "textvar", "sheet"})
 _COMP_CHILDREN = frozenset({
-    "ref", "value", "footprint", "datasheet", "description", "fields", "libsource", "property",
-    "sheetpath", "tstamps", "tstamp", "units", "exclude_from_bom", "exclude_from_board", "dnp",
+    "ref", "value", "footprint", "datasheet", "description", "fields", "libsource", "property", "sheetpath",
+    "tstamps", "units", "component_classes", "duplicate_pin_numbers_are_jumpers", "jumper_pin_groups", "variants",
 })
-_LIBSOURCE_CHILDREN = frozenset({"lib", "part", "description", "docs", "aliases"})
-_LIBPART_CHILDREN = frozenset({"lib", "part", "description", "docs", "footprints", "fields", "aliases", "pins"})
+_LIBSOURCE_CHILDREN = frozenset({"lib", "part", "description"})
+_LIBPART_CHILDREN = frozenset({"lib", "part", "description", "docs", "footprints", "fields", "pins"})
 _LIBPIN_CHILDREN = frozenset({"num", "name", "type"})
 _LIBRARY_CHILDREN = frozenset({"logical", "uri"})
 _PROP_CHILDREN = frozenset({"name", "value"})
@@ -88,9 +91,6 @@ def parse_netlist(text_: str) -> Design:
             lp_fps = one(lp, "footprints", where)
             if lp_fps is not None:
                 check_records(lp_fps, f"{where} footprints", frozenset({"fp"}))
-            lp_aliases = one(lp, "aliases", where)
-            if lp_aliases is not None:
-                check_records(lp_aliases, f"{where} aliases", frozenset({"alias"}))
             lp_pins_list: list[LibPin] = []
             lp_pins_sec = one(lp, "pins", where)
             if lp_pins_sec is not None:
