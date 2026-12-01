@@ -14,7 +14,7 @@ from ..quantity import show
 from ..spice import crosscheck
 from ..spice.bindings import parse_binding
 from ..spice.deck import build_deck, last_point, netlist_flags
-from ..spice.measure import (KINDS, RATING_UNIT, RatingError, Unmeasurable, _ref, as_measurements, decimate, judge, limits, measure,
+from ..spice.measure import (KINDS, RATING_UNIT, RatingError, Unmeasurable, _ref, as_measurements, beyond_supply, decimate, judge, limits, measure,
                              no_evidence, precheck, range_violations, rating_limit, read_scenarios, signal, stress, unit_of, validate, validate_component, _db)
 from ..spice.simulate import QUALIFIED, find, identity, selftest, simulate
 from .base import Context, Engine, not_verified
@@ -150,9 +150,11 @@ class NgspiceEngine(Engine):
             res.findings.append(Finding(self.name, "sim.unstable", f"scenario {name}: {sim.found[0][1]}", [name]))
         for why in deck.unfed:
             res.findings.append(Finding(self.name, "sim.unfed_pin", f"scenario {name}: {why}", [name]))
+        for why in deck.unranged:
+            res.findings.append(Finding(self.name, "sim.no_supply_range", f"scenario {name}: {why}", [name], "warning"))
         outside = range_violations(sim)
-        if outside:
-            res.findings.append(Finding(self.name, "sim.outside_model_range", f"scenario {name}: {'; '.join(outside)}", [name], "warning"))
+        if outside or beyond_supply(sim):
+            res.findings.append(Finding(self.name, "sim.outside_model_range", f"scenario {name}: {'; '.join([*outside, *beyond_supply(sim)])}", [name], "warning"))
         marks = []
         for r in todo:
             verdict, reason, kw = self._judge(ctx, r, sim, marks)
@@ -187,7 +189,7 @@ class NgspiceEngine(Engine):
         except Unmeasurable as e:
             return e.verdict, str(e), kw
         verdict, reason, margin, unc = judge(fine, coarse, lo, hi)
-        kw["weak"] = no_evidence(r, sim.deck, fine) if verdict is Verdict.PASS else ""
+        kw["weak"] = no_evidence(r, sim, fine) if verdict is Verdict.PASS else ""
         kw["measurements"] = as_measurements(r, fine, margin, unc)
         marks += [{"requirement": r.id, "unit": unit_of(r), **m, **({"min": lo} if lo is not None else {}), **({"max": hi} if hi is not None else {})}
                   for m in (fine.marks or [{"type": "level"}])]

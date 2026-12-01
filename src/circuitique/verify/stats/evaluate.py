@@ -96,7 +96,7 @@ class Bench:
         state = {Verdict.PASS: OK, Verdict.FAIL: VIOLATED}.get(verdict, UNKNOWN)
         if doubt and state in (OK, VIOLATED):
             return Point(UNKNOWN, doubt)
-        weak = no_evidence(r, sim.deck, fine) if state == OK else ""
+        weak = no_evidence(r, sim, fine) if state == OK else ""
         if weak:
             return Point(UNKNOWN, weak)
         low, high = (None, None) if fine.decided else (fine.low, fine.high)

@@ -25,13 +25,14 @@ REL_FLOOR = 1e-6
 ABS_FLOOR = {"V": 1e-6, "A": 1e-11, "W": 1e-9, "dB": 1e-5, "V/V": 1e-8, "Hz": 0.0, "s": 0.0, "%": 1e-4}
 SAFETY = 4.0              # |limit - value| must exceed SAFETY * |fine - coarse|
 MAX_PHASE_STEP = math.radians(45)
+BEYOND, BATTERY = 3.0, 50.0      # a node at rest above 3 times the sum of all sources plus 50 V (a battery inside a model) is implausible
 MIN_REFERENCE = -60.0     # dB relative to the source: a weaker response at the reference frequency is not a pass band
 FLAT = 0.5                # dB by which the response may vary over the octave at the reference frequency
 NEAR_END = 0.02           # overshoot: the signal must end this close to 'final', as a fraction of the step
 REVERSE_MAX = 0.5         # V, for polarised capacitors
 OUTSIDE = 0.3             # V by which an output of a model may lie outside its supply
 NOTHING_DB = -180.0       # relative to the source: below it nothing arrives
-NOTHING_A = 1e-11         # current of a source that supplies nothing
+NOTHING = 1e-9            # of the limit: a smaller current of a source is no current
 PLATEAU = 0.25            # over the last tenth of the window a signal with 'final: end' may move by this fraction of the band
 ANALYSES = {
     "sim.voltage": ("op",), "sim.current": ("op",), "sim.power": ("op",), "sim.ac_gain": ("ac",), "sim.ac_cutoff": ("ac",),
@@ -817,6 +818,24 @@ def validate_component(key: str, raw) -> list:
     return []
 
 
+def _implausible(sim: Sim) -> list:
+    """A node at rest far beyond everything the scenario supplies: an amplifier model without limits that has run away, whose
+    small-signal answer is then no more than arithmetic. Needs no knowledge of pins; a current source can make any voltage."""
+    sources = [e for e in sim.deck.elements if e.external and e.letter in "VI"]
+    if any(e.letter == "I" and e.value for e in sources):
+        return []
+    most = BEYOND * sum(abs(e.value or 0.0) for e in sources) + BATTERY
+    stated = {sim.deck.pins.get((r, p)) for r, x, y, *_ in sim.deck.ranges for p in (x, y)}
+    out = []
+    for e in sim.deck.elements:
+        if e.letter == "X":
+            for n in dict.fromkeys(e.nodes):
+                v = _volts(sim.op, n)[0]
+                if n not in stated and abs(v) > most:
+                    out.append(f"{e.ref}: {sim.deck.labels.get(n, n)} rests at {show(v, 'V')}, far beyond what the sources of the scenario can give")
+    return out
+
+
 def range_violations(sim: Sim) -> list:
     """Stated validity ranges of models that the simulated circuit leaves. The model's answer is then not used."""
     out = []
@@ -835,6 +854,16 @@ def range_violations(sim: Sim) -> list:
         if min(vs) < lo - 1e-6 or max(vs) > hi + 1e-6:
             out.append(f"{ref}: {show(min(vs), 'V')} to {show(max(vs), 'V')} between pins {x} and {y} is outside the stated range of its model "
                        f"({show(lo, 'V')} to {show(hi, 'V')})")
+    out += _implausible(sim)
+    return out
+
+
+def beyond_supply(sim: Sim) -> list:
+    """Outputs of models that lie outside their supply at an accepted point. Found once per simulation."""
+    if sim.beyond is not None:
+        return sim.beyond
+    plots = [sim.op] + ([sim.plot] if sim.deck.scenario.analysis.type in ("tran", "dc") else [])
+    sim.beyond = out = []
     for ref in sorted({r for r, *_ in sim.deck.outputs}):
         pairs = [(x, y) for r, x, y, lo, _ in sim.deck.ranges if r == ref and lo > 0]
         nodes = [sim.deck.pins.get((ref, p)) for pair in pairs for p in pair]
@@ -850,23 +879,29 @@ def range_violations(sim: Sim) -> list:
                 under = max(min(r) - a for a, *r in zip(v, *rails)) if below else 0.0
                 if max(over, under) > OUTSIDE:
                     out.append(f"{ref}: its output pin {pin} lies {show(max(over, under), 'V')} {'above' if over >= under else 'below'} its supply, "
-                               "which the part cannot do")
+                               f"which an amplifier cannot do. If this part can (a converter, a charge pump), state a range for pin {pin} in its binding's valid_range")
                     break
     return out
 
 
-def no_evidence(req: Requirement, deck: Deck, m: Measured) -> str:
+def no_evidence(req: Requirement, sim: Sim, m: Measured) -> str:
     """Why a value within the limits is no evidence for the requirement ('' if it is): the kind of analysis or the scenario itself
     sets it, or nothing arrives at all. Only passes are withheld for this."""
+    deck = sim.deck
     p, k, a = req.params, req.kind, deck.scenario.analysis
     ref = p.get("part") or p.get("through")
-    if deck.unfed:
-        return deck.unfed[0]
+    if deck.unfed or deck.unranged:
+        return [*deck.unfed, *deck.unranged][0]
+    if beyond_supply(sim):
+        return beyond_supply(sim)[0]
     if a.type in ("op", "dc"):
         kinds = {e.letter for e in deck.elements if e.ref == ref and not e.external and e.letter in "RCL"} if deck.scenario.source(ref or "") is None else set()
         what = k.split(".")[1]
         if kinds == {"C"} and what in ("current", "power") or kinds == {"L"} and what in ("voltage", "power"):
             return f"the {what} of {'a capacitor' if kinds == {'C'} else 'an inductor'} is 0 in this analysis ({a.type}) whatever the circuit does; it needs a transient"
+        idle = _idle(deck, ref, p) if what in ("current", "power", "voltage", "dc_sweep_bounds") and deck.scenario.source(ref or "") is None else ""
+        if idle:
+            return f"{idle}, so what it carries is 0 in this analysis ({a.type}) whatever the circuit does; it needs a transient"
         ends = {deck.node(p["at"]), deck.node(_ref(req, deck))} if "at" in p else set()
         # a net that an inductor of the design ties to ground is 0 V because of the design; the voltage across one is not
         if ends and "0" not in ends and ends <= _by_inductors(deck, min(ends)):
@@ -877,8 +912,10 @@ def no_evidence(req: Requirement, deck: Deck, m: Measured) -> str:
             return f"source {s.name} has a {s.shape[0]}, which this analysis ({a.type}) replaces by its dc value; a rating needs the transient"
     if k == "sim.ac_gain" and m.high < (NOTHING_DB if p["unit"] == "dB" else 10 ** (NOTHING_DB / 20)):
         return f"the response is below {NOTHING_DB:g} dB relative to the source: nothing arrives at {p['at']}"
-    if k == "sim.current" and p["through"] in deck.sources and max(abs(m.low), abs(m.high)) < NOTHING_A:
-        return f"source {p['through']} delivers no current at all: nothing that takes any is connected to it"
+    if k == "sim.current" and p["through"] in deck.sources:
+        most, flow = max(abs(x) for x in limits(req) if x is not None), max(abs(m.low), abs(m.high))
+        if flow < NOTHING * most:
+            return f"practically no current flows; source {p['through']} carries {show(flow, 'A')} against a limit of {show(most, 'A')}, as it would with nothing connected"
     if k == "sim.dc_sweep_bounds" and (p.get("from") is None or p.get("to") is None):
         return "the requirement does not state the range it is about (from and to)"
     if k in ("sim.tran_value", "sim.tran_bounds") and deck.scenario.initial:
@@ -892,13 +929,29 @@ def no_evidence(req: Requirement, deck: Deck, m: Measured) -> str:
     return ""
 
 
-def _by_inductors(deck: Deck, node: str) -> set:
-    """The nodes joined to ``node`` by inductors (and ammeters in series with them) alone."""
+def _idle(deck: Deck, ref: str | None, p: dict) -> str:
+    """Why a two-terminal part carries nothing at DC, one element away: it ends at capacitors only, or an inductor is parallel to it.
+    The part is the one a requirement names, or that lies between ``at`` and ``ref`` where neither is ground."""
+    meters = {e.nodes[1]: e.nodes[0] for e in deck.ammeters.values()}
+    parts = {r: {deck.pins[(r, t)] for t in ts} for r, ts in deck.terminals.items() if len(ts) == 2}
+    ends = {deck.node(p["at"]), deck.node(p.get("ref") or deck.scenario.ground)} if "at" in p else set()
+    for r in [ref] if ref in parts else [r for r, n in parts.items() if n == ends and "0" not in ends]:
+        for n in parts[r] - {"0"}:
+            rest = [e for e in deck.elements if not any(e is x for x in deck.ammeters.values()) and e.ref != r and n in (meters.get(x, x) for x in e.nodes)]
+            if rest and all(e.letter == "C" for e in rest):
+                return f"{r} ends at net {deck.labels.get(n, n)}, where only capacitors are connected"
+        if len(parts[r]) == 2 and parts[r] <= _by_inductors(deck, min(parts[r]), r):
+            return f"an inductor is parallel to {r}"
+    return ""
+
+
+def _by_inductors(deck: Deck, node: str, skip: str | None = None) -> set:
+    """The nodes joined to ``node`` by inductors (and ammeters in series with them) alone, other than part ``skip``."""
     out, todo, meters = {node}, [node], list(deck.ammeters.values())
     while todo:
         n = todo.pop()
         for e in deck.elements:
-            if n in e.nodes and (e.letter == "L" or e in meters):
+            if n in e.nodes and (e.letter == "L" and e.ref != skip or e in meters):
                 new = set(e.nodes) - out
                 out |= new
                 todo += new
