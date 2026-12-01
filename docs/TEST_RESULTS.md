@@ -17,9 +17,10 @@ Run on 2026-11-30:
 
 | Environment | Python | Result |
 |---|---|---|
+| GitHub Actions (`ubuntu-latest`) | 3.10.22, 3.11.18, 3.12.16, 3.13.18 | 1095 passed, 1 skipped on each |
 | macOS (arm64) | 3.10.22, 3.11.18, 3.12.14, 3.13.9 | 1095 passed, 1 skipped on each |
 
-The skipped test also passes when enabled with KiCad 10.0.8.
+The GitHub Actions figures are from [run 46554764478](https://github.com/JayKumar0104/circuitique/actions/runs/46554764478) (commit `a84ad62`), where each job also ran `check`, `mutate` and `hash` on the bundled example. The skipped test passes locally when enabled with KiCad 10.0.8.
 
 The `v0.1.0` tag predates a test fix. On GitHub Actions the tagged commit reports one failure, in a release-scanner test that didn't allow for the CI account's name.
 
