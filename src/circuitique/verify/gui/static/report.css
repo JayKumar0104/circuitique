@@ -75,7 +75,7 @@ ul.warns li::before { content: "Warning: "; font-weight: 600; }
 .reqs td:nth-child(4) { min-width: 200px; overflow-wrap: anywhere; }
 .reqs td:nth-child(5) { min-width: 150px; }
 tr[data-verdict="fail"] > td:first-child, tr[data-verdict="not_verified"] > td:first-child, tr[data-verdict="indeterminate"] > td:first-child { font-weight: 600; }
-ol.caveats { margin: 0; padding-left: 28px; columns: 2 380px; font-size: 12.5px; } ol.caveats li { overflow-wrap: anywhere; break-inside: avoid; }
+ol.caveats { margin: 0; padding-left: 28px; columns: 2 380px; column-gap: 44px; font-size: 12.5px; } ol.caveats li { overflow-wrap: anywhere; break-inside: avoid; }
 ul.caveats { margin: 4px 0 0; padding-left: 16px; color: var(--ink2); font-size: 12.5px; }
 .meas { margin-bottom: 3px; }
 .meas .name { overflow-wrap: anywhere; }
