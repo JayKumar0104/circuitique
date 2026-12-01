@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+from circuitique.model import LoadError
 from circuitique.verify.model import Requirement, Status, Verdict
 from circuitique.verify.spice import crosscheck
 from circuitique.verify.spice.bindings import identity_problems, part_fields
@@ -358,7 +359,10 @@ def test_cross_agrees(tmp_path):
                                   SPICE.replace("R1 /IN", "R1 GND"), SPICE.replace("10n", "10n ic=1"), SPICE.replace("C1 /OUT", "C1 /OTHER"), SPICE.replace(".end", ""),
                                   SPICE.replace("10n", "x"), SPICE.replace("C1 /OUT GND 10n", "C1 /OUT GND"), SPICE.replace(".end", "R7 a b 1k\n.end"), "", "R1\n"])
 def test_cross_disagrees(tmp_path, text):
-    assert cross(tmp_path, text)[1]
+    try:
+        assert cross(tmp_path, text)[1]
+    except LoadError as e:
+        assert ".end" not in text.lower() and "cut off" in str(e)       # half an export is a broken tool, not a difference
 
 
 @pytest.mark.parametrize("s,v", [("10k", 1e4), ("1Meg", 1e6), ("10n", 1e-8), ("4.7u", 4.7e-6), ("0", 0.0), ("1e-6", 1e-6), ("1M", 1e-3), ("10x", None), ("k", None)])

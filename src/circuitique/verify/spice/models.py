@@ -14,11 +14,12 @@ from ...model import LoadError
 
 MAX_BYTES = 1_000_000
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.\-]{0,63}\Z")
+_PART_NAME = re.compile(r"[1-9][A-Za-z]{1,3}\d{2,5}[A-Za-z0-9_\-]{0,24}\Z")       # 2N3904, 1N4148W, 2SC1815: a name, not a number
 _NODE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_+\-.#]{0,63}\Z")
 # anything that looks like a number, with whatever is glued to it
 _NUMBERISH = re.compile(r"(?<![\w.])(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[\w.]*")
-_NUMBER = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d{1,3})?(?:[tTgGkKmunpUNP]|[mM][eE][gG])?\Z")
-_SIGNED = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d{1,3})?(?:[tTgGkKmunpUNP]|[mM][eE][gG])?\Z")
+_NUMBER = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d{1,3})?(?:[tTgGkKmunpfUNP]|[mM][eE][gG])?\Z")
+_SIGNED = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d{1,3})?(?:[tTgGkKmunpfUNP]|[mM][eE][gG])?\Z")
 _KV = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.+\Z")
 MODEL_TYPES = {"d": "D", "npn": "Q", "pnp": "Q", "nmos": "M", "pmos": "M", "vdmos": "M", "vdmosn": "M", "vdmosp": "M", "njf": "J",
                "pjf": "J", "sw": "S", "csw": "S", "r": "R", "c": "C", "l": "L"}
@@ -190,7 +191,13 @@ def _positive(t: str) -> bool:
     return bool(_NUMBER.match(t)) and float(re.match(r"[\d.]+(?:[eE][+-]?\d+)?", t).group(0)) > 0
 
 
-def _check_numbers(line: str) -> None:
+def _is_name(t: str) -> bool:
+    return bool(_NAME.match(t) or (_PART_NAME.match(t) and not _NUMBER.match(t)))
+
+
+def _check_numbers(toks: list, names: set) -> None:
+    """``names``: the names of models and subcircuits, which may look like numbers where they stand alone."""
+    line = " ".join("x" if t.lower() in names and not _SIGNED.match(t) else t for t in toks)
     for m in _NUMBERISH.finditer(line):
         if not _NUMBER.match(m.group(0)):
             raise ModelError(f"{m.group(0)!r}: ngspice would misread this number; write it plainly, for example 4.7k, 1meg or "
@@ -258,7 +265,7 @@ def _element(toks, sub: Subckt, pend_models: list, pend_calls: list, pend_v: lis
     elif k in "DQJMS":
         n, options = {"D": (2, (3,)), "Q": (3, (4, 5)), "J": (3, (4,)), "M": (3, (4, 5)), "S": (4, (5,))}[k]
         nd = _nodes(toks, n)
-        at = next((i for i in options if len(toks) > i and _NAME.match(toks[i]) and (k, toks[i].lower()) in pend_models[0]), None)
+        at = next((i for i in options if len(toks) > i and _is_name(toks[i]) and (k, toks[i].lower()) in pend_models[0]), None)
         if at is None:
             raise ModelError(f"{toks[0]}: no model of the right type named at the expected position")
         nd = _nodes(toks, at - 1)
@@ -276,7 +283,7 @@ def _element(toks, sub: Subckt, pend_models: list, pend_calls: list, pend_v: lis
         nd = []
     elif k == "X":
         plain = [t for t in toks[1:] if not _KV.match(t) and t.lower() != "params:"]
-        if len(plain) < 2 or not _NAME.match(plain[-1]):
+        if len(plain) < 2 or not _is_name(plain[-1]):
             raise ModelError(f"{toks[0]}: expected nodes and a subcircuit name")
         nd = _nodes(["x", *plain[:-1]], len(plain) - 1)
         if any(not _NODE.match(x) for x in nd):
@@ -329,6 +336,7 @@ def _read(text: str) -> ModelFile:
             if letter:
                 models.add((letter, toks[1].lower(), depth_names[-1] if depth_names else ""))
     calls, vrefs = [], []
+    names = {toks[1].lower() for _, _, toks in parsed if toks[0].lower() in (".model", ".subckt", ".ends") and len(toks) > 1 and _is_name(toks[1])}
     try:
         for no, line, toks in parsed:
             t0 = toks[0].lower()
@@ -336,7 +344,7 @@ def _read(text: str) -> ModelFile:
                 raise ModelError(f"{_FORBIDDEN.search(line).group(0)!r} is not allowed in a model file")
             if t0.startswith(".") and t0 not in (".subckt", ".ends", ".model", ".param"):
                 raise ModelError(f"{toks[0]!r} is not allowed in a model file (allowed: .subckt, .ends, .model, .param inside a subcircuit)")
-            _check_numbers(line)
+            _check_numbers(toks, names)
             bad = next((t for t in toks[1:] if t0 in (".subckt", ".param") or t0[0] in "xrcl" if _KV.match(t) and not _clean_kv(t)), None)
             if bad:
                 raise ModelError(f"{bad!r}: a value must be one number or one balanced group")
@@ -345,19 +353,19 @@ def _read(text: str) -> ModelFile:
             if t0 == ".subckt":
                 if sub is not None:
                     raise ModelError("nested .subckt")
-                names = [t for t in toks[1:] if not _KV.match(t) and t.lower() != "params:"]
-                if len(names) < 2 or not _NAME.match(names[0]) or any(not _NODE.match(n) for n in names[1:]):
+                words = [t for t in toks[1:] if not _KV.match(t) and t.lower() != "params:"]
+                if len(words) < 2 or not _is_name(words[0]) or any(not _NODE.match(n) for n in words[1:]):
                     raise ModelError("malformed .subckt")
-                ports = [n.lower() for n in names[1:]]
+                ports = [n.lower() for n in words[1:]]
                 if "gnd" in ports:
-                    raise ModelError(f".subckt {names[0]}: ngspice turns a port named gnd into the global ground; rename it")
+                    raise ModelError(f".subckt {words[0]}: ngspice turns a port named gnd into the global ground; rename it")
                 if len(set(ports)) != len(ports) or "0" in ports:
-                    raise ModelError(f".subckt {names[0]}: a port is repeated or is node 0")
-                if names[0].lower() in out.subckts:
-                    raise ModelError(f".subckt {names[0]} is defined twice")
-                sub = Subckt(names[0], ports, dict(t.lower().split("=", 1) for t in toks[1:] if _KV.match(t)))
+                    raise ModelError(f".subckt {words[0]}: a port is repeated or is node 0")
+                if words[0].lower() in out.subckts:
+                    raise ModelError(f".subckt {words[0]} is defined twice")
+                sub = Subckt(words[0], ports, dict(t.lower().split("=", 1) for t in toks[1:] if _KV.match(t)))
                 local, seen_elems, elem_seen = set(), set(), []
-                out.subckts[names[0].lower()] = sub
+                out.subckts[words[0].lower()] = sub
             elif t0 == ".ends":
                 if sub is None or (len(toks) > 1 and toks[1].lower() != sub.name.lower()) or len(toks) > 2:
                     raise ModelError(".ends does not match")
@@ -373,7 +381,7 @@ def _read(text: str) -> ModelFile:
                 vrefs.clear()
                 sub = None
             elif t0 == ".model":
-                if len(toks) < 3 or not _NAME.match(toks[1]):
+                if len(toks) < 3 or not _is_name(toks[1]):
                     raise ModelError("malformed .model")
                 typ = re.match(r"([A-Za-z]+)(\(.*\))?\Z", toks[2])
                 if not typ or typ.group(1).lower() not in MODEL_TYPES or any(not _KV.match(t) and not re.match(r"\(.*\)\Z", t) for t in toks[3:]):

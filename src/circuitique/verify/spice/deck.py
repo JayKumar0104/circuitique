@@ -43,6 +43,10 @@ _KICK = (1e-17, 1e-9, 1e-6)       # charge, largest current, longest duration
 # every junction (gmin), the charge below which it does not control its step (chgtol), and the step.
 _FINE = {"op": "reltol=1e-06", "dc": "reltol=1e-06", "ac": "reltol=1e-06", "tran": "reltol=1e-05 trtol=1"}
 _FINE_ALL = "gmin=1e-15 abstol=1e-15 vntol=1e-09 chgtol=1e-20"
+# Where an ordinary switching circuit does not converge like that: milder steps of the same, each still different from the first run.
+FINE = (_FINE_ALL, "gmin=1e-13 abstol=1e-13 vntol=1e-09 chgtol=1e-20", "gmin=1e-13 abstol=1e-12 vntol=1e-08", "gmin=1e-13 abstol=1e-12")
+# Settings of the stability check, and the milder ones where they do not converge.
+KICK = ("reltol=1e-05 vntol=1e-09", "reltol=0.0001 vntol=1e-08 abstol=1e-11", "reltol=0.001 abstol=1e-10 method=gear")
 
 
 class AnchorError(LoadError):
@@ -92,6 +96,7 @@ class Deck:
     varied: bool = False                               # some values are not the netlist's (statistics): a reduced stability check
     nominal: dict = field(default_factory=dict)        # ref -> value of the netlist where it was varied, if by at most LIGHT
     far: bool = False                                  # a value was varied by more than LIGHT
+    mild: int = 0                                      # which of FINE is used
     rests: list = field(default_factory=list)          # times of a transient at which it is compared with the point it would come to rest at
 
     @property
@@ -116,7 +121,7 @@ class Deck:
         a = self.scenario.analysis
         out = ["* circuitique", ".control", "optran 1 1 1 0 0 0", ".endc", f".temp {self.scenario.temperature!r}"]
         if fine or until is not None:
-            out.append(f".options {_FINE[a.type]} {_FINE_ALL}")
+            out.append(f".options {self.fine_options(a.type)}")
         if self.model_text:
             out.append(self.model_text)
         out += [e.card for e in self.elements]
@@ -133,6 +138,10 @@ class Deck:
             out += [".save " + " ".join(chunk) for chunk in _chunks(self.saved(), 40)]
             out.append(self.analysis_card(fine) if spot is None else f".ac lin 1 {spot!r} {spot!r}")
         return "\n".join([*out, ".end", ""])
+
+    def fine_options(self, kind: str) -> str:
+        loose = _FINE[kind].replace(" trtol=1", "") if self.mild > 1 else _FINE[kind]
+        return f"{loose.replace('1e-05', '0.0001') if self.mild > 2 else loose} {FINE[self.mild]}"
 
     @property
     def active(self) -> bool:
@@ -185,7 +194,7 @@ class Deck:
 
     def rest_text(self, held: dict) -> str:
         """The operating point with every source at the given value."""
-        out = ["* circuitique", ".control", "optran 1 1 1 0 0 0", ".endc", f".temp {self.scenario.temperature!r}", f".options {_FINE['op']} {_FINE_ALL}"]
+        out = ["* circuitique", ".control", "optran 1 1 1 0 0 0", ".endc", f".temp {self.scenario.temperature!r}", f".options {self.fine_options('op')}"]
         out += [self.model_text] if self.model_text else []
         out += [" ".join([e.name, *e.nodes, "DC", repr(held.get(e.name, e.value))]) if e.letter in "VI" else e.card for e in self.elements]
         out += [".save " + " ".join(chunk) for chunk in _chunks(self.saved(), 40)]
@@ -196,7 +205,9 @@ class Deck:
         node of the second copy only. Both copies are computed at the same times, so their difference is the kick and nothing else.
         ``held``: element name -> source value. ``state``: node (and top level inductor) -> value to start from; without it
         the run starts from the operating point. ``gain``: node -> factor on its kick."""
-        out = ["* circuitique", ".control", "optran 1 1 1 0 0 0", ".endc", f".temp {self.scenario.temperature!r}", ".options reltol=1e-05 vntol=1e-09"]
+        out = ["* circuitique", ".control", "optran 1 1 1 0 0 0", ".endc", f".temp {self.scenario.temperature!r}", f".options {KICK[0]}"]
+        if self.resonant and span >= 1e-3:
+            out.append(".options trtol=100")      # the largest step is what resolves a mode here; without this a ringing diode takes a million steps
         if self.model_text:
             out.append(self.model_text)
         for twin in (False, True):
@@ -296,33 +307,40 @@ _FITTED_FIELDS = {"dnp": False, "dnf": False, "dni": False, "dns": False, "nopop
                   "donotplace": False, "donotfit": False, "donotmount": False, "donotinstall": False, "donotstuff": False, "populate": True,
                   "populated": True, "fit": True, "fitted": True, "mount": True, "mounted": True, "install": True, "installed": True, "place": True,
                   "placed": True, "stuff": True, "stuffed": True}
+# Names that are as often about how a part is mounted ('Mount: SMD') or about its reliability ('FIT: 5'): only a plain answer counts.
+_STYLE_FIELDS = ("fit", "mount", "mounted", "install", "installed", "place", "placed")
 _YES, _NO = ("1", "yes", "y", "true", "x"), ("0", "no", "n", "false")
 
 
 def _field_says(name: str, value: str):
-    """Whether a user field says that the part is fitted: True, False, 'unclear', or None if it is not such a field."""
+    """Whether a user field says that the part is fitted: True, False, 'unclear', 'empty', or None if it says nothing about that."""
     key = re.sub(r"[\s_\-]", "", name.lower())
     plain = re.sub(r"[\s_\-]", "", value.lower())
     if key not in _FITTED_FIELDS:
         return False if _FITTED_FIELDS.get(plain) is False or plain in ("notfitted", "notpopulated", "unpopulated", "nofitted") else None
     v = value.strip().lower()
+    if not v:
+        return "empty"
     if v in _YES:
         return _FITTED_FIELDS[key]
     if v in _NO:
         return not _FITTED_FIELDS[key]
     if re.sub(r"[\s_\-]", "", v) in _FITTED_FIELDS:
         return _FITTED_FIELDS[re.sub(r"[\s_\-]", "", v)]
-    return "unclear"
+    if plain in ("notfitted", "notpopulated", "unpopulated", "nofitted", "nf"):
+        return False
+    return None if key in _STYLE_FIELDS else "unclear"
 
 
 def netlist_flags(project) -> tuple:
     """(``Population``, notes), read from the netlist artifact itself: the parsed design drops properties without a value, and
     KiCad writes its do-not-populate attribute as the property ``dnp`` without one. Nothing else removes a part: a user field
-    about population that does not agree with the attribute leaves the part unbound."""
+    about population that does not agree with the attribute leaves the part unbound. An empty one (KiCad's field editor adds a
+    new field to every symbol) states nothing and is ignored."""
     path = project.artifact("netlist")
     if not path:
         raise LoadError("the project names no netlist")
-    dnp, notes = Population(), []
+    dnp, notes, blank = Population(), [], {}
     try:
         text = decode_input(read_input(path), path, "netlist")
         root = parse_sexp(text)
@@ -339,7 +357,9 @@ def netlist_flags(project) -> tuple:
                     continue
                 text = values[0] if values else next((uq(x) for x in p[1:] if not isinstance(x, list)), "")
                 fitted = _field_says(name, text)
-                if fitted is not None:
+                if fitted == "empty":
+                    blank.setdefault(name, set()).add(ref)
+                elif fitted is not None:
                     says.append((name, text, fitted))
             for name, text, fitted in says:
                 if fitted is not (ref not in dnp):
@@ -347,6 +367,9 @@ def netlist_flags(project) -> tuple:
                                         f"{'set' if ref in dnp else 'not set'}; it is not known whether the part is fitted")
     except (ParseError, RecursionError) as e:
         raise LoadError(f"netlist {path}: {e}") from e
+    for name, refs in sorted(blank.items()):
+        notes.append(f"field {name} is empty on {', '.join(sorted(map(str, refs))[:4])}{f' and {len(refs) - 4} more' if len(refs) > 4 else ''}: "
+                     "it is ignored, only KiCad's do-not-populate attribute counts")
     return dnp, notes
 
 
@@ -516,6 +539,17 @@ def build_deck(design, project, scenario, overrides: dict | None = None, *, dnp=
     for (ref, pin), e in d.ammeters.items():
         d.labels.setdefault(e.nodes[1], f"{ref}.{pin}")
     return d
+
+
+def last_point(r, sc: Scenario) -> float:
+    """The last time of a transient, or value of a swept source, that requirement ``r`` looks at."""
+    unit = {"tran": "s", "dc": "V"}.get(sc.analysis.type)
+    if unit is None or r.params.get("final") == "end":
+        return math.inf
+    if unit == "V" and sc.source(sc.analysis.p["source"]).kind == "I":
+        unit = "A"
+    given = [parse(r.params[k], r.id, unit) for k in ("time", "to", "until") if r.params.get(k) is not None]
+    return max(given) if given else math.inf
 
 
 def _times(requirements, sc: Scenario, light: bool = False) -> list:

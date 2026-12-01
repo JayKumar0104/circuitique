@@ -185,7 +185,9 @@ LOADED = {"/IN": ["J1.1", "R1.1"], "/OUT": ["R1.2", "R2.1", "J1.2", "R3.1"], "GN
 
 @needs_ngspice
 @pytest.mark.parametrize("fields,dnp,want", [
-    ({}, True, PASS), ({}, False, FAIL), ({"DNP": ""}, False, NV), ({"DNP": "N"}, False, FAIL), ({"DNP": "1"}, False, NV), ({"DNP": "1"}, True, PASS), ({"dnp": ""}, False, NV),
+    ({}, True, PASS), ({}, False, FAIL), ({"DNP": ""}, False, FAIL), ({"DNP": ""}, True, PASS), ({"DNP": "N"}, False, FAIL), ({"DNP": "1"}, False, NV), ({"DNP": "1"}, True, PASS), ({"dnp": ""}, False, FAIL),
+    ({"DNP": "?"}, False, NV), ({"Mount": "SMD"}, False, FAIL), ({"Mount": "SMD"}, True, PASS), ({"Mount": "DNP"}, False, NV), ({"Mount": "no"}, False, NV), ({"Mount": "NF"}, False, NV), ({"FIT": "5"}, False, FAIL),
+    ({"Populate": "?"}, False, NV), ({"Placed": "left of U1"}, False, FAIL), ({"Mounted": ""}, True, PASS),
     ({"Populate": "no"}, False, NV), ({"Populate": "no"}, True, PASS), ({"Do Not Populate": "x"}, False, NV), ({"Fitted": "yes"}, True, NV), ({"DNF": "perhaps"}, True, NV)])
 def test_population(tmp_path, fields, dnp, want):
     # 10k / 10k, and 1k across the lower one if it is fitted: 2.5 V, or 5 * (10/11) / (10 + 10/11) = 0.417 V
@@ -198,10 +200,10 @@ def test_population(tmp_path, fields, dnp, want):
 def test_kicad_writes_the_mark_without_a_value(tmp_path):
     b = Bench(tmp_path, {"R1": R("1k"), "R2": R("1k")}, {"A": ["R1.1", "R2.1"], "B": ["R1.2", "R2.2"]})
     t = (tmp_path / "x.net").read_text()
-    for prop, want in (('(property (name "dnp"))', {"R1"}), ('(property (name "dnp") (value ""))', set()), ('(property (name "DNP"))', set())):
+    for prop, want in (('(property (name "dnp"))', {"R1"}), ('(property (name "dnp") (value ""))', set()), ('(property (name "DNP"))', set())):      # an empty field states nothing
         (tmp_path / "x.net").write_text(t.replace('(part "R"))', '(part "R")) ' + prop, 1))
-        got, _ = netlist_flags(b.project)
-        assert got == want and (bool(got.unclear) == (not want))
+        got, notes = netlist_flags(b.project)
+        assert got == want and not got.unclear and any("is empty on R1" in n for n in notes) == (not want)
 
 
 # ---- 15, 16: what the error estimate covers
