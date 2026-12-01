@@ -617,3 +617,23 @@ def test_a_truncated_kicad_export_is_not_a_difference():
     for cut in range(len(whole) - 2):
         with pytest.raises(LoadError, match="cut off"):
             read_cards(whole[:cut])
+
+
+# ---- a supply pin that nobody connected: the model's internals still give it a voltage, and the model may go on working
+
+@needs_ngspice
+@pytest.mark.parametrize("lifted", [False, True])
+def test_open_supply_pin_is_no_evidence(tmp_path, lifted):
+    ranges = {"voltage": [{"between": ["5", "2"], "min": "1.8 V", "max": "6 V"}]}
+    nets = {"VCC": ["J1.1", "U1.5"], "GND": ["J1.3", "C1.2", "R3.2"] + ([] if lifted else ["U1.2"]), "IN": ["J1.2", "R1.1"],
+            "A": ["R1.2", "U1.3", "C1.1"], "FB": ["U1.4", "R2.1", "R3.1"], "OUT": ["U1.1", "R2.2", "J2.1"]}
+    if lifted:
+        nets["unconnected-(U1-V--Pad2)"] = ["U1.2"]
+    bench = Bench(tmp_path, {"J1": J(), "J2": J(), "U1": ("X", "Y", "Z"), "R1": R("10k"), "R2": R("10k"), "R3": R("10k"), "C1": C("10nF")}, nets,
+                  models={"J*": JB, "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "OPA", "pins": ["3", "4", "5", "2", "1"], "source": "t",
+                                           "valid_range": ranges}},
+                  scenarios={"s": {**supplied({"type": "op"}, dc="1 V"), "stability": "assumed"}},
+                  requirements=[{"kind": "sim.voltage", "at": "U1.1", "min": "0 V", "max": "5 V"}], files={"m.lib": OPA.format(cx="159.15p")})
+    r = bench.one()
+    assert r.verdict is (IND if lifted else PASS), r.reason      # the limits hold at any voltage the model computes
+    assert ("not connected" in r.reason) is lifted

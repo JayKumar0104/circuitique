@@ -819,6 +819,11 @@ def range_violations(sim: Sim) -> list:
     out = []
     plots = [sim.op] + ([sim.plot] if sim.deck.scenario.analysis.type in ("tran", "dc") else [])
     for ref, x, y, lo, hi in sim.deck.ranges:
+        apart = [p for p in (x, y) if sim.deck.raw.get((ref, p)) in sim.deck.isolated]
+        if apart:
+            # a supply pin nobody connected floats to wherever the model's own internals put it, and the model may work on
+            out.append(f"{ref}: pin {' and '.join(apart)} is not connected, and its model's validity depends on it")
+            continue
         a, b = sim.deck.pins.get((ref, x)), sim.deck.pins.get((ref, y))
         if a is None or b is None or not sim.deck.used(a) or not sim.deck.used(b):
             out.append(f"{ref}: the voltage between pins {x} and {y}, which its model's validity depends on, is not simulated")
