@@ -47,22 +47,27 @@ def excluded_parts(paths) -> dict:
     """reference -> why KiCad's SPICE export or netlist leaves the part out, from the attributes of the schematic files. Parts on
     sheets that are used more than once count if every place agrees."""
     out: dict = {}
+    roots = []
     for path in paths:
         try:
-            root = parse_sexp(decode_input(read_input(path), path, "schematic"))
+            roots.append(parse_sexp(decode_input(read_input(path), path, "schematic")))
         except (ParseError, RecursionError) as e:
             raise LoadError(f"schematic {path}: {e}") from e
+
+    def why(item) -> str:
+        flag = {k: next((uq(x[1]) for x in find(item, k) if len(x) > 1), "") for k in ("exclude_from_sim", "dnp", "on_board")}
+        return "excluded from simulation" if flag["exclude_from_sim"] == "yes" else "do not populate" if flag["dnp"] == "yes" else \
+            "not on the board" if flag["on_board"] == "no" else ""
+
+    # a sheet passes its attributes on to everything below it; the path of a part names the sheets it is on
+    sheets = {uq(u[1]): why(s) for root in roots for s in find(root, "sheet") for u in find(s, "uuid") if len(u) > 1}
+    for root in roots:
         for sym in find(root, "symbol"):
-            flag = {k: next((uq(x[1]) for x in find(sym, k) if len(x) > 1), "") for k in ("exclude_from_sim", "dnp", "on_board")}
-            why = "excluded from simulation" if flag["exclude_from_sim"] == "yes" else "do not populate" if flag["dnp"] == "yes" else \
-                "not on the board" if flag["on_board"] == "no" else ""
-            refs = {uq(x[2]) for x in find(sym, "property") if len(x) > 2 and uq(x[1]) == "Reference"}
-            for inst in find(sym, "instances"):
-                for pr in find(inst, "project"):
-                    for pa in find(pr, "path"):
-                        refs |= {uq(x[1]) for x in find(pa, "reference") if len(x) > 1}
-            for ref in refs:
-                out.setdefault(ref, set()).add(why)
+            places = [(uq(x[1]), uq(pa[1])) for inst in find(sym, "instances") for pr in find(inst, "project") for pa in find(pr, "path") if len(pa) > 1
+                      for x in find(pa, "reference") if len(x) > 1]
+            places = places or [(uq(x[2]), "") for x in find(sym, "property") if len(x) > 2 and uq(x[1]) == "Reference"]
+            for ref, path in places:
+                out.setdefault(ref, set()).add(why(sym) or next((f"{sheets[u]}, with its sheet" for u in path.split("/") if sheets.get(u)), ""))
     return {r: next(iter(w)) for r, w in out.items() if len(w) == 1 and "" not in w}
 
 

@@ -12,7 +12,7 @@ from ..model import Capability, EngineResult, Finding, RequirementResult, Status
 from ..quantity import show
 from ..spice import crosscheck
 from ..spice.bindings import parse_binding
-from ..spice.deck import build_deck, netlist_flags
+from ..spice.deck import build_deck, last_point, netlist_flags
 from ..spice.measure import (KINDS, RATING_UNIT, RatingError, Unmeasurable, _ref, as_measurements, decimate, judge, limits, measure,
                              precheck, range_violations, rating_limit, read_scenarios, signal, stress, unit_of, validate, validate_component, _db)
 from ..spice.simulate import QUALIFIED, find, identity, selftest, simulate
@@ -144,8 +144,9 @@ class NgspiceEngine(Engine):
             for r in todo:
                 answer(r, Verdict.NOT_VERIFIED, f"the simulation did not produce a usable result. {sim.message}", Validity.NONE, sim.status)
             return
-        if sim.unstable:
-            res.findings.append(Finding(self.name, "sim.unstable", f"scenario {name}: {sim.unstable}", [name]))
+        deck.caveats += sim.notes
+        if sim.found:
+            res.findings.append(Finding(self.name, "sim.unstable", f"scenario {name}: {sim.found[0][1]}", [name]))
         outside = range_violations(sim)
         if outside:
             res.findings.append(Finding(self.name, "sim.outside_model_range", f"scenario {name}: {'; '.join(outside)}", [name], "warning"))
@@ -158,8 +159,9 @@ class NgspiceEngine(Engine):
             given = assumed_by(ctx.project, deck, r.id)
             if given and verdict is Verdict.PASS:
                 verdict, reason = Verdict.INDETERMINATE, f"the model of {', '.join(given)} assumes what this requirement asks, so the result is no evidence for it. Simulated: {reason}"
-            if sim.unstable and verdict in (Verdict.PASS, Verdict.FAIL):
-                verdict, reason = Verdict.INDETERMINATE, f"{sim.unstable}. Computed at that point: {reason}"
+            doubt = _doubt(sim, r)
+            if doubt and verdict in (Verdict.PASS, Verdict.FAIL):
+                verdict, reason = Verdict.INDETERMINATE, f"{doubt}. Computed at that point: {reason}"
             answer(r, verdict, reason, validity, Status.COMPLETED, **kw)
             res.measurements += kw.get("measurements", [])
         wave = waveform(sim, todo, marks)
@@ -219,6 +221,12 @@ class NgspiceEngine(Engine):
             res.findings += [Finding(self.name, CROSS, d, [d]) for d in diff]
             return out(Verdict.FAIL, f"{len(diff)} difference(s); first: {diff[0]}", Status.COMPLETED, Validity.VALID, remarks)
         return out(Verdict.PASS, f"{n} resistors, capacitors and inductors, as simulated, agree in connectivity and value with KiCad's export", Status.COMPLETED, Validity.VALID, remarks)
+
+
+def _doubt(sim, r) -> str:
+    """Why the state requirement ``r`` rests on is not known to be stable. What comes after the last point it looks at does not concern it."""
+    end = last_point(r, sim.deck.scenario)
+    return next((why for x, why in [*sim.found, *sim.unsure] if x is None or x <= end), "")
 
 
 def assumed_by(project, deck, requirement: str) -> list:
