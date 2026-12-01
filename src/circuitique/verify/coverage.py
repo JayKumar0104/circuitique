@@ -882,6 +882,8 @@ def _own_file(path: str, project: Project) -> bool:
         return True
     if os.path.abspath(path) in {os.path.abspath(p) for p in (project.path, project.intent_path, *project.artifacts.values()) if p}:
         return False
+    if not os.path.isfile(path):
+        return False
     try:
         with open(path, "rb") as fh:
             head = fh.read(4096)

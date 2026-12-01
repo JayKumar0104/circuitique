@@ -72,6 +72,9 @@ def _guard_outputs(project, outputs) -> None:
     if len(set(given)) != len(given):
         raise LoadError("two outputs have the same path")
     for o in outputs:
+        # a link in a project from somebody else may lead anywhere; /dev/stdout is one too, and meant
+        if o and not os.path.abspath(o).startswith("/dev/") and (os.path.islink(o) or (os.path.isfile(o) and os.stat(o).st_nlink != 1)):
+            raise LoadError(f"refusing to write through {o}: it is a link")
         if o and os.path.exists(o) and not previous_output(o):
             raise LoadError(f"refusing to overwrite {o}: it exists and is not a report written by Circuitique")
 
