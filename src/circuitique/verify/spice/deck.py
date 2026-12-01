@@ -1,7 +1,8 @@
 """Simulation deck built from the ACTUAL netlist (values, connectivity, do-not-populate marks) and stated model bindings.
 
-Nothing is taken from the specification, and nothing is guessed: a part without positive evidence of what it is and
-without a matching binding leaves the deck unbound, and an unbound deck is never simulated. All names in the deck are
+Nothing is taken from the specification: a part that is not a stock R, C or L with a plain value, has no matching binding, or
+is contradictorily marked as to whether it is fitted leaves the deck unbound, and an unbound deck is never simulated. What a
+binding states (a model, an open, a short) is taken from the intent file; its identity is checked, its truth is not. All names in the deck are
 generated and all numbers are written with ``repr(float)``, so no text of the design reaches ngspice.
 """
 from __future__ import annotations
@@ -9,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import hashlib
 import math
+import re
 
 from ...model import LoadError, read_input, decode_input, short_repr, strip_net
 from ...mutate import _is_stock_library_uri
@@ -29,9 +31,18 @@ _STOCK_KIND = {name: kind for kind, names in STOCK.items() for name in names}
 # Prefixes with which a value without a unit is accepted: "10k" on a capacitor or "100n" on a resistor is a mistake.
 _PLAIN_PREFIX = {"R": ("", "m", "k", "K", "M", "G"), "C": ("p", "n", "u", "µ", "μ", "m"), "L": ("p", "n", "u", "µ", "μ", "m")}
 _ECHO = {"R": "resistance", "C": "capacitance", "L": "inductance", "V": "dc", "I": "dc"}
-# Stability check: a 1 nA, 1 us kick into every node, over three time scales, as (stop, maximum step).
-KICKS = ((20e-6, 20e-9), (10e-3, 10e-6), (10.0, 10e-3))
-_RELTOL = {"op": 1e-6, "dc": 1e-6, "ac": 1e-6, "tran": 1e-5}
+# Stability check: the spans over which a small kick is followed. The trapezoidal rule keeps a growing mode growing at any
+# step, but the less of it is left the further the step is from the period, so the spans are a decade apart.
+KICK_SPANS = tuple(2e-8 * 10 ** k for k in range(12))
+KICK_STEPS = 1000                 # steps per span; with inductors, whose resonances can grow slowly,
+KICK_STEPS_L = 4000
+KICK_SAME = 3                     # from this span on the kick is the same pulse, so the response to it need be measured only once
+LIGHT = 0.3                       # samples and corners within this fraction of the netlist's values reuse which spans told something there
+_KICK = (1e-17, 1e-9, 1e-6)       # charge, largest current, longest duration
+# The second run differs from the first in everything that limits accuracy: tolerances, the conductance ngspice adds across
+# every junction (gmin), the charge below which it does not control its step (chgtol), and the step.
+_FINE = {"op": "reltol=1e-06", "dc": "reltol=1e-06", "ac": "reltol=1e-06", "tran": "reltol=1e-05 trtol=1"}
+_FINE_ALL = "gmin=1e-15 abstol=1e-15 vntol=1e-09 chgtol=1e-20"
 
 
 class AnchorError(LoadError):
@@ -48,6 +59,7 @@ class Element:
     value: float | None = None
     groups: list = field(default_factory=list)   # subcircuit: DC label of each port
     inner: list = field(default_factory=list)    # subcircuit: ngspice names of R, C, L inside it with computed values
+    external: bool = False     # a source or load of the scenario, not part of the design
 
 
 @dataclass
@@ -70,9 +82,17 @@ class Deck:
     files: dict = field(default_factory=dict)          # model path -> sha256
     ranges: list = field(default_factory=list)         # (ref, pin, pin, min, max) stated validity of the model
     spots: list = field(default_factory=list)          # frequencies at which a requirement needs the exact response
+    times_light: list = field(default_factory=list)    # the same for a variant of the design
+    times: list = field(default_factory=list)          # times of a transient at which the stability of the state is checked
     model_text: str = ""
     isolated: frozenset = frozenset()                  # raw nets that hold a single unconnected pin
     raw: dict = field(default_factory=dict)            # (ref, pin) -> raw net name
+    polarised: frozenset = frozenset()                 # references of polarised capacitors (by their symbol)
+    unknown_polarity: set = field(default_factory=set) # capacitors whose symbol does not say whether they are polarised
+    varied: bool = False                               # some values are not the netlist's (statistics): a reduced stability check
+    nominal: dict = field(default_factory=dict)        # ref -> value of the netlist where it was varied, if by at most LIGHT
+    far: bool = False                                  # a value was varied by more than LIGHT
+    rests: list = field(default_factory=list)          # times of a transient at which it is compared with the point it would come to rest at
 
     @property
     def simulatable(self) -> bool:
@@ -89,22 +109,23 @@ class Deck:
         seen = {n for e in self.elements for n in e.nodes if n != "0"}
         return sorted(seen, key=lambda n: (n[0], int(n[1:])))
 
-    def render(self, *, fine: bool = False, echo: bool = False, spot: float | None = None, kick: tuple | None = None) -> str:
-        """Deck text. ``fine``: half the step (twice the points) and tighter tolerances, the independent accuracy check.
-        ``echo``: an operating point that reads the parsed element values back."""
+    def render(self, *, fine: bool = False, echo: bool = False, spot: float | None = None, until: float | None = None) -> str:
+        """Deck text. ``fine``: half the step (twice the points) and tighter numerical settings, the second run that the error
+        estimate is taken from. ``echo``: an operating point that reads the parsed element values back. ``until``: the fine
+        transient, stopped there, with every node and current saved (for a restart from that state)."""
         a = self.scenario.analysis
         out = ["* circuitique", ".control", "optran 1 1 1 0 0 0", ".endc", f".temp {self.scenario.temperature!r}"]
-        if fine:
-            out.append(f".options reltol={_RELTOL[a.type]!r}")
+        if fine or until is not None:
+            out.append(f".options {_FINE[a.type]} {_FINE_ALL}")
         if self.model_text:
             out.append(self.model_text)
         out += [e.card for e in self.elements]
         for anchor, v in self.scenario.initial.items():
             out.append(f".ic v({self.node(anchor)})={v!r}")
-        if kick:
-            out += [f"i_k{i} 0 {n} DC 0.0 PULSE(0.0 1e-09 1e-06 1e-08 1e-08 1e-06 {kick[0] * 10!r})" for i, n in enumerate(self.circuit_nodes())]
-            out += [".save " + " ".join(chunk) for chunk in _chunks(self.saved(), 40)]
-            out.append(f".tran {kick[1]!r} {kick[0]!r} 0.0 {kick[1]!r}")
+        if until is not None:
+            h = a.p["step"] / 2
+            end = max(until, 4 * h)
+            out += [".save all", f".tran {h!r} {end!r} {max(0.0, end - 4 * h)!r} {h!r}"]
         elif echo:
             out += [".save " + " ".join(chunk) for chunk in _chunks(self.saved() + self.echo_names(), 40)]
             out.append(".op")
@@ -117,6 +138,95 @@ class Deck:
     def active(self) -> bool:
         """Whether anything in the deck could have gain, so that an operating point could be unstable."""
         return any(e.letter in "XQMJ" for e in self.elements)
+
+    @property
+    def inner_inductors(self) -> bool:
+        return any(e.letter == "X" for e in self.elements) and bool(re.search(r"(?mi)^l\w*\s", self.model_text))
+
+    def kick_grid(self) -> list:
+        """(span, step) of each run of the stability check."""
+        n = KICK_STEPS_L if self.resonant else KICK_STEPS
+        return [(w, w / n) for w in KICK_SPANS]
+
+    @property
+    def light(self) -> bool:
+        """Whether this is a variant of the design (statistics: changed values or an inserted fault). Its stability is checked on
+        every second span, which shows what grows by 4 % of its angular frequency or more, and at fewer points. The design as
+        it is, is never checked like this."""
+        return self.varied or any(e.ref.startswith("fault ") and not e.external for e in self.elements)
+
+    def nominal_key(self) -> str:
+        """Identity of the circuit with the netlist's own values; '' if a value is far from them."""
+        if self.far:
+            return ""
+        a = self.scenario.analysis
+        rows = [(e.name, *e.nodes, repr(self.nominal.get(e.ref, e.value)) if e.letter in "RCL" and not e.external else e.card) for e in self.elements]
+        return hashlib.sha256(repr((rows, self.model_text, a.type, sorted(a.p.items()), self.scenario.temperature, sorted(self.scenario.initial.items()))).encode()).hexdigest()
+
+    @property
+    def resonant(self) -> bool:
+        return self.inner_inductors or any(e.letter == "L" for e in self.elements)
+
+    def kick_choice(self) -> list:
+        """Which spans are run: all, or for a variant without inductors every second one."""
+        return list(range(1, len(KICK_SPANS), 2)) if self.light and not self.resonant else list(range(len(KICK_SPANS)))
+
+    def kick_batch(self, jobs: list, held: dict | None, state: dict | None) -> str:
+        """One deck that runs several spans of ``kick_text`` and writes each to a file of its own. ``jobs``: (index, gain)."""
+        texts = [self.kick_text(*self.kick_grid()[k], held, state, g).split("\n") for k, g in jobs]
+        at = next(i for i, ln in enumerate(texts[0]) if ln.startswith(".tran "))
+        ctl = [".control", "set filetype=binary"]
+        for j, t in enumerate(texts):
+            for ln in t:
+                if ln.startswith("i_k"):
+                    ctl.append(f"alter @{ln.split(' ', 1)[0]}[pulse] = [ {ln[ln.index('(') + 1:ln.rindex(')')]} ]")
+            ctl += [t[at][1:], f"write k{j}.raw"]
+        return "\n".join([*texts[0][:at], *ctl, "quit 0", ".endc", ".end", ""])
+
+    def rest_text(self, held: dict) -> str:
+        """The operating point with every source at the given value."""
+        out = ["* circuitique", ".control", "optran 1 1 1 0 0 0", ".endc", f".temp {self.scenario.temperature!r}", f".options {_FINE['op']} {_FINE_ALL}"]
+        out += [self.model_text] if self.model_text else []
+        out += [" ".join([e.name, *e.nodes, "DC", repr(held.get(e.name, e.value))]) if e.letter in "VI" else e.card for e in self.elements]
+        out += [".save " + " ".join(chunk) for chunk in _chunks(self.saved(), 40)]
+        return "\n".join([*out, ".op", ".end", ""])
+
+    def kick_text(self, span: float, step: float, held: dict | None = None, state: dict | None = None, gain: dict | None = None) -> str:
+        """The circuit twice, with every source constant, and a small current pulse of a different size and sign into every
+        node of the second copy only. Both copies are computed at the same times, so their difference is the kick and nothing else.
+        ``held``: element name -> source value. ``state``: node (and top level inductor) -> value to start from; without it
+        the run starts from the operating point. ``gain``: node -> factor on its kick."""
+        out = ["* circuitique", ".control", "optran 1 1 1 0 0 0", ".endc", f".temp {self.scenario.temperature!r}", ".options reltol=1e-05 vntol=1e-09"]
+        if self.model_text:
+            out.append(self.model_text)
+        for twin in (False, True):
+            for e in self.elements:
+                nodes = [_twin(n) if twin else n for n in e.nodes]
+                if e.letter in "VI":
+                    card = [e.name, *nodes, "DC", repr((held or {}).get(e.name, e.value))]
+                else:
+                    card = e.card.split(" ")
+                    if card[1:1 + len(nodes)] != list(e.nodes):
+                        raise ValueError(f"{e.name}: the card does not list its nodes first")
+                    card[1:1 + len(nodes)] = nodes
+                    if e.letter == "L" and state is not None:
+                        card.append(f"ic={state.get(e.name, 0.0)!r}")
+                card[0] += "k" if twin else ""
+                out.append(" ".join(card))
+                if e.letter == "X" and state is not None:
+                    pre = f"v({e.name}."
+                    out += [f".ic {card[0].join(('v(', '.'))}{k[len(pre):]}={v!r}" for k, v in state.items() if k.startswith(pre) and re.match(r"[\w.]+\)\Z", k[len(pre):])]
+        nodes = self.circuit_nodes()
+        if state is not None:
+            out += [f".ic v({t(n)})={state[f'v({n})']!r}" for n in nodes for t in (str, _twin)]
+        wide = min(_KICK[2], span / 20)
+        amps = min(_KICK[1], _KICK[0] / wide)
+        for i, n in enumerate(nodes):
+            x = (gain or {}).get(n, 1.0) * amps * (1 + (i * 0.6180339887498949) % 1) * (-1 if i % 2 else 1)      # no symmetry of the circuit may hide a mode
+            out.append(f"i_k{i} 0 {_twin(n)} DC 0.0 PULSE(0.0 {x!r} {span / 50!r} {wide / 100!r} {wide / 100!r} {wide!r} {span * 10!r})")
+        out += [".save " + " ".join(chunk) for chunk in _chunks([f"v({t(n)})" for n in nodes for t in (str, _twin)], 40)]
+        out.append(f".tran {step!r} {span!r} 0.0 {step!r}" + (" uic" if state is not None else ""))
+        return "\n".join([*out, ".end", ""])
 
     def saved(self) -> list:
         return [f"v({n})" for n in self.circuit_nodes()] + [f"i({e.name})" for e in self.elements if e.letter == "V"]
@@ -159,6 +269,10 @@ class Deck:
         return hashlib.sha256((self.render() + self.render(fine=True)).encode()).hexdigest()
 
 
+def _twin(n: str) -> str:
+    return n if n == "0" else "k" + n
+
+
 def _chunks(seq, n):
     return [seq[i:i + n] for i in range(0, len(seq), n)]
 
@@ -169,13 +283,46 @@ def _raw_comps(text: str):
         yield from find(sec, "comp")
 
 
+class Population(set):
+    """References marked do-not-populate. ``unclear``: reference -> why a field of the part contradicts its mark."""
+
+    def __init__(self, refs=(), unclear=None):
+        super().__init__(refs)
+        self.unclear = dict(unclear or {})
+
+
+# User fields that people use instead of KiCad's own attribute: name (without case, blanks, '-', '_') -> what a 'yes' means for being fitted.
+_FITTED_FIELDS = {"dnp": False, "dnf": False, "dni": False, "dns": False, "nopop": False, "nofit": False, "nomount": False, "donotpopulate": False,
+                  "donotplace": False, "donotfit": False, "donotmount": False, "donotinstall": False, "donotstuff": False, "populate": True,
+                  "populated": True, "fit": True, "fitted": True, "mount": True, "mounted": True, "install": True, "installed": True, "place": True,
+                  "placed": True, "stuff": True, "stuffed": True}
+_YES, _NO = ("1", "yes", "y", "true", "x"), ("0", "no", "n", "false")
+
+
+def _field_says(name: str, value: str):
+    """Whether a user field says that the part is fitted: True, False, 'unclear', or None if it is not such a field."""
+    key = re.sub(r"[\s_\-]", "", name.lower())
+    plain = re.sub(r"[\s_\-]", "", value.lower())
+    if key not in _FITTED_FIELDS:
+        return False if _FITTED_FIELDS.get(plain) is False or plain in ("notfitted", "notpopulated", "unpopulated", "nofitted") else None
+    v = value.strip().lower()
+    if v in _YES:
+        return _FITTED_FIELDS[key]
+    if v in _NO:
+        return not _FITTED_FIELDS[key]
+    if re.sub(r"[\s_\-]", "", v) in _FITTED_FIELDS:
+        return _FITTED_FIELDS[re.sub(r"[\s_\-]", "", v)]
+    return "unclear"
+
+
 def netlist_flags(project) -> tuple:
-    """(references marked do-not-populate, notes), read from the netlist artifact itself: the parsed design drops
-    properties without a value, and KiCad writes the mark as one."""
+    """(``Population``, notes), read from the netlist artifact itself: the parsed design drops properties without a value, and
+    KiCad writes its do-not-populate attribute as the property ``dnp`` without one. Nothing else removes a part: a user field
+    about population that does not agree with the attribute leaves the part unbound."""
     path = project.artifact("netlist")
     if not path:
         raise LoadError("the project names no netlist")
-    dnp, notes = set(), []
+    dnp, notes = Population(), []
     try:
         text = decode_input(read_input(path), path, "netlist")
         root = parse_sexp(text)
@@ -183,11 +330,21 @@ def netlist_flags(project) -> tuple:
             notes.append("the netlist has design variants; only the base design is simulated")
         for comp in _raw_comps(text):
             ref = next((uq(r[1]) for r in find(comp, "ref") if len(r) == 2), None)
-            for p in find(comp, "property"):
+            says = []
+            for p in [*find(comp, "property"), *(f for sec in find(comp, "fields") for f in find(sec, "field"))]:
                 name = next((uq(x[1]) for x in find(p, "name") if len(x) > 1), "")
-                value = next((uq(x[1]) for x in find(p, "value") if len(x) > 1), "")
-                if name.lower() == "dnp" and value.lower() not in ("0", "no", "false"):
+                values = [uq(x[1]) if len(x) > 1 else "" for x in find(p, "value")]
+                if p[0] == "property" and name == "dnp" and not values:
                     dnp.add(ref)
+                    continue
+                text = values[0] if values else next((uq(x) for x in p[1:] if not isinstance(x, list)), "")
+                fitted = _field_says(name, text)
+                if fitted is not None:
+                    says.append((name, text, fitted))
+            for name, text, fitted in says:
+                if fitted is not (ref not in dnp):
+                    dnp.unclear[ref] = (f"its field {name} = {short_repr(text)} does not agree with KiCad's do-not-populate attribute, which is "
+                                        f"{'set' if ref in dnp else 'not set'}; it is not known whether the part is fitted")
     except (ParseError, RecursionError) as e:
         raise LoadError(f"netlist {path}: {e}") from e
     return dnp, notes
@@ -218,10 +375,31 @@ def automatic(design, ref: str) -> tuple:
         return None, None, f"its value {short_repr(part.value)} is in {q.unit}, not in {unit}"
     if q.unit is None and q.prefix not in _PLAIN_PREFIX[kind]:
         return None, None, f"its value {short_repr(part.value)} states no unit and is not plausible for a {kind}"
+    if q.unit_text in ("f", "h"):
+        return None, None, f"its value {short_repr(part.value)} ends in {q.unit_text!r}, which may be meant as a unit or (f) as femto; write F, H or a prefix"
     v = float(q.value)
     if v < 0 or (v == 0 and kind != "R") or not math.isfinite(v):
         return None, None, f"its value {short_repr(part.value)} cannot be simulated"
     return kind, v, ""
+
+
+def stated_value(kind: str, text) -> float | None:
+    """The value a part's Value text states for an R, C or L: the whole text, or else its first word that is a quantity
+    ('10k 1%', '100n/50V', 'PTC 1k'). None if it states none."""
+    if not isinstance(text, str):
+        return None
+    for t in (text, *re.split(r"[\s/,;]+", text.strip())):
+        m = re.match(r"R([0-9]+)\Z", t)
+        if m and kind == "R":
+            return float("0." + m.group(1))
+        q = normalise_quantity(t)
+        if q is not None and q.unit_text not in ("f", "h"):
+            return float(q.value) if q.unit in (None, PRIMITIVE_UNIT[kind]) else math.nan
+    return None
+
+
+_LABEL_LIBS = re.compile(r"(Connector|Mechanical|Jumper)")      # their Value is a label
+_POLARISED = re.compile(r"(?i)(?:.*[^A-Z])?(?<!un)(?<!non)polari[sz]ed(?![a-z])|CP\d*(?:_Small|_US)?\Z")
 
 
 def _anchor_node(deck: Deck, anchor: str) -> str:
@@ -261,9 +439,17 @@ def build_deck(design, project, scenario, overrides: dict | None = None, *, dnp=
     sc = scenario if isinstance(scenario, Scenario) else parse_scenario(scenario, project.intent.scenarios[scenario])
     if dnp is None:
         dnp, notes = netlist_flags(project)
-    d = Deck(sc, raw=dict(design.pins), caveats=list(notes))
+    d = Deck(sc, raw=dict(design.pins), caveats=list(notes), polarised=frozenset(r for r, p in design.parts.items() if _POLARISED.match(p.libpart or "")))
+    unclear = getattr(dnp, "unclear", {})
     _number_nodes(d, design)
     overrides = dict(overrides or {})
+    d.varied = bool(overrides)
+    for ref, v in overrides.items():
+        kind, value, _ = automatic(design, ref) if ref in design.parts else (None, None, "")
+        if kind is not None and isinstance(v, (int, float)) and abs(v - value) <= LIGHT * value:
+            d.nominal[ref] = value
+        else:
+            d.far = True
     try:
         ground = d.node(sc.ground)
     except AnchorError as e:
@@ -287,6 +473,9 @@ def build_deck(design, project, scenario, overrides: dict | None = None, *, dnp=
     file_of: dict = {}
     defined: dict = {}
     for ref in wired:
+        if ref in unclear:
+            d.unbound.append((ref, unclear[ref]))
+            continue
         if ref in dnp:
             d.dnp.append(ref)
             d.caveats.append(f"{ref} is marked do-not-populate and is left out")
@@ -313,14 +502,38 @@ def build_deck(design, project, scenario, overrides: dict | None = None, *, dnp=
         _check_topology(d, file_of)
     d.spots = sorted({parse(r.params["frequency"], r.id, "Hz") for r in (project.intent.requirements if requirements is None else requirements)
                       if r.kind == "sim.ac_gain" and r.scenario == sc.name})
-    if d.active and sc.analysis.type != "tran":
-        d.caveats.append("stability of the operating point is assumed (stated in the intent file)" if sc.assume_stable else
-                         "stability of the operating point is checked with the modelled dynamics only; a model without any (an ideal amplifier) hides it")
+    if sc.analysis.type == "tran":
+        d.rests = sorted({parse(r.params["until"], r.id, "s") for r in (project.intent.requirements if requirements is None else requirements)
+                          if r.kind == "sim.settling_time" and r.scenario == sc.name and r.params.get("final") == "end"})
+        d.times = _times(project.intent.requirements if requirements is None else requirements, sc)
+        d.times_light = _times(project.intent.requirements if requirements is None else requirements, sc, True)
+    if d.active:
+        d.caveats.append("stability is assumed (stated in the intent file)" if sc.assume_stable else
+                         "stability is checked with the modelled dynamics only, at single points" + (" in time" if sc.analysis.type == "tran" else "")
+                         + (" and, for these values, on fewer time scales" if d.varied else "") + "; a model without dynamics (an ideal amplifier) hides it")
     if sc.analysis.type in ("ac", "dc"):
         d.caveats.append("the sweep is sampled: a feature narrower than its points can be missed")
     for (ref, pin), e in d.ammeters.items():
         d.labels.setdefault(e.nodes[1], f"{ref}.{pin}")
     return d
+
+
+def _times(requirements, sc: Scenario, light: bool = False) -> list:
+    stop = sc.analysis.p["stop"]
+    out = set()
+    for s in () if light else sc.sources:            # between the corners of every source: what is stable before and after may not be there
+        kind, v = s.shape or ("", ())
+        edges = [x for x, _ in v] if kind == "pwl" else [v[2], v[2] + v[3], v[2] + v[3] + v[5], v[2] + v[3] + v[5] + v[4]] if kind == "pulse" else []
+        edges = sorted({0.0, stop, *(x for x in edges if 0 < x < stop)})
+        out |= {(a + b) / 2 for a, b in list(zip(edges, edges[1:]))[:20]}
+    for r in requirements:
+        if r.scenario != sc.name:
+            continue
+        t = {k: parse(r.params[k], r.id, "s") for k in ("time", "to", "until", "from", "after") if r.params.get(k) is not None}
+        end = t.get("to", t.get("until", sc.analysis.p["stop"]))
+        begin = t.get("from", t.get("after", 0.0))
+        out |= {t["time"]} if "time" in t else {end, (begin + end) / 2}
+    return sorted(x for x in out if 0 <= x <= sc.analysis.p["stop"])
 
 
 class _Unbound(Exception):
@@ -364,6 +577,10 @@ def _add_part(d, design, project, ref, overrides, probed, name, file_of, defined
     bad = identity_problems(b.expect, part)
     if bad:
         raise _Unbound(f"model binding {b.key} was written for a different part: {'; '.join(bad)}")
+    if b.action != "include" and not any(k in b.expect for k in ("expect_value", "expect_field")) and \
+            not (_LABEL_LIBS.match(part.lib or "") and normalise_quantity(part.value or "") is None):
+        raise _Unbound(f"model binding {b.key} ({b.action}) names the part by footprint or symbol only, and the part carries the value "
+                       f"{short_repr(part.value)}: expect_value or expect_field is needed")
     have = _pins_of(design, ref)
     connected = {p for r, p in design.pins if r == ref and d.raw[(r, p)] not in d.isolated}
     d.parts.append(ref)
@@ -380,7 +597,15 @@ def _add_part(d, design, project, ref, overrides, probed, name, file_of, defined
     if b.action == "primitive":
         if have != {"1", "2"}:
             raise _Unbound(f"a primitive needs pins 1 and 2; the part has {', '.join(sorted(have))}")
+        stock = _STOCK_KIND.get(part.libpart or "") if part.lib == "Device" else None
+        if stock not in (None, b.kind):
+            raise _Unbound(f"model binding {b.key} simulates it as a {b.kind}, but its symbol is {part.lib}:{part.libpart}")
+        stated = stated_value(b.kind, part.value)
+        if stated is not None and not math.isclose(stated, b.value, rel_tol=1e-9, abs_tol=0.0):
+            raise _Unbound(f"model binding {b.key} simulates it as {b.kind} {b.value:g}, but its value is {short_repr(part.value)}")
         d.caveats.append(f"{ref} is simulated as {b.kind} {b.value:g} as stated in the intent file" + (f" ({b.source})" if b.source else ""))
+        if b.kind == "C" and stock is None and ref not in d.polarised:
+            d.unknown_polarity.add(ref)
         _primitive(d, ref, b.kind, b.value, ["1", "2"], overrides, probed, name)
         d.models[ref] = f"{b.kind} {b.value!r}"
         return
@@ -439,6 +664,8 @@ def _add_part(d, design, project, ref, overrides, probed, name, file_of, defined
                               inner=f.computed(b.subckt, nm) if b.subckt else []))
     d.terminals[ref] = sorted(set(named))
     d.models[ref] = f"{target} from {rel} (sha256 {sha[:12]})"
+    if automatic(design, ref)[0] is not None:
+        d.caveats.append(f"{ref}: the model replaces the value {short_repr(part.value)}; that the model has this value is not checked")
     d.caveats.append(f"{ref}: model {target}, {b.source}" + (f"; {b.fidelity}" if b.fidelity else "; fidelity not stated"))
     if f.risky:
         d.caveats.append(f"{rel} has expressions (division, logarithm, power or similar) whose domain errors the simulator does not report")
@@ -511,13 +738,14 @@ def _add_external(d: Deck, name) -> None:
         nm = name(s.kind)
         # SPICE: a current source pushes from its first to its second node through itself, so the nodes are reversed here
         nodes = [p, m] if s.kind == "V" else [m, p]
-        dc = s.dc if s.dc is not None else _initial_value(s)
+        # ngspice would start a transient from the dc value and jump to the shape's first value at time 0
+        dc = s.dc if s.dc is not None and (s.shape is None or sc.analysis.type != "tran") else _initial_value(s)
         card = f"{nm} {nodes[0]} {nodes[1]} DC {dc!r}"
         if sc.analysis.type == "ac" and s.ac:
             card += f" AC {s.ac!r}"
         if s.shape and sc.analysis.type == "tran":
             card += " " + _shape_text(s, sc)
-        e = Element(nm, s.kind, nodes, card, s.name, dc)
+        e = Element(nm, s.kind, nodes, card, s.name, dc, external=True)
         d.elements.append(e)
         d.sources[s.name] = e
     for ld in sc.loads:
@@ -531,7 +759,7 @@ def _add_external(d: Deck, name) -> None:
             continue
         nm = name(ld.kind)
         card = f"{nm} {a} {b} {ld.value!r}" if ld.kind != "I" else f"{nm} {a} {b} DC {ld.value!r}"
-        d.elements.append(Element(nm, ld.kind, [a, b], card, ld.name, ld.value))
+        d.elements.append(Element(nm, ld.kind, [a, b], card, ld.name, ld.value, external=True))
 
 
 def _initial_value(s) -> float:

@@ -30,7 +30,7 @@ def test_divider(tmp_path):
 
 def test_divider_with_load_and_current_and_power(tmp_path):
     b = divider(tmp_path, [V("1 V", "2 V"), {"kind": "sim.current", "through": "R1", "max": "1 A"}, {"kind": "sim.power", "part": "R1", "max": "1 W"},
-                           {"kind": "sim.current", "through": "VIN", "min": "0 A"}, {"kind": "sim.current", "through": "R1", "pin": "2", "max": "0 A"}],
+                           {"kind": "sim.current", "through": "VIN", "sign": "signed", "min": "0 A"}, {"kind": "sim.current", "through": "R1", "pin": "2", "max": "0 A"}],
                 scenarios=op(loads={"RL": {"kind": "R", "a": "J1.2", "b": "J1.3", "value": "10 kohm"}}))
     by = b.run()
     i = 5 / 15e3
@@ -177,7 +177,8 @@ def test_open_pin_fails(tmp_path, drop, v):
     nets = {k: [p for p in n if p != drop] for k, n in {"/IN": ["J1.1", "R1.1"], "/OUT": ["R1.2", "R2.1", "J1.2"], "GND": ["R2.2", "J1.3"]}.items()}
     nets["unconnected-(x)"] = [drop]
     r = divider(tmp_path, [V("2.4 V", "2.6 V")], nets=nets).one()
-    assert r.verdict is FAIL and abs(value(r) - v) < 1e-6 and any("not connected" in c for c in r.caveats)
+    assert r.verdict is FAIL and any("not connected" in c for c in r.caveats)
+    assert abs(value(r) - v) < 1e-6 if v else r.measurements == [] and "no source reaches" in r.reason
 
 
 def test_pin_missing_from_the_netlist_is_an_open(tmp_path):

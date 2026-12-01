@@ -7,6 +7,7 @@ import time
 
 from ...model import LoadError, decode_input, read_input
 from ..kicad_cli import KicadCli
+from ..project import sheet_files
 from ..model import Capability, EngineResult, Finding, RequirementResult, Status, Validity, Verdict
 from ..quantity import show
 from ..spice import crosscheck
@@ -128,14 +129,14 @@ class NgspiceEngine(Engine):
         for r in group:
             early = precheck(r, deck)
             if early:
-                answer(r, early[0], early[1], Validity.VALID, Status.COMPLETED if early[0] is Verdict.FAIL else Status.UNSUPPORTED, limits=_limit_text(r))
+                answer(r, early[0], early[1], Validity.VALID if early[0] is Verdict.FAIL else Validity.NONE, Status.COMPLETED if early[0] is Verdict.FAIL else Status.UNSUPPORTED, limits=_limit_text(r))
             else:
                 todo.append(r)
         if not todo:
             return
         if deck.blocked:
             for r in todo:
-                answer(r, Verdict.INDETERMINATE, "not simulated: " + "; ".join(w for _, w, _ in deck.blocked[:3]), Validity.VALID, Status.UNSUPPORTED)
+                answer(r, Verdict.INDETERMINATE, "not simulated: " + "; ".join(w for _, w, _ in deck.blocked[:3]), Validity.NONE, Status.UNSUPPORTED)
             return
         cfg["deck"], cfg["deck_sha256"] = deck.render(), deck.digest()
         sim = simulate(deck, exe, workdir=ctx.scratch("ngspice"), timeout=ctx.timeout, cancel=ctx.cancel)
@@ -204,15 +205,20 @@ class NgspiceEngine(Engine):
         if got.status is not Status.COMPLETED:
             return out(Verdict.NOT_VERIFIED, f"KiCad's SPICE export: {got.message}", got.status)
         try:
-            n, diff, remarks = crosscheck.compare(ctx.design, ctx.project, decode_input(read_input(got.path), got.path, "SPICE export"))
+            decks = [build_deck(ctx.design, ctx.project, s) for s in read_scenarios(ctx.project.intent)[0].values()]
+            excluded = crosscheck.excluded_parts([sch, *sheet_files(sch)])
+            n, diff, remarks, left = crosscheck.compare_decks(ctx.design, ctx.project, decode_input(read_input(got.path), got.path, "SPICE export"), decks,
+                                                              excluded)
         except LoadError as e:
             return out(Verdict.NOT_VERIFIED, str(e), Status.MALFORMED)
         if n == 0 and not diff:
-            return out(Verdict.INDETERMINATE, "; ".join(remarks), Status.COMPLETED, Validity.VALID)
+            return out(Verdict.INDETERMINATE, "; ".join([*left, *remarks]), Status.COMPLETED)
+        if left and not diff:
+            return out(Verdict.INDETERMINATE, f"{n} parts agree, but {'; '.join(left[:3])}", Status.COMPLETED, Validity.INCOMPLETE, remarks)
         if diff:
             res.findings += [Finding(self.name, CROSS, d, [d]) for d in diff]
             return out(Verdict.FAIL, f"{len(diff)} difference(s); first: {diff[0]}", Status.COMPLETED, Validity.VALID, remarks)
-        return out(Verdict.PASS, f"{n} resistors, capacitors and inductors agree in connectivity and value", Status.COMPLETED, Validity.VALID, remarks)
+        return out(Verdict.PASS, f"{n} resistors, capacitors and inductors, as simulated, agree in connectivity and value with KiCad's export", Status.COMPLETED, Validity.VALID, remarks)
 
 
 def assumed_by(project, deck, requirement: str) -> list:

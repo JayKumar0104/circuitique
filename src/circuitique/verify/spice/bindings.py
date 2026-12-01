@@ -24,6 +24,7 @@ ACTIONS = ("include", "open", "short", "primitive")
 PORTS = {"D": (2,), "Q": (3, 4), "M": (3, 4), "J": (3,)}
 PRIMITIVE_UNIT = {"R": "ohm", "C": "F", "L": "H"}
 OPEN = "open"
+_NOT_IDENTITY = ("tolerance", "voltage", "power", "current", "temperature", "datasheet", "description", "footprint", "package", "dielectric", "manufacturer")
 _INSTANCE = {"D": ("area", "m"), "Q": ("area", "m"), "M": ("w", "l", "m", "ad", "as", "pd", "ps"), "J": ("area", "m")}
 
 
@@ -57,6 +58,8 @@ def parse_expect(d: dict, w: str) -> dict:
         f = need_map(d["expect_field"], f"{w}: expect_field")
         for n, v in f.items():
             need_text(v, f"{w}: expect_field {n}")
+        if f and all(re.sub(r"[\s_\-]", "", str(n).lower()) in _NOT_IDENTITY for n in f):
+            raise ProjectError(f"{w}: expect_field {', '.join(map(str, f))} does not identify a part (many parts share it); use the MPN, for example")
         if f:
             out["expect_field"] = dict(f)
     for k in EXPECT[:3]:

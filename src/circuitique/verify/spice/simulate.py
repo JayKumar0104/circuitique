@@ -2,20 +2,22 @@
 
 Exit code 0 means nothing: ngspice exits with 0 for aborted work, dropped elements and undefined operating points. A run
 counts only if every rule of ``_accept`` holds, and then only together with an echo run (element values read back) and a
-second, finer run (numerical accuracy).
+second, finer run (from which the numerical error is estimated, not bounded).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 import functools
 import hashlib
+import itertools
+import operator
 import os
 import re
 import tempfile
 
 from ..engines.base import find_executable, run_process
 from ..model import Status
-from .deck import KICKS, Deck
+from .deck import KICK_SAME, Deck
 from .rawfile import Plot, RawError, read_raw
 
 ENV_VAR = "CIRCUITIQUE_NGSPICE"
@@ -23,6 +25,8 @@ LOCATIONS = ("/opt/homebrew/bin/ngspice", "/usr/local/bin/ngspice", "/usr/bin/ng
              r"C:\Spice64\bin\ngspice_con.exe")
 QUALIFIED = "47"
 KICK_TIMEOUT = 10.0
+KICKED = 1e-4             # V: what a kick is scaled to
+SAME = 1e-4               # V (and 1e-9 A): points of a sweep or a transient closer than this are checked once
 MAX_RAW = 256 * 1024 * 1024
 PLOTS = {"op": "Operating Point", "dc": "DC transfer characteristic", "ac": "AC Analysis", "tran": "Transient Analysis"}
 # Messages after which a result is not used, whatever the exit code says.
@@ -44,6 +48,7 @@ class Sim:
     coarse: Plot | None = None
     op: Plot | None = None            # operating point from the echo run
     spots: dict = field(default_factory=dict)     # frequency -> (coarse Plot, fine Plot) of a single-point AC analysis
+    rests: dict = field(default_factory=dict)     # time -> operating point with the sources held at their values at that time
     unstable: str = ""                # why the operating point is not known to be stable ('' if it is)
     runtime_s: float = 0.0
     log: list = field(default_factory=list)
@@ -102,6 +107,29 @@ def run_text(text: str, kind: str, exe: str, workdir: str, timeout: float, cance
     if plot.name != PLOTS[kind] or plot.complex != (kind == "ac"):
         return None, Status.MALFORMED, f"the raw file holds {plot.name!r}, expected {PLOTS[kind]!r}", p.runtime_s
     return plot, Status.COMPLETED, "", p.runtime_s
+
+
+def run_batch(text: str, count: int, exe: str, workdir: str, timeout: float, cancel, sim: Sim) -> list:
+    """The transients of a deck that runs several and writes each to its own raw file; [] if the program did not end cleanly."""
+    with tempfile.TemporaryDirectory(prefix="spice-", dir=workdir or None) as d:
+        with open(os.path.join(d, "deck.cir"), "w", encoding="ascii", newline="\n") as fh:
+            fh.write(text)
+        open(os.path.join(d, "spinit"), "w").close()
+        p = run_process([exe, "-n", "-b", "deck.cir"], cwd=d, timeout=timeout, cancel=cancel,
+                        env={"LC_ALL": "C", "LANG": "C", "SPICE_ASCIIRAWFILE": "0", "HOME": d, "SPICE_SCRIPTS": d, "SPICE_LIB_DIR": d, "NGSPICE_INPUT_DIR": d})
+        sim.runtime_s += p.runtime_s
+        said = (p.out + b"\n" + p.err).decode("utf-8", "replace")
+        if p.status is not Status.COMPLETED or p.code != 0 or any(BAD.search(ln) and not _HARMLESS.match(ln.strip()) for ln in said.splitlines()):
+            return []
+        out = []
+        for j in range(count):
+            try:
+                with open(os.path.join(d, f"k{j}.raw"), "rb") as fh:
+                    plot = read_raw(fh.read())
+            except (RawError, OSError):
+                plot = None
+            out.append(plot if plot is not None and plot.name == PLOTS["tran"] and not plot.complex else None)
+        return out
 
 
 def _accept(plot: Plot, need, sweep: tuple, kind: str) -> str:
@@ -165,26 +193,234 @@ def simulate(deck: Deck, exe: str | None = None, *, workdir: str = "", timeout: 
         else:
             out.spots[sweep[0]] = (*out.spots.get(sweep[0], ()), plot)
     out.op = out.op or out.plot
-    if stability and kind != "tran" and deck.active and not deck.scenario.assume_stable:
+    for t in deck.rests:
+        held = _held(deck, out.plot, _nearest(out.plot.scale, t))
+        plot, status, msg, secs = run_text(deck.rest_text(held), "op", exe, workdir, timeout, cancel)
+        out.runtime_s += secs
+        if plot is not None and not _accept(plot, need, (0.0, 0.0, 1), "op"):
+            out.rests[t] = plot
+    if stability and deck.active and not deck.scenario.assume_stable:
         out.unstable = _stability(deck, out, exe, workdir, min(timeout, KICK_TIMEOUT), cancel)
     return out
 
 
 def _stability(deck: Deck, sim: Sim, exe, workdir, timeout, cancel) -> str:
-    """An operating point can be an equilibrium the circuit never stays at (an amplifier with swapped inputs). A static or
-    small-signal analysis computes it all the same, so every node is kicked and must come back."""
-    for stop, step in KICKS:
-        plot, status, msg, secs = run_text(deck.render(kick=(stop, step)), "tran", exe, workdir, timeout, cancel)
-        sim.runtime_s += secs
-        if status is Status.COMPLETED:
-            msg = _accept(plot, [v.lower() for v in deck.saved()], (0.0, stop, None), "tran")
+    """Why the state the result rests on is not known to be one the circuit stays in ('' if nothing was found).
+
+    An operating point can be an equilibrium the circuit never stays at (an amplifier with swapped inputs). A static or
+    small-signal analysis computes it all the same, and so does a transient whose step is long compared with the time the
+    circuit needs to leave it. So the circuit is restarted with its sources held, a second copy of it is kicked, and the two
+    must stay together: at the operating point (op, ac); at five points of a sweep and at the source's own value (dc); at the
+    start, at the end and at the times the requirements look at (tran). Dynamics that are not modelled cannot be seen."""
+    a = deck.scenario.analysis
+    run = _Kicker(deck, sim, exe, workdir, timeout, cancel)
+    if a.type in ("op", "ac"):
+        return run.at({}, {n: sim.op.data[f"v({n})"][0] for n in deck.circuit_nodes()}, "the operating point")
+    if a.type == "dc":
+        src, s = deck.sources[a.p["source"]], sim.plot.scale
+        unit = "V" if src.letter == "V" else "A"
+        why = run.at({}, {n: sim.op.data[f"v({n})"][0] for n in deck.circuit_nodes()}, f"the operating point at the source's own {src.value:g} {unit}")
+        for i in sorted({k * (len(s) - 1) // 4 for k in ((0, 2, 4) if deck.light else range(5))}):
+            why = why or run.at({src.name: s[i]}, {n: sim.plot.data[f"v({n})"][i] for n in deck.circuit_nodes()}, f"the operating point at {s[i]:g} {unit}")
+        return why
+    t = sim.plot.scale
+    for want in sorted({0.0, a.p["stop"], *(deck.times_light if deck.light else deck.times)}):
+        i = _nearest(t, want)
+        state = {n: sim.plot.data[f"v({n})"][i] for n in deck.circuit_nodes()}
+        why = run.at(_held(deck, sim.plot, i), state, f"the state at {t[i]:.4g} s", t[i])
+        if why:
+            return why
+    return ""
+
+
+def _nearest(xs: list, x: float) -> int:
+    return min(range(len(xs)), key=lambda k: abs(xs[k] - x))
+
+
+def _held(deck: Deck, plot: Plot, i: int) -> dict:
+    """element name -> value of every source at point ``i`` of a transient."""
+    at = {n: plot.data[f"v({n})"][i] for n in deck.circuit_nodes()}
+    out = {e.name: at.get(e.nodes[0], 0.0) - at.get(e.nodes[1], 0.0) for e in deck.elements if e.letter == "V"}
+    out.update({deck.sources[s.name].name: s.at(plot.scale[i]) for s in deck.scenario.sources if s.kind == "I"})
+    return out
+
+
+class _Kicker:
+    def __init__(self, deck, sim, exe, workdir, timeout, cancel):
+        self.deck, self.sim, self.exe, self.workdir, self.timeout, self.cancel = deck, sim, exe, workdir, timeout, cancel
+        self.key = deck.nominal_key()
+        self.seen: list = []          # (sources, node voltages) that were found stable
+
+    def _run(self, text, span):
+        plot, status, msg, secs = run_text(text, "tran", self.exe, self.workdir, self.timeout, self.cancel)
+        self.sim.runtime_s += secs
+        if status is Status.COMPLETED and span is not None:
+            msg = self._wrong(plot, span)
+        return plot, msg
+
+    def _batch(self, jobs, held, state):
+        """(index, (Plot or None, message)) of each span in turn. All in one process where that ends cleanly; otherwise, and for
+        resonant circuits (whose growth would make the longer spans expensive), one by one, so that the first answer ends it."""
+        got = [] if self.deck.resonant or len(jobs) < 2 else \
+            run_batch(self.deck.kick_batch(jobs, held, state), len(jobs), self.exe, self.workdir, self.timeout, self.cancel, self.sim)
+        for j, (k, gain) in enumerate(jobs):
+            span, step = self.deck.kick_grid()[k]
+            plot = got[j] if got else None
+            if plot is None or self._wrong(plot, span):
+                yield k, self._run(self.deck.kick_text(span, step, held, state, gain), span)
+            else:
+                yield k, (plot, "")
+
+    def _wrong(self, plot, span) -> str:
+        first = plot.scale[0] if 0 <= plot.scale[0] <= span / 1000 else 0.0        # a restart (uic) saves nothing at time 0
+        return _accept(plot, [f"v({k}{n})" for n in self.deck.circuit_nodes() for k in ("", "k")], (first, span, None), "tran")
+
+    def at(self, held: dict, want: dict, what: str, time: float | None = None) -> str:
+        """``want``: the node voltages of the result at that point. ``time``: the point of a transient it is taken from."""
+        # a kick that moves the circuit by less than 0.1 mV would look the same where nothing had happened
+        for h, w in self.seen:
+            if all(abs(h.get(k, 0.0) - v) <= (SAME if k[0] == "v" else SAME * 1e-5) for k, v in held.items()) and all(abs(w[n] - v) <= SAME for n, v in want.items()):
+                return ""
+        choice = self.deck.kick_choice()
+        short = [k for k in choice if k <= KICK_SAME]
+        start = None
+        # a sample: the spans and kicks that the full check of the same circuit, at the same point, found to tell something
+        point = (what, time is None)
+        known = _TOLD.get((self.key, point)) if self.deck.varied and self.key and not self.deck.resonant else None
+        if known:
+            runs = dict(self._batch([(k, dict(g)) for k, g in known], held, None))
+            if all(p is not None and not m for p, m in runs.values()) and all(abs(runs[known[0][0]][0].data[f"v({n})"][0] - v) <= _slack(v) for n, v in want.items()):
+                return next((w for w in (self._judge(runs[k], k, what, None, True) for k, _ in known) if w), "")
+        runs = self._batch([(k, None) for k in short], held, start)
+        first = next(runs)
+        plot, msg = first[1]
         if msg or plot is None:
-            return f"the stability of the operating point could not be checked ({msg}); 'stability: assumed' in the scenario skips the check"
-        for n in deck.circuit_nodes():
-            v = plot.data[f"v({n})"]
-            if abs(v[-1] - v[0]) > 1e-3 + 1e-3 * abs(v[0]):
-                return (f"the operating point is not stable: after a 1 nA, 1 us kick {deck.labels.get(n, n)} moves from {v[0]:.4g} V to {v[-1]:.4g} V "
-                        f"within {stop:g} s (positive feedback, or an oscillating loop)")
+            return _unknown(what, msg)
+        off = next((n for n, v in want.items() if abs(plot.data[f"v({n})"][0] - v) > _slack(v)), None)
+        if off is not None and time is None:
+            return (f"{what} is not the only one: {self.deck.labels.get(off, off)} is at {want[off]:.4g} V in the result and at "
+                    f"{plot.data[f'v({off})'][0]:.4g} V when the same circuit is solved again")
+        if off is not None:           # still moving, or another state than a fresh start would reach: continue from there
+            start, why = self._state(time, want)
+            if why:
+                return _unknown(what, why)
+            runs = self._batch([(k, None) for k in short], held, start)
+            first = next(runs)
+        gains, told = {}, {}
+        for k, run in itertools.chain([first], runs):
+            why = self._judge(run, k, what, start)
+            if why:
+                return why
+            gains[k], told[k] = _gains(self.deck, run[0]), _told(self.deck, run[0])
+        rest = [(k, gains.get(k, gains[short[-1]])) for k in choice if k > short[-1] or gains[k]]
+        for k, run in self._batch(rest, held, start):
+            why = self._judge(run, k, what, start, True)
+            if why:
+                return why
+            told[k] = _told(self.deck, run[0])
+        if not self.deck.light and start is None and self.key:
+            _remember((self.key, point), told, {k: gains.get(k, gains[short[-1]]) for k in choice})
+        self.seen.append((held, want))
+        return ""
+
+    def _judge(self, run, k, what, start, scaled=False) -> str:
+        plot, msg = run
+        if msg or plot is None:
+            return _unknown(what, msg)
+        why = _leaves(self.deck, plot, self.deck.kick_grid()[k][0], start is None, scaled)
+        return f"{what} is not stable: {why} (positive feedback, or an oscillating loop)" if why else ""
+
+    def _state(self, time, want) -> tuple:
+        if self.deck.inner_inductors:
+            return None, "the circuit cannot be restarted there, because a model contains an inductor"
+        plot, msg = self._run(self.deck.render(until=time), None)
+        if msg or plot is None:
+            return None, msg
+        i = 0 if time == 0 else len(plot.scale) - 1 if abs(plot.scale[-1] - time) <= 1e-6 * time else \
+            min(range(len(plot.scale)), key=lambda k: abs(plot.scale[k] - time))
+        out = {k: v[i] for k, v in plot.data.items()}
+        for e in self.deck.elements:
+            if e.letter == "L":
+                out[e.name] = out.get(f"i({e.name})", 0.0)
+        if any(f"v({n})" not in out for n in want):
+            return None, "a node is missing from the state"
+        return out, ""
+
+
+def _gains(deck: Deck, plot: Plot) -> dict:
+    """node -> factor that brings its response to the kick to about 0.1 mV: the same charge is a millivolt on a picofarad and
+    nothing on a microfarad. Nodes a source holds stay as they are."""
+    out = {}
+    for n in deck.circuit_nodes():
+        d = max(map(abs, map(operator.sub, plot.data[f"v({n})"], plot.data[f"v(k{n})"])))
+        if 1e-13 < d < 1e-6:
+            out[n] = min(KICKED / d, 1e8)
+    return out
+
+
+def _crossings(a, b) -> int:
+    d = [x - y for x, y in zip(a, b)]
+    return sum((p > 0) != (q > 0) for p, q in zip(d, d[1:]) if max(abs(p), abs(q)) > 1e-10)
+
+
+def _unknown(what: str, why: str) -> str:
+    return f"the stability of {what} could not be checked ({why}); 'stability: assumed' in the scenario skips the check"
+
+
+def _slack(v: float) -> float:
+    return 1e-3 + 1e-3 * abs(v)
+
+
+_TOLD: dict = {}          # (circuit, point) -> ((span index, gains), ...)
+
+
+def _told(deck: Deck, plot: Plot) -> bool:
+    """Whether a span shows the circuit responding: its effect neither gone by the last half nor unchanged since the kick."""
+    t = plot.scale
+    i, j = next((k for k, x in enumerate(t) if x >= 0.1 * t[-1]), 0), next((k for k, x in enumerate(t) if x >= 0.5 * t[-1]), 0)
+    for n in deck.circuit_nodes():
+        d = list(map(operator.sub, plot.data[f"v(k{n})"], plot.data[f"v({n})"]))
+        peak, late = max(max(d), -min(d)), max(max(d[j:]), -min(d[j:]))
+        if peak > 1e-12 and late > 1e-3 * peak and max(d[i:]) - min(d[i:]) > 1e-2 * peak:
+            return True
+    return False
+
+
+def _remember(key, told: dict, gains: dict) -> None:
+    """The spans that told something and one on either side of them."""
+    use = [k for k in sorted(told) if any(told.get(x) for x in (k - 1, k, k + 1))] or sorted(told)[::3]
+    if len(_TOLD) > 2000:
+        _TOLD.clear()
+    _TOLD[key] = tuple((k, tuple(sorted(gains[k].items()))) for k in use)
+
+
+def _leaves(deck: Deck, plot: Plot, span: float, rest: bool, scaled: bool = False) -> str:
+    """How the kicked circuit departs from the other one ('' if it does not). ``rest``: the run started at an operating point,
+    so the circuit that was not kicked must not move either. ``scaled``: the kicks were enlarged node by node and can add up, so
+    the response counts if it is larger late than soon after the kick, or larger than any of them could cause."""
+    t = plot.scale
+    quarter = [0] + [next((i for i, x in enumerate(t) if x >= span * q), len(t) - 1) for q in (0.5, 0.75)] + [len(t)]
+    quarter += [next((i for i, x in enumerate(t) if x >= span * q), len(t) - 1) for q in (0.09, 0.15)]
+    grown = [0.0, 0.0]
+    for n in deck.circuit_nodes():
+        a, b = plot.data[f"v({n})"], plot.data[f"v(k{n})"]
+        d = list(map(abs, map(operator.sub, a, b)))
+        late = max(d[quarter[1]:])
+        name = deck.labels.get(n, n)
+        soon = max(d[quarter[4]:quarter[5]], default=0.0)
+        if (late > _slack(a[0]) and (not scaled or late > 2 * soon or late > 100 * KICKED)) or (rest and d[0] > _slack(a[0])):
+            return f"after a small kick {name} is {late:.3g} V away from {a[0]:.4g} V within {span:g} s"
+        if rest and max(max(a[quarter[1]:]) - a[0], a[0] - min(a[quarter[1]:])) > _slack(a[0]):
+            return f"{name} leaves {a[0]:.4g} V by itself within {span:g} s"
+        grown = [max(grown[0], max(d[quarter[1]:quarter[2]], default=0.0)), max(grown[1], max(d[quarter[2]:], default=0.0))]
+    # a resonance with inductors can grow slowly; elsewhere the alternation of the trapezoidal rule would look the same
+    ringing = (deck.inner_inductors or any(e.letter == "L" for e in deck.elements)) and any(_crossings(plot.data[f"v({n})"][quarter[1]:], plot.data[f"v(k{n})"][quarter[1]:]) >= 20 for n in deck.circuit_nodes())
+    # an alternation at almost every point is the step, not a resonance; the next shorter span resolves it
+    ringing = ringing and all(_crossings(plot.data[f"v({n})"][quarter[1]:], plot.data[f"v(k{n})"][quarter[1]:]) < 0.8 * (len(t) - quarter[1]) for n in deck.circuit_nodes())
+    if ringing and grown[1] > 1e-9 and grown[1] > 1.1 * grown[0]:
+        return f"the ringing after a small kick grows {grown[1] / max(grown[0], 1e-300):.3g} times over the last half of {span:g} s"
+    if grown[1] > 1e-8 and grown[1] > 8 * grown[0]:
+        return f"the effect of a small kick grows {grown[1] / max(grown[0], 1e-300):.3g} times over the last half of {span:g} s"
     return ""
 
 

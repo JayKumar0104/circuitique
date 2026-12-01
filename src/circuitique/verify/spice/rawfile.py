@@ -37,6 +37,13 @@ def _int(v: str, what: str) -> int:
     return int(v)
 
 
+def _bad(col: list, cplx: bool) -> bool:
+    if cplx:
+        return any(not math.isfinite(abs(x)) or abs(x) > LIMIT for x in col)
+    # a NaN or an infinity (or values so large that they overflow) make the sum not finite; only then min and max mean something
+    return not math.isfinite(sum(col)) or max(col) > LIMIT or min(col) < -LIMIT
+
+
 def read_raw(data: bytes) -> Plot:
     mark = data.find(b"\nBinary:\n")
     if mark < 0:
@@ -85,7 +92,7 @@ def read_raw(data: bytes) -> Plot:
             col = list(re_) if k == 0 and n == "frequency" else [complex(a, b) for a, b in zip(re_, im)]
         else:
             col = list(values[k::width])
-        if any(not math.isfinite(abs(x)) or abs(x) > LIMIT for x in col):
+        if _bad(col, cplx and not (k == 0 and n == "frequency")):
             raise RawError(f"vector {n} contains a value that is not finite or is out of range")
         if k == 0 and not op:
             scale = col

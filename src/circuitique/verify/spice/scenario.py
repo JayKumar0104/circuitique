@@ -24,6 +24,26 @@ class Source:
     ac: float = 0.0
     shape: tuple | None = None     # ("pulse" | "sine" | "pwl", values)
 
+    def at(self, t: float) -> float:
+        """Its value at a time of a transient analysis."""
+        if self.shape is None:
+            return self.dc
+        kind, v = self.shape
+        if kind == "pulse":
+            lo, hi, td, tr, tf, pw, per = v
+            x = t - td
+            if x <= 0:
+                return lo
+            if per is not None:
+                x %= per
+            return lo + (hi - lo) * max(0.0, min(1.0, x / tr, 1 - (x - tr - pw) / tf))
+        if kind == "sine":
+            return v[0] + (v[1] * math.sin(2 * math.pi * v[2] * (t - v[3])) if t > v[3] else 0.0)
+        for (t0, a), (t1, b) in zip(v, v[1:]):
+            if t <= t1:
+                return a + (b - a) * (t - t0) / (t1 - t0)
+        return v[-1][1]
+
 
 @dataclass
 class Load:
