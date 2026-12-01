@@ -82,7 +82,7 @@ C.screens.coverage = async () => {
   const {pick, name} = await reports("coverage"), cats = {};
   const num = (label, value, min, max) => { const i = h("input", {type: "number", value, min, max}); return [i, h("label", {}, label, i)]; };
   const [seed, s] = num("Seed", 0, 0, 1e6), [cap, c] = num("Targets per operator (0: all)", 4, 0, 1e5), [workers, w] = num("Mutants at a time", 2, 1, 32), [timeout, t] = num("Limit per process (s)", 60, 1, 86400);
-  const form = section("Campaign", h("p", {class: "dim", text: "Copies of the project are changed one defect at a time and verified. The project's own files are only read. Results are kept in a checkpoint and reused while nothing they rest on changes."}),
+  const form = section("Campaign", h("p", {class: "dim", text: "Copies of the project are changed one defect at a time and verified. The project's own files are only read. Results are reused until this program is stopped, while nothing they rest on changes."}),
     h("div", {class: "row"}, C.state.categories.map(k => { cats[k] = h("input", {type: "checkbox", checked: true}); return h("label", {}, cats[k], k.replace("_", " ")); })),
     h("div", {class: "row"}, s, c, w, t), h("button", {type: "button", class: "primary", disabled: running(), onclick: guard(() => start("coverage", {seed: +seed.value, cap: +cap.value, workers: +workers.value, timeout: +timeout.value,
       categories: Object.keys(cats).filter(k => cats[k].checked)}))}, "Run coverage"));

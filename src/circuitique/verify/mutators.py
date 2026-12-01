@@ -2612,7 +2612,7 @@ WRAPPER = r'''# Stand-in for a tool that misbehaves and still exits with 0. Vers
 import json, os, stat, subprocess, sys
 REAL, MODE, OWNED, HOME = %r, %r, %r, %r
 args = sys.argv[1:]
-if any(a in ("version", "-v", "--version", "-version") for a in args):
+if len(args) == 1 and args[0] in ("version", "-v", "--version", "-version"):
     raise SystemExit(subprocess.call([REAL, *args], cwd=OWNED))
 
 def note(name):
@@ -2645,7 +2645,11 @@ elif MODE == "hollow":
     note("calls.log")
     if not is_dir:
         body = json.dumps({"sheets": [], "violations": [], "unconnected_items": [], "schematic_parity": []}) if out.endswith(".json") else ""
-        with os.fdopen(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w") as fh:
+        with os.fdopen(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), "w") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                refuse("the output is not a file of its own")
+            fh.truncate(0)
             fh.write(body)
 elif MODE == "truncated":
     # the real tool runs in the campaign directory, so relative names of input files are made absolute first
@@ -2654,6 +2658,8 @@ elif MODE == "truncated":
     for i, a in enumerate(args):
         if i not in given and not a.startswith("-") and not os.path.isabs(a) and owned(os.path.join(cwd, a)) and os.path.isfile(os.path.join(cwd, a)):
             real[i] = os.path.join(cwd, a)
+    if os.path.exists(out) and not is_dir and (not os.path.isfile(out) or os.stat(out).st_nlink != 1):
+        refuse("the output is not a file of its own")
     r = subprocess.run([REAL, *real], stdout=subprocess.PIPE, stdin=sys.stdin, cwd=OWNED)
     if not is_dir and os.path.exists(out):
         fd = os.open(out, os.O_RDWR | os.O_NOFOLLOW)

@@ -2,6 +2,7 @@
 import http.client
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -629,12 +630,15 @@ def test_process_ends_cleanly_on_a_signal(proj, sig):
             "a = p.parse_args(['gui', sys.argv[1], '--no-browser']); sys.exit(a.func(a))")
     src = str(Path(__file__).resolve().parent.parent / "src")
     with subprocess.Popen([sys.executable, "-c", code, str(proj)], stdout=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": src}) as p:
-        line = p.stdout.readline()
-        assert line.startswith("Circuitique is running at http://localhost:") and "#token=" in line
-        p.stdout.readline()
-        time.sleep(0.2)
-        p.send_signal(getattr(signal, sig))
-        assert p.wait(timeout=30) == 0
+        try:
+            line = p.stdout.readline()
+            assert re.match(r"Circuitique is running at http://[0-9.]+:\d+/#token=", line), line
+            p.stdout.readline()
+            time.sleep(0.2)
+            p.send_signal(getattr(signal, sig))
+            assert p.wait(timeout=30) == 0
+        finally:
+            p.kill()               # only does something if the test failed; otherwise leaving the block would wait for ever
 
 
 def test_command_line_arguments():
