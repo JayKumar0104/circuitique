@@ -1,0 +1,139 @@
+# The requirement verification layer with its optional tools. `test.yml` covers the package without any of them.
+name: verify
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  NGSPICE_VERSION: "47"
+  NGSPICE_SHA256: 894e649651f1838a14095e5a5439e7d3aa63e87ede14d283173fda4fcdef675f
+jobs:
+  ngspice:                      # built once from the pinned source, because distributions ship other versions
+    runs-on: ubuntu-24.04
+    steps:
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/ngspice
+          key: ngspice-${{ env.NGSPICE_VERSION }}-${{ env.NGSPICE_SHA256 }}-ubuntu-24.04
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential bison flex
+          curl -fsSL --retry 3 -o ngspice.tar.gz "https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/${NGSPICE_VERSION}/ngspice-${NGSPICE_VERSION}.tar.gz"
+          echo "${NGSPICE_SHA256}  ngspice.tar.gz" | sha256sum --check --strict
+          tar xzf ngspice.tar.gz && mkdir build && cd build
+          ../ngspice-${NGSPICE_VERSION}/configure --prefix="$HOME/ngspice" --without-x --with-readline=no --enable-xspice --disable-debug --disable-openmp CFLAGS="-O2"
+          make -j4 && make install
+
+  python:                       # every supported Python, with and without ngspice and the sampler
+    needs: ngspice
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        tools: [none, ngspice, ngspice+stats]
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/cache/restore@v4
+        if: matrix.tools != 'none'
+        with:
+          path: ~/ngspice
+          key: ngspice-${{ env.NGSPICE_VERSION }}-${{ env.NGSPICE_SHA256 }}-ubuntu-24.04
+          fail-on-cache-miss: true
+      - name: Install
+        run: python -m pip install "./[${{ matrix.tools == 'ngspice+stats' && 'dev,stats' || 'dev' }}]" pytest-xdist
+      - name: Test
+        shell: bash                 # with pipefail: a failing pytest must not hide behind tee
+        run: |
+          if [ "${{ matrix.tools }}" != none ]; then export CIRCUITIQUE_NGSPICE="$HOME/ngspice/bin/ngspice"; fi
+          python -m pytest -q -n 4 -rs | tee report.txt
+      - name: Nothing was skipped that this configuration is meant to run
+        run: |
+          case "${{ matrix.tools }}" in
+            ngspice) ! grep -E "SKIPPED.*ngspice is not installed" report.txt ;;
+            ngspice+stats) ! grep -E "SKIPPED.*(ngspice|spicefault) is not installed" report.txt ;;
+          esac
+
+  kicad:                        # everything, with KiCad 10: ERC, DRC, exports, coverage and the demonstration
+    needs: ngspice
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/ngspice
+          key: ngspice-${{ env.NGSPICE_VERSION }}-${{ env.NGSPICE_SHA256 }}-ubuntu-24.04
+          fail-on-cache-miss: true
+      - name: KiCad
+        run: |
+          sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends kicad kicad-symbols kicad-footprints
+          kicad-cli version
+      - run: python -m pip install "./[dev,stats]" pytest-xdist
+      - name: Environment
+        run: |
+          echo "CIRCUITIQUE_NGSPICE=$HOME/ngspice/bin/ngspice" >> "$GITHUB_ENV"
+          echo "KICAD_CONFIG_HOME=$(mktemp -d)" >> "$GITHUB_ENV"
+          echo "CIRCUITIQUE_TEST_KICAD=1" >> "$GITHUB_ENV"
+      - name: Test
+        shell: bash
+        run: python -m pytest -q -n 4 -rs | tee report.txt
+      - run: "! grep -E 'SKIPPED.*(ngspice|spicefault|kicad-cli|KiCad) ' report.txt"
+      - name: Examples          # 3: nothing fails, some requirements are not decided (stated in the examples)
+        run: |
+          cp -R examples "$RUNNER_TEMP/ex" && cd "$RUNNER_TEMP/ex"
+          for p in sensor_frontend opamp_buffer; do
+            code=0; circuitique verify "$p/project.yaml" --json "$p.json" --html "$p.html" || code=$?
+            test "$code" = 3
+            circuitique status "$p/project.yaml" "$p.json"
+          done
+          code=0; circuitique coverage opamp_buffer/project.yaml --max-per-operator 1 --workers 2 --json cov.json --html cov.html || code=$?
+          test "$code" = 3
+      - name: Demonstration
+        run: python examples/demo.py --out "$RUNNER_TEMP/demo"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports
+          path: |
+            ${{ runner.temp }}/demo
+            ${{ runner.temp }}/ex/*.html
+            ${{ runner.temp }}/ex/*.json
+
+  wheel:                        # what would be installed, away from the checkout, with nothing optional
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14]
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m pip wheel --no-deps -w "$RUNNER_TEMP/dist" ./
+          python -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/python" -m pip install "$RUNNER_TEMP"/dist/*.whl
+          cp -R examples "$RUNNER_TEMP/ex" && cd "$RUNNER_TEMP/ex/opamp_buffer"
+          C="$RUNNER_TEMP/v/bin/circuitique"
+          "$C" check spec.yaml opamp_buffer.net --pcb opamp_buffer.kicad_pcb
+          "$C" mutate spec.yaml opamp_buffer.net --pcb opamp_buffer.kicad_pcb --seed 0 | tee m.txt
+          grep -F "233/233 detected" m.txt
+          "$C" hash spec.yaml opamp_buffer.net opamp_buffer.kicad_pcb
+          "$C" engines
+          code=0; "$C" verify project.yaml --json r.json --html r.html || code=$?
+          test "$code" = 3 && test -s r.html      # tools are missing: incomplete, never a pass
+          "$RUNNER_TEMP/v/bin/python" -c "from importlib.resources import files; s = files('circuitique.verify.gui') / 'static'; assert (s / 'app.js').is_file()"
