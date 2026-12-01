@@ -39,9 +39,18 @@ def snapshot(project: Project) -> dict:
         "intent": hash_path(project.intent_path) if project.intent_path else None,
         "project": hash_path(project.path) if project.path else None,
         "rules": {os.path.relpath(p, project.root).replace(os.sep, "/"): hash_path(p) for p in rule_files(project)},
-        "env": {k: hashlib.sha256(v.encode("utf-8", "replace")).hexdigest()[:16] for k, v in sorted(os.environ.items())
-                if re.fullmatch(r"KICAD\d*_\w+_DIR|SPICE_\w+|NGSPICE_\w+", k)},
+        "env": {**_user_tables(), **{k: hashlib.sha256(v.encode("utf-8", "replace")).hexdigest()[:16] for k, v in sorted(os.environ.items())
+                if re.fullmatch(r"KICAD\d*_\w+_DIR|SPICE_\w+|NGSPICE_\w+", k)}},
     }
+
+
+def _user_tables() -> dict:
+    """Hashes of the user's global KiCad library tables, which kicad-cli is given a copy of."""
+    from . import kicad_cli
+    exe = kicad_cli.find()
+    v = kicad_cli.version(exe) if exe else None
+    paths = {t: kicad_cli.user_table(v, t) for t in ("sym-lib-table", "fp-lib-table")} if v else {}
+    return {f"global {t}": hash_path(p) for t, p in paths.items() if p}
 
 
 def make_evidence(res: EngineResult, cap: Capability, snap: dict, project: Project) -> dict:

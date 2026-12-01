@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 
 from ..model import LoadError, decode_input, read_input
 from ..report import write_json
+from .engines.base import Signals
 from .evidence import assess, code_digest, recompute_id, report_digest, snapshot
 from .project import load_project
 from .quantity import show
@@ -66,6 +68,9 @@ def _guard_outputs(project, outputs) -> None:
     from ..cli import _refuse_output_over_input
     inputs = [p for p in [project.path, project.intent_path, *project.artifacts.values()] if p and os.path.exists(p)]
     _refuse_output_over_input([o for o in outputs if o], inputs)
+    given = [os.path.realpath(o) for o in outputs if o]
+    if len(set(given)) != len(given):
+        raise LoadError("two outputs have the same path")
     for o in outputs:
         if o and os.path.exists(o) and not previous_output(o):
             raise LoadError(f"refusing to overwrite {o}: it exists and is not a report written by Circuitique")
@@ -84,14 +89,16 @@ def previous_output(path: str) -> bool:
         d = json.loads(data)
     except ValueError:
         return False
-    return isinstance(d, dict) and d.get("tool") == "circuitique"
+    return isinstance(d, dict) and (d.get("tool") == "circuitique" and "requirements" in d or d.get("kind") == "coverage")
 
 
 def cmd_verify(args) -> int:
     from ..cli import _write_line
     project = load_project(args.project)
     _guard_outputs(project, [args.json, args.html])
-    rep = run_project(project, only=set(args.engine) if args.engine else None, timeout=args.timeout)
+    cancel = threading.Event()
+    with Signals(cancel):
+        rep = run_project(project, only=set(args.engine) if args.engine else None, timeout=args.timeout, cancel=cancel)
     _write_line(report_text(rep))
     if args.json:
         write_json(args.json, rep)

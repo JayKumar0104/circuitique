@@ -135,6 +135,7 @@ def check_consistency(c: Check, params: dict, cfg: BomConfig, data: bytes, parts
         c.caveat(f"not compared: {', '.join(x for x in COMPARE if x not in compare)}")
     if any(p.variants for p in parts.values()):
         c.caveat("the schematic has design variants; only the default variant is compared")
+    left_out: list = []
     for ref, p in parts.items():
         listed = where.get(ref, [])
         if len(listed) > 1:
@@ -144,6 +145,7 @@ def check_consistency(c: Check, params: dict, cfg: BomConfig, data: bytes, parts
                 c.fail("bom.excluded_part_listed", f"{ref} is excluded from the BOM in the schematic, but is listed", ref)
             else:
                 c.compared += 1
+                left_out.append(ref)
             continue
         if not listed:
             if not p.dnp:
@@ -180,6 +182,8 @@ def check_consistency(c: Check, params: dict, cfg: BomConfig, data: bytes, parts
     used = [x for x in compare if x in t.cols] + ["reference", "dnp"]
     if [x for x in t.cols if x not in used]:
         c.caveat(f"columns left out of 'compare': {', '.join(x for x in t.cols if x not in used)}")
+    if left_out:
+        c.caveat(f"excluded from the BOM by the schematic, so nobody is asked to buy or fit them: {', '.join(sorted(left_out))}")
     c.caveat("says that the BOM agrees with the schematic, not that the parts are suitable or can be bought")
 
 

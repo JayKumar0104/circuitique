@@ -347,7 +347,8 @@ def check_edge(c: Check, params: dict, bodies: dict, geo: BoardGeometry) -> None
         c.caveat(f"past the edge within the stated limits, or beyond them: {', '.join(sorted(supported))}. The amount was measured, not the support")
     if worst is not None:
         c.measure("smallest_edge_clearance", round(worst, 6), "mm")
-    derived = sorted({ref for ref in bodies for b in bodies[ref] if b.source} | (set(geo.footprints) - set(bodies) if others else set()))
+    derived = sorted(({ref for ref in bodies for b in bodies[ref] if b.source} | (set(geo.footprints) - set(bodies) if others else set()))
+                     & {ref for ref, _, _ in checked})
     if derived:
         c.caveat(f"the body is the box around the footprint's drawn outline ({others or 'fab / courtyard'}) for: {', '.join(derived)}; the "
                  "real part was not consulted")

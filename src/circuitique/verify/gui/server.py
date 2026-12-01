@@ -700,7 +700,7 @@ class Server(ThreadingHTTPServer):
 
 def cmd_gui(args) -> int:
     server = Server(App(args.path), args.port)
-    for sig in (signal.SIGINT, signal.SIGTERM):      # both end the run in progress and the programs it started
+    for sig in (signal.SIGINT, signal.SIGTERM, *([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])):      # all end the run in progress and the programs it started
         signal.signal(sig, signal.default_int_handler)
     print(f"Circuitique is running at {server.url}\nOnly this machine can reach it. Stop it with Ctrl-C.", flush=True)
     if not args.no_browser:

@@ -87,25 +87,52 @@ def run_process(cmd, *, timeout: float, cwd=None, env=None, cancel: threading.Ev
             except OSError:
                 pass
         status, message = Status.COMPLETED, ""
-        while True:
-            try:
-                p.wait(timeout=0.02 if time.monotonic() - t0 < 1 else 0.1)
-                break
-            except subprocess.TimeoutExpired:
-                pass
-            if cancel is not None and cancel.is_set():
-                status, message = Status.CANCELLED, "cancelled"
-            elif time.monotonic() - t0 > timeout:
-                status, message = Status.TIMEOUT, f"no result within {timeout:g} s"
-            elif os.fstat(fo.fileno()).st_size > MAX_OUTPUT:
-                status, message = Status.FAILED, "output exceeds the size limit"
-            if status is not Status.COMPLETED:
-                _kill(p)
-                break
+        try:
+            while True:
+                try:
+                    p.wait(timeout=0.02 if time.monotonic() - t0 < 1 else 0.1)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                if cancel is not None and cancel.is_set():
+                    status, message = Status.CANCELLED, "cancelled"
+                elif time.monotonic() - t0 > timeout:
+                    status, message = Status.TIMEOUT, f"no result within {timeout:g} s"
+                elif os.fstat(fo.fileno()).st_size > MAX_OUTPUT:
+                    status, message = Status.FAILED, "output exceeds the size limit"
+                if status is not Status.COMPLETED:
+                    _kill(p)
+                    break
+        except BaseException:      # Ctrl-C, or anything else: nothing we started outlives us
+            _kill(p)
+            raise
         fo.seek(0)
         fe.seek(0)
         out, err = fo.read(MAX_OUTPUT), fe.read(MAX_OUTPUT)
     return Proc(status, p.returncode, out, err, time.monotonic() - t0, message)
+
+
+class Signals:
+    """While open, a termination signal sets ``cancel`` instead of ending the process, so that started programs are stopped and
+    temporary files removed. A second signal has its usual effect."""
+
+    def __init__(self, cancel: threading.Event):
+        self.cancel, self.old = cancel, {}
+
+    def __enter__(self):
+        for name in ("SIGTERM", "SIGHUP", "SIGINT"):
+            s = getattr(signal, name, None)
+            if s is not None and threading.current_thread() is threading.main_thread() and signal.getsignal(s) is not signal.SIG_IGN:
+                self.old[s] = signal.signal(s, self._stop)
+        return self
+
+    def _stop(self, s, _frame):
+        self.cancel.set()
+        signal.signal(s, self.old[s])
+
+    def __exit__(self, *_):
+        for s, h in self.old.items():
+            signal.signal(s, h)
 
 
 def _kill(p) -> None:

@@ -15,7 +15,7 @@ import tempfile
 from .engines.base import Proc, find_executable, run_process
 from ..model import LoadError
 from .model import Status
-from .project import sheet_tree
+from .project import local_libraries, sheet_tree
 
 ENV_VAR = "CIRCUITIQUE_KICAD_CLI"
 LOCATIONS = ("/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli", "/usr/bin/kicad-cli",
@@ -25,9 +25,6 @@ _COMPANIONS = (".kicad_sch", ".kicad_pro", ".kicad_dru", ".kicad_wks", ".kicad_s
 _TABLES = ("sym-lib-table", "fp-lib-table", "design-block-lib-table")
 BOM_FIELDS = "Reference,Value,Footprint,${QUANTITY},${DNP},MPN,Manufacturer,Tolerance,Voltage"
 BOM_LABELS = "Reference,Value,Footprint,Quantity,DNP,MPN,Manufacturer,Tolerance,Voltage"
-
-
-MAX_STAGED = 5000
 
 
 class StageError(LoadError):
@@ -50,6 +47,16 @@ _versions: dict = {}
 
 def find() -> str | None:
     return find_executable("kicad-cli", ENV_VAR, LOCATIONS)
+
+
+def user_table(v: str, name: str) -> str | None:
+    """The user's global library table of this KiCad series, which KiCad itself would read. Only ever read here."""
+    series = ".".join(v.split(".")[:2])
+    home = os.path.expanduser("~")
+    given = os.environ.get("KICAD_CONFIG_HOME")
+    bases = [given] if given else [os.path.join(home, "Library", "Preferences", "kicad"), os.path.join(os.environ.get("APPDATA") or home, "kicad"),
+                                   os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "kicad")]
+    return next((p for p in (os.path.join(b, series, name) for b in bases) if os.path.isfile(p)), None)
 
 
 def version(exe: str) -> str | None:
@@ -88,6 +95,10 @@ class KicadCli:
             return
         d = os.path.join(self._config, ".".join(v.split(".")[:2]))
         os.makedirs(d, exist_ok=True)
+        for t in ("sym-lib-table", "fp-lib-table"):
+            src = user_table(v, t)
+            if src:
+                shutil.copyfile(src, os.path.join(d, t))
         # beside this program; a wrapper script may live elsewhere, so the standard installations are tried after it
         bases = [os.path.dirname(os.path.dirname(os.path.realpath(x))) for x in (self.exe, *LOCATIONS)]
         for base in bases:
@@ -115,21 +126,16 @@ class KicadCli:
                 if missing:
                     raise StageError(f"sub-sheet file(s) missing, which KiCad would treat as empty: {', '.join(missing[:5])}")
                 files += [os.path.abspath(x) for x in sheets]
+        libraries: list = []
         for src_dir in sorted({os.path.dirname(os.path.abspath(p)) for p in paths}):
-            for base, dirs, names in os.walk(src_dir, followlinks=False):
-                depth = 0 if base == src_dir else os.path.relpath(base, src_dir).count(os.sep) + 1
-                # project-local libraries: a .pretty directory or a symbol library up to three levels down
-                dirs[:] = sorted(x for x in dirs if not x.startswith(".") and not x.endswith("-backups")) if depth < 3 else \
-                    sorted(x for x in dirs if x.endswith(".pretty"))
-                pretty = base.endswith(".pretty")
-                for f in sorted(names):
-                    if (f.endswith(_COMPANIONS) and depth == 0) or (f in _TABLES and depth == 0) or f.endswith(".kicad_sym") \
-                            or (pretty and f.endswith(".kicad_mod")):
-                        files.append(os.path.join(base, f))
-                if len(files) > MAX_STAGED:
-                    raise StageError(f"more than {MAX_STAGED} KiCad files beside the design")
+            for f in sorted(os.listdir(src_dir)):
+                if (f.endswith(_COMPANIONS) or f in _TABLES) and os.path.isfile(os.path.join(src_dir, f)):
+                    files.append(os.path.join(src_dir, f))
+            libraries += local_libraries(src_dir)
+        files = [f for f in files if f not in libraries]
+        libraries = sorted(set(libraries))
         files = list(dict.fromkeys(files))
-        root = os.path.commonpath([os.path.dirname(f) for f in files])
+        root = os.path.commonpath([os.path.dirname(f) for f in [*files, *libraries]])
         if any(os.path.relpath(f, root).startswith("..") for f in files):
             raise StageError("the design files have no common directory")
         d = tempfile.mkdtemp(prefix="kicad-", dir=self.workdir)
@@ -137,6 +143,13 @@ class KicadCli:
             dst = os.path.join(d, os.path.relpath(f, root))
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copyfile(f, dst)
+        for f in libraries:      # only read by kicad-cli, and possibly large: linked where the system allows it
+            dst = os.path.join(d, os.path.relpath(f, root))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            try:
+                os.symlink(os.path.realpath(f), dst, target_is_directory=os.path.isdir(f))
+            except OSError:
+                (shutil.copytree if os.path.isdir(f) else shutil.copyfile)(f, dst)
         out = [os.path.join(d, os.path.relpath(os.path.abspath(p), root)) for p in paths]
         for p in out:
             if p.endswith(".kicad_sch") and sheet_tree(p)[1]:

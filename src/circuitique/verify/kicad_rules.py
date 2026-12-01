@@ -10,7 +10,7 @@ import os
 import re
 
 from ..model import LoadError, decode_input, read_input
-from ..sexp import ParseError, parse
+from ..sexp import ParseError, find, parse, uq
 
 DRC_ERROR = frozenset("""
     annular_width clearance copper_edge_clearance courtyards_overlap creepage diff_pair_gap_out_of_range
@@ -125,6 +125,16 @@ def read_project_rules(path: str) -> list:
         raise LoadError(f"{name} is not understood, and KiCad would silently use its default rules instead: {e}") from e
 
 
+_CONSTRAINT = {"edge_clearance": "min_copper_edge_clearance", "hole_clearance": "min_hole_clearance", "hole_to_hole": "min_hole_to_hole",
+               "track_width": "min_track_width", "annular_width": "min_via_annular_width", "hole_size": "min_through_hole_diameter",
+               "via_diameter": "min_via_diameter", "connection_width": "min_connection", "silk_clearance": "min_silk_clearance"}
+
+
+def _millimetres(text: str) -> float | None:
+    m = re.fullmatch(r"(-?[0-9.]+)\s*(mm|mil|in|um|µm)?", uq(text))
+    return float(m.group(1)) * {"mil": 0.0254, "in": 25.4, "um": 1e-3, "µm": 1e-3}.get(m.group(2) or "mm", 1.0) if m else None
+
+
 _RELAX = re.compile(r"\(\s*severity\s+\"?(ignore|warning|exclusion)")
 
 
@@ -132,8 +142,17 @@ def read_custom_rules(path: str) -> list:
     """What a .kicad_dru file states as more lenient. Whether KiCad accepts the file at all is tested with a probe rule."""
     text = decode_input(read_input(path), path, "design rules")
     try:
-        parse("(" + text + "\n)")
+        tree = parse("(" + text + "\n)")
     except (ParseError, RecursionError) as e:
         raise LoadError(f"{os.path.basename(path)} is not readable, and KiCad would silently ignore it: {e}") from e
     n = len(_RELAX.findall(text))
-    return [("custom", f"{n} custom rule(s) lower the severity of findings")] if n else []
+    out = [("custom", f"{n} custom rule(s) lower the severity of findings")] if n else []
+    for rule in find(tree, "rule"):
+        for con in find(rule, "constraint"):
+            kind = uq(con[1]) if len(con) > 1 and isinstance(con[1], str) else ""
+            for m in find(con, "min"):
+                v = _millimetres(m[1]) if len(m) > 1 and isinstance(m[1], str) else None
+                want = RULES.get(_CONSTRAINT.get(kind, ""), 0.2 if kind == "clearance" else 0.0)
+                if v is not None and (v < want - 1e-9 or v < 0 or (kind == "clearance" and v < 0.2 - 1e-9)):
+                    out.append(("custom", f"custom rule {uq(rule[1]) if len(rule) > 1 and isinstance(rule[1], str) else '?'} allows {kind} {v:g} mm"))
+    return out

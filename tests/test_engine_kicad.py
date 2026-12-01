@@ -253,7 +253,7 @@ def test_real_sheet_outside_the_project_directory_is_read(tmp_path):
 @needs_kicad
 @pytest.mark.parametrize("dru, want", [
     ("(version 1)\n", "pass"),
-    ('(version 1)\n(rule "ok" (constraint clearance (min 0.1mm)))\n', "pass"),
+    ('(version 1)\n(rule "ok" (constraint clearance (min 0.3mm)))\n', "pass"),
     ('(version 1)\n(rule "typo" (constrant clearance (min 0.1mm)))\n', "not_verified"),
     ('(version 1)\n(rule "no unit" (constraint clearance (min 0.1zz)))\n', "not_verified"),
     ('(rule "no version" (constraint clearance (min 0.1mm)))\n', "not_verified"),
@@ -356,3 +356,70 @@ def test_netlist_library_records_count():
     a = '(export (components) (libraries (library (logical "Device") (uri "a"))) (libparts (libpart (lib "Device") (part "R") (pins (pin (num "1"))))))'
     assert compare_facts(netlist_facts(a), netlist_facts(a.replace('uri "a"', 'uri "b"')))
     assert compare_facts(netlist_facts(a), netlist_facts(a.replace('num "1"', 'num "2"')))
+
+
+@needs_kicad
+def test_real_exchanged_fabrication_files(tmp_path):
+    """Two complete, current files under each other's names: a board house goes by the name."""
+    p = make(tmp_path, "{id: FAB, kind: artifact.fabrication_current}", arts="board: opamp_buffer.kicad_pcb, schematic: opamp_buffer.kicad_sch, gerbers: fab")
+    w = tmp_path / "w"
+    w.mkdir()
+    k = kicad_cli.KicadCli(str(w))
+    board = str(tmp_path / "opamp_buffer.kicad_pcb")
+    shutil.copytree(k.gerbers(board).path, tmp_path / "fab")
+    shutil.copytree(k.drill(board).path, tmp_path / "fab", dirs_exist_ok=True)
+    assert run(p)[1]["FAB"]["verdict"] == "pass"
+    for a, b in (("F_Cu.gtl", "B_Cu.gbl"), ("F_Mask.gts", "B_Mask.gbs"), ("PTH.drl", "NPTH.drl")):
+        fa, fb = tmp_path / "fab" / f"opamp_buffer-{a}", tmp_path / "fab" / f"opamp_buffer-{b}"
+        fa.rename(tmp_path / "x")
+        fb.rename(fa)
+        (tmp_path / "x").rename(fb)
+        r = run(p)[1]["FAB"]
+        assert r["verdict"] == "fail" and "named like" in r["reason"], (a, b)
+        fa.rename(tmp_path / "x")
+        fb.rename(fa)
+        (tmp_path / "x").rename(fb)
+
+
+@needs_kicad
+@pytest.mark.parametrize("rule, want", [("(constraint clearance (min 0mm))", "indeterminate"), ("(constraint track_width (min 1mil))", "indeterminate"),
+                                        ("(constraint clearance (min 0.3mm))", "pass"), ("(constraint edge_clearance (min -1mm))", "indeterminate")])
+def test_real_custom_rule_that_lowers_a_limit(tmp_path, rule, want):
+    p = make(tmp_path, "{id: DRC, kind: drc.clean}", "{id: ACC, kind: drc.clean, accept_relaxed: true}")
+    put(tmp_path / "opamp_buffer.kicad_dru", f'(version 1)\n(rule "r" {rule})\n')
+    _, r = run(p)
+    assert (r["DRC"]["verdict"], r["ACC"]["verdict"]) == (want, "pass"), r["DRC"]["reason"]
+
+
+@needs_kicad
+@pytest.mark.parametrize("where", ["../libs", "libs/deep/er", "linked"])
+def test_real_libraries_outside_the_project_directory(tmp_path, where):
+    """A correct design whose symbols come from a library elsewhere must not fail ERC for it."""
+    d = tmp_path / "proj"
+    d.mkdir()
+    p = make(d, "{id: ERC, kind: erc.clean, min_severity: warning}")
+    real = tmp_path / "libs" if where == "linked" else Path(os.path.normpath(d / where))
+    real.mkdir(parents=True, exist_ok=True)
+    if where == "linked":
+        (d / "linked").symlink_to(real)
+    stock = Path(kicad_cli.find()).resolve().parent.parent / "SharedSupport" / "symbols" / "Device.kicad_sym"
+    if not stock.is_file():
+        pytest.skip("the stock symbol library is elsewhere on this system")
+    (real / "Mine.kicad_sym").write_text(stock.read_text())
+    (d / "sym-lib-table").write_text('(sym_lib_table (version 7) (lib (name "Mine") (type "KiCad") (uri "${KIPRJMOD}/' + where
+                                     + '/Mine.kicad_sym") (options "") (descr "")))')
+    f = d / "opamp_buffer.kicad_sch"
+    f.write_text(f.read_text().replace('"Device:C"', '"Mine:C"'))
+    rep, r = run(p)
+    kinds = {x["kind"] for x in rep["findings"]}
+    assert "erc.lib_symbol_issues" not in kinds, r["ERC"]["reason"]
+
+
+def test_library_only_differences_do_not_make_a_netlist_stale(tmp_path, monkeypatch):
+    p = make(tmp_path, "{id: A, kind: artifact.netlist_current}")
+    text = (tmp_path / "opamp_buffer.net").read_text()
+    lib = re.search(r"\(library\s*\(logical \"Device\"\)\s*\(uri \"[^\"]*\"\)\s*\)", text).group(0)
+    (tmp_path / "other.net").write_text(text.replace(lib, ""))
+    monkeypatch.setenv(kicad_cli.ENV_VAR, fake_cli(tmp_path, f"import shutil; shutil.copy({str(tmp_path / 'other.net')!r}, out)"))
+    r = run(p, only={"kicad"})[1]["A"]
+    assert r["verdict"] == "indeterminate" and "library records" in r["reason"]

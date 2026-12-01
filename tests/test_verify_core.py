@@ -441,3 +441,83 @@ def test_a_swapped_program_makes_evidence_stale(proj):
     assert assess(p, ev, "1", cap=e.probe())[0] is Validity.VALID
     exe.write_text("2")
     assert "program file changed" in assess(p, ev, "1", cap=e.probe())[1][0]
+
+
+@pytest.mark.parametrize("flag", ["dnp", "exclude_from_bom"])
+def test_part_that_nobody_buys_or_fits_is_a_difference(proj, flag):
+    net = proj / "opamp_buffer.net"
+    s = net.read_text()
+    end = s.index("\n", s.index('(value "100nF")', s.index('(ref "C4")')))
+    net.write_text(s[:end] + f'\n\t\t\t(property (name "{flag}"))' + s[end:])
+    r = only(run_project(load_project(str(proj / "project.yaml"))), "S1")
+    assert r["verdict"] == "fail" and "C4" in r["reason"]
+    net.write_text(s[:end] + f'\n\t\t\t(property (name "{flag}") (value "no"))' + s[end:])      # a user field of that name is not KiCad's attribute
+    assert only(run_project(load_project(str(proj / "project.yaml"))), "S1")["verdict"] == "pass"
+
+
+def test_restricted_placement_check_proves_nothing_about_the_whole_file(proj):
+    from circuitique.verify import runner
+    (proj / "pos.csv").write_text("x")
+    for params, want in (("", []), (", parts: [U1]", ["placement"])):
+        (proj / "intent.yaml").write_text(f"circuitique_intent: 1\nrequirements: [{{id: A, kind: mfg.placement_position{params}}}]\n")
+        (proj / "project.yaml").write_text("circuitique_project: 1\nname: x\nintent: intent.yaml\nartifacts: {board: opamp_buffer.kicad_pcb, placement: pos.csv}\n")
+        p = load_project(str(proj / "project.yaml"))
+        assert runner._withdraw_stale(p, {"A": res(scope={"inputs": ["placement"]})}, {})[1] == want
+
+
+def test_project_libraries_are_part_of_the_evidence(proj):
+    (proj / "lib.pretty").mkdir()
+    (proj / "lib.pretty" / "a.kicad_mod").write_text("1")
+    (proj / "x.kicad_sym").write_text("1")
+    (proj.parent / "shared.kicad_sym").write_text("1")
+    (proj / "sym-lib-table").write_text('(sym_lib_table (lib (name "s") (type "KiCad") (uri "${KIPRJMOD}/../shared.kicad_sym")))')
+    p = load_project(str(proj / "project.yaml"))
+    ev = run_project(p)["engines"][0]["evidence"]
+    for f in (proj / "lib.pretty" / "a.kicad_mod", proj / "x.kicad_sym", proj.parent / "shared.kicad_sym"):
+        assert assess(p, ev, ev["engine_version"])[0] is Validity.VALID
+        f.write_text("2")
+        assert assess(p, ev, ev["engine_version"])[0] is Validity.STALE, f
+        f.write_text("1")
+
+
+def test_outputs_with_one_path_and_manifests_are_refused(proj, capsys):
+    same = str(proj / "o.x")
+    assert main(["verify", str(proj / "project.yaml"), "--json", same, "--html", same]) == 2
+    man = proj / "manifest.json"
+    assert main(["hash", str(proj / "spec.yaml"), "-o", str(man)]) == 0
+    before = man.read_text()
+    assert main(["verify", str(proj / "project.yaml"), "--json", str(man)]) == 2 and man.read_text() == before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.parametrize("sig", ["SIGINT", "SIGTERM", "SIGHUP"])
+def test_interrupting_verify_stops_the_programs_it_started(proj, tmp_path, sig):
+    import os
+    import signal
+    import subprocess
+    home = tmp_path.parent / (tmp_path.name + "-k")
+    (home / "bin").mkdir(parents=True)
+    (home / "share" / "kicad" / "template").mkdir(parents=True)
+    for t in ("sym-lib-table", "fp-lib-table"):
+        (home / "share" / "kicad" / "template" / t).write_text(f"({t.replace('-', '_')})")
+    pid = home / "pid"
+    exe = home / "bin" / "kicad-cli"
+    exe.write_text(f"#!{sys.executable}\nimport sys, time, os\nif sys.argv[1:] == ['version']:\n    print('10.0.8'); sys.exit(0)\n"
+                   f"open({str(pid)!r} + '.tmp', 'w').write(str(os.getpid())); os.rename({str(pid)!r} + '.tmp', {str(pid)!r}); time.sleep(120)\n")
+    exe.chmod(0o755)
+    (proj / "intent.yaml").write_text("circuitique_intent: 1\nrequirements: [{id: A, kind: artifact.netlist_current}]\n")
+    (home / "tmp").mkdir()
+    env = {**os.environ, "CIRCUITIQUE_KICAD_CLI": str(exe), "TMPDIR": str(home / "tmp"),
+           "PYTHONPATH": os.pathsep.join([str(Path(__file__).resolve().parent.parent / "src"), os.environ.get("PYTHONPATH", "")])}
+    p = subprocess.Popen([sys.executable, "-m", "circuitique", "verify", str(proj / "project.yaml")], env=env, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True)
+    for _ in range(600):
+        if pid.exists():
+            break
+        time.sleep(0.05)
+    p.send_signal(getattr(signal, sig))
+    out, err = p.communicate(timeout=30)
+    assert p.returncode == 3 and "Traceback" not in err and "cancelled" in out
+    with pytest.raises(OSError):
+        os.kill(int(pid.read_text()), 0)
+    assert list((home / "tmp").iterdir()) == []
