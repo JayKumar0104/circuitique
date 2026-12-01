@@ -1,0 +1,204 @@
+"""Run the engines of a project and combine their answers without losing the difference between them."""
+from __future__ import annotations
+
+import tempfile
+import threading
+import time
+
+from .. import __version__
+from ..model import LoadError
+from ..netlist import load_netlist
+from ..pcb import load_pcb
+from ..provenance import utc_now
+from .engines.base import Context, not_verified
+from .evidence import code_digest, make_evidence, snapshot
+from .model import EngineResult, RequirementResult, Status, Validity, Verdict, plain
+from .project import Project
+from .registry import all_engines, engines_by_kind
+
+REPORT_FORMAT = 1
+
+# Requirement kinds that establish that a derived file still matches its source. When one FAILS, passes that rest on the
+# derived file describe something other than the current design, so they are withdrawn.
+CURRENCY = {"artifact.netlist_current": "netlist", "artifact.bom_current": "bom", "artifact.placement_current": "placement",
+            "artifact.fabrication_current": "gerbers"}
+
+
+def _load_design(ctx: Context) -> None:
+    for role, load in (("netlist", load_netlist), ("board", load_pcb)):
+        path = ctx.project.artifact(role)
+        if not path:
+            continue
+        try:
+            value = load(path)
+        except (LoadError, RecursionError) as e:
+            ctx.load_errors[role] = f"{role}: {e}"
+            continue
+        if role == "netlist":
+            ctx.design = value
+        else:
+            ctx.board = value
+
+
+def _enforce(results, engine: str, requirements, engine_status: Status) -> list:
+    """The rules no engine may break. A PASS needs a completed run and valid evidence; every requirement gets exactly one
+    answer. Anything else is downgraded, with the reason stated."""
+    by_id: dict = {}
+    for r in results:
+        by_id.setdefault(r.requirement, []).append(r)
+    out = []
+    for req in requirements:
+        got = by_id.get(req.id, [])
+        if not got:
+            out += not_verified([req], engine, engine_status, "the engine returned no result for this requirement")
+            continue
+        if len(got) > 1:
+            out.append(RequirementResult(req.id, Verdict.INDETERMINATE, "the engine returned more than one result", engine,
+                                         Validity.NONE, engine_status))
+            continue
+        r = got[0]
+        if r.verdict is Verdict.PASS:
+            if r.status is not Status.COMPLETED or engine_status is not Status.COMPLETED:
+                r.verdict, r.reason = Verdict.NOT_VERIFIED, f"downgraded from pass: execution status {r.status.value}, engine {engine_status.value}. {r.reason}"
+            elif r.validity is not Validity.VALID:
+                r.verdict, r.reason = Verdict.NOT_VERIFIED, f"downgraded from pass: evidence is {r.validity.value}. {r.reason}"
+        out.append(r)
+    return out
+
+
+def _withdraw_stale(project: Project, results: dict, engine_inputs: dict) -> list:
+    """Withdraw passes that rest on a derived artifact shown not to be current. Returns warnings about unproven lineage."""
+    kinds = {r.id: r.kind for r in project.intent.requirements}
+    failed, proven = set(), set()
+    for rid, kind in kinds.items():
+        role = CURRENCY.get(kind)
+        if role:
+            (failed if results[rid].verdict is Verdict.FAIL else proven if results[rid].verdict is Verdict.PASS else set()).add(role)
+    used = set()
+    for rid, r in results.items():
+        if kinds[rid] in CURRENCY:
+            continue
+        read = set(r.scope.get("inputs") or engine_inputs.get(r.engine, ()))
+        used |= read
+        bad = sorted(read & failed)
+        if bad and r.verdict is Verdict.PASS:
+            r.verdict, r.validity = Verdict.NOT_VERIFIED, Validity.STALE
+            r.reason = f"withdrawn: the {', '.join(bad)} file does not match its current source. {r.reason}"
+    warn = []
+    for role in sorted(used & set(CURRENCY.values())):
+        source = {"netlist": "schematic", "bom": "schematic", "placement": "board", "gerbers": "board"}[role]
+        if role in failed:
+            warn.append(f"the {role} file does not match the {source}; passes that rest on it were withdrawn")
+        elif role not in proven:
+            warn.append(f"nothing established that the {role} file was exported from the current {source}")
+    return warn
+
+
+def outcome(results) -> str:
+    """``fail`` if any requirement fails; ``pass`` only if there is at least one and all applicable ones pass; otherwise
+    ``incomplete``."""
+    verdicts = [r.verdict for r in results]
+    if Verdict.FAIL in verdicts:
+        return "fail"
+    applicable = [v for v in verdicts if v is not Verdict.NOT_APPLICABLE]
+    if applicable and all(v is Verdict.PASS for v in applicable):
+        return "pass"
+    return "incomplete"
+
+
+def run_project(project: Project, *, engines=None, only=None, timeout: float = 60.0, cancel: threading.Event | None = None,
+                progress=None) -> dict:
+    """Run every engine that has requirements (or that ``only`` names) and return the report as plain data.
+
+    ``only`` is a collection of engine names; requirements of engines left out are reported as not run, never dropped."""
+    engines = all_engines() if engines is None else engines
+    table = engines_by_kind(engines)
+    t0 = time.monotonic()
+    started = utc_now()
+    say = progress or (lambda **k: None)
+    snap = snapshot(project)
+    missing = [r for r, h in snap["artifacts"].items() if h is None]
+    caps, eng_out, all_results, findings = {}, [], {}, []
+    assigned: dict = {}
+    for req in project.intent.requirements:
+        e = table.get(req.kind)
+        if e is None:
+            all_results[req.id] = RequirementResult(req.id, Verdict.NOT_VERIFIED, f"no engine evaluates requirement kind {req.kind!r}")
+        else:
+            assigned.setdefault(e.name, []).append(req)
+    with tempfile.TemporaryDirectory(prefix="circuitique-") as work:
+        ctx = Context(project, workdir=work, timeout=timeout, cancel=cancel or threading.Event())
+        _load_design(ctx)
+        for e in engines:
+            reqs = assigned.get(e.name, [])
+            enabled = project.engines.get(e.name, {}).get("enabled", True)
+            cap = e.probe(project)
+            caps[e.name] = cap
+            if only is not None and e.name not in only:
+                res = EngineResult(e.name, Status.NOT_RUN, "not selected for this run", cap.version)
+            elif enabled is not True and str(enabled).lower() != "true":
+                res = EngineResult(e.name, Status.NOT_RUN, "disabled in the project file", cap.version)
+            elif ctx.cancel.is_set():
+                res = EngineResult(e.name, Status.CANCELLED, "the run was cancelled", cap.version)
+            elif not cap.available:
+                res = EngineResult(e.name, Status.UNAVAILABLE, cap.detail or "not available", cap.version)
+            else:
+                problems = e.validate(project)
+                if problems:
+                    res = EngineResult(e.name, Status.UNSUPPORTED, "; ".join(problems[:5]), cap.version)
+                elif not reqs and not getattr(e, "runs_without_requirements", False) and e.name != "structural":
+                    res = EngineResult(e.name, Status.NOT_RUN, "no requirement uses this engine", cap.version)
+                else:
+                    say(engine=e.name, state="running", requirements=len(reqs))
+                    t1 = time.monotonic()
+                    try:
+                        res = e.run(ctx, reqs)
+                    except LoadError as err:
+                        res = EngineResult(e.name, Status.UNSUPPORTED, str(err), cap.version)
+                    except Exception as err:  # an engine bug must not become a pass, or hide the other engines
+                        res = EngineResult(e.name, Status.FAILED, f"internal error: {type(err).__name__}: {err}", cap.version)
+                    res.runtime_s = res.runtime_s or time.monotonic() - t1
+            if res.status is not Status.COMPLETED and not res.results:
+                res.results = not_verified(reqs, e.name, res.status, res.message or res.status.value)
+            res.results = _enforce(res.results, e.name, reqs, res.status)
+            res.evidence = make_evidence(res, cap, snap, project)
+            eng_out.append(res)
+            for r in res.results:
+                all_results[r.requirement] = r
+            findings += res.findings
+            say(engine=e.name, state="done", status=res.status.value)
+        load_errors = dict(ctx.load_errors)
+    after = snapshot(project)
+    changed = sorted(k for k in snap["artifacts"] if snap["artifacts"][k] != after["artifacts"].get(k))
+    if snap["intent"] != after["intent"] or snap["project"] != after["project"]:
+        changed.append("intent or project file")
+    ordered = [all_results[r.id] for r in project.intent.requirements]
+    if changed:
+        for r in ordered:
+            if r.verdict in (Verdict.PASS, Verdict.FAIL):
+                r.verdict, r.validity = Verdict.NOT_VERIFIED, Validity.STALE
+                r.reason = f"files changed while the run was in progress ({', '.join(changed)}). {r.reason}"
+    lineage_warnings = _withdraw_stale(project, all_results, {x.engine: x.inputs for x in eng_out})
+    counts = {v.value: sum(1 for r in ordered if r.verdict is v) for v in Verdict}
+    return {
+        "format": REPORT_FORMAT, "tool": "circuitique", "version": __version__, "code": code_digest(),
+        "project": {"name": project.name, "title": project.intent.title, "source": project.intent.source},
+        "started_utc": started, "runtime_s": round(time.monotonic() - t0, 3),
+        "outcome": outcome(ordered), "counts": counts,
+        "snapshot": snap, "missing_artifacts": missing, "load_errors": load_errors, "changed_during_run": changed,
+        "lineage_warnings": lineage_warnings,
+        "requirements": [{**plain(r), **_result(all_results[r.id])} for r in project.intent.requirements],
+        "engines": [{"engine": x.engine, "origin": caps[x.engine].origin, "status": x.status.value, "message": x.message,
+                     "version": x.version or caps[x.engine].version, "kinds": list(caps[x.engine].kinds),
+                     "requirements": len(x.results), "findings": len(x.findings), "runtime_s": round(x.runtime_s, 3),
+                     "evidence": plain(x.evidence)} for x in eng_out],
+        "findings": [plain(f) for f in findings],
+        "measurements": [plain(m) for x in eng_out for m in x.measurements],
+        "waveforms": {k: plain(v) for x in eng_out for k, v in x.waveforms.items()},
+    }
+
+
+def _result(r: RequirementResult) -> dict:
+    d = plain(r)
+    d.pop("requirement")
+    return d

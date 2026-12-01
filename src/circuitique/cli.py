@@ -1,4 +1,4 @@
-"""Command-line interface: check, mutate, hash."""
+"""Command-line interface: check, mutate, hash, and the commands of the verification layer."""
 from __future__ import annotations
 
 import argparse
@@ -154,7 +154,7 @@ def _add_inputs(p):
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="circuitique", description="Check a KiCad netlist (and board pads) against an independently written specification.",
-                                 epilog="Exit codes: 0 pass, 1 differences found, 2 usage or input error. A pass is not proof of a working or safe design.")
+                                 epilog="Exit codes: 0 pass, 1 differences found, 2 usage or input error, 3 incomplete (verify: nothing failed, but not every requirement was verified). A pass is not proof of a working or safe design.")
     ap.add_argument("--version", action="version", version=f"circuitique {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check", help="compare spec, netlist and (optionally) board pads")
@@ -176,6 +176,8 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("paths", nargs="+")
     h.add_argument("-o", "--output", metavar="manifest.json")
     h.set_defaults(func=cmd_hash)
+    from .verify.cli import add_commands
+    add_commands(sub)
     return ap
 
 

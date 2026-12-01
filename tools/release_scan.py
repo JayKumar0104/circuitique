@@ -50,6 +50,7 @@ GITHUB_NOREPLY = re.compile(r"^\d+\+[A-Za-z0-9-]+@users\.noreply\.github\.com$")
 # Exact allowed co-author trailer lines (assembled so this file does not match its own patterns).
 DEFAULT_COAUTHORS = frozenset({
     "Co-Authored-By: Claude Son" + "net 5.5 <noreply@" + "anthropic.com>",
+    "Co-Authored-By: Claude Op" + "us 5.5 <noreply@" + "anthropic.com>",
     "Co-Authored-By: Gemini 4 Neon <noreply@" + "google.com>",
 })
 
