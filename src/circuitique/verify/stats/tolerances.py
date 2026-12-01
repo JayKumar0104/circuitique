@@ -145,6 +145,20 @@ def text_list(v, where: str) -> list:
     return list(v)
 
 
+def contradicts(part, e: Entry) -> str:
+    """Why the fields of the actual part do not agree with a stated tolerance ('' if they do, or if there is none). A field
+    that is present but cannot be read may say anything, so it counts as a disagreement."""
+    for name, texts in sorted(part_fields(part).items()):
+        if (name.strip().lower() != e.field.strip().lower() and not name.strip().lower().startswith("tol")) or texts <= {"", "~"}:
+            continue
+        got, why = field_tolerance(part, name)
+        if got is None:
+            return f"{part.ref} is stated to be within {e.tolerance * 100:g} %, but its {name} field cannot be compared with that: {why}"
+        if got > e.tolerance * (1 + 1e-9):
+            return f"{part.ref} is stated to be within {e.tolerance * 100:g} %, but the {name} field of the actual part says {got * 100:g} %"
+    return ""
+
+
 def field_tolerance(part, name: str):
     """(fraction or None, problem text) from the field of the actual part."""
     got = part_fields(part).get(name, set())
@@ -203,23 +217,29 @@ def resolve(deck, design, tol: Tolerances, keys=None, require=(), only=None) -> 
         if ref in zero:
             out.held.append((ref, "0 ohm"))
             continue
-        got, why = field_tolerance(design.parts[ref], e.field)
         if e.tolerance is None:
+            got, why = field_tolerance(design.parts[ref], e.field)
             if got is None:
                 out.problems.append((f"the tolerance of {ref} is to be read from the design: {why}", True))
                 continue
             out.varied.append(Varied(ref, values[ref], got, e))
             continue
-        if got is not None and got > e.tolerance * (1 + 1e-9):
-            out.problems.append((f"{ref} is stated to be within {e.tolerance * 100:g} %, but the {e.field} field of the actual part says "
-                                 f"{got * 100:g} %", True))
+        why = contradicts(design.parts[ref], e)
+        if why:
+            out.problems.append((why, True))
             continue
         out.varied.append(Varied(ref, values[ref], e.tolerance, e))
     for ref in sorted(set(deck.terminals) - set(values)):
         out.held.append((ref, "simulated by a model, whose parameters are not varied"))
+    idle = [k for k in entries if not any(matches(ref, k) for ref in values)]
+    if idle:
+        out.notes.append(f"tolerance entries that match no resistor, capacitor or inductor simulated here: {', '.join(idle)}")
     have = {v.ref for v in out.varied}
     for g in tol.groups:
         inside = [p for p in g.parts if p in have]
+        for p in g.parts:
+            if p not in design.parts:
+                out.problems.append((f"the correlation group {', '.join(g.parts)} names {p}, which is not a part of the actual design", False))
         if len(inside) > 1:
             out.groups.append(Group(inside, g.coefficient, g.source))
         if len(inside) < len(g.parts):

@@ -25,7 +25,7 @@ from ..stats import faults as ft
 from ..stats import sampler as sm
 from ..stats.tolerances import fraction, parse_tolerances, resolve, text_list
 from .base import Context, Engine, not_verified
-from .ngspice import assumed_by
+from .ngspice import NgspiceEngine, assumed_by
 
 RATE, CORNERS, RESPONSE, COVERAGE = "stat.violation_rate", "stat.corners", "fault.response", "fault.coverage"
 MAX_SAMPLES, MAX_CORNER_PARTS, MAX_AXIS_PARTS = 2000, 8, 30
@@ -71,6 +71,8 @@ class StatisticsEngine(Engine):
             except LoadError as e:
                 bad.append(str(e))
         if not bad:
+            bad += NgspiceEngine().validate(project)       # what it refuses to simulate is no basis for a variation either
+        if not bad:
             for r in project.intent.requirements:
                 if r.kind in self.kinds:
                     try:
@@ -105,7 +107,8 @@ class StatisticsEngine(Engine):
         opt = _options(ctx.project)
         res.config = {"simulator": "ngspice", "version": version, "binary_sha256": sha, "qualified_version": QUALIFIED, "sampler": sm.versions(),
                       "sampler_qualified": sm.QUALIFIED, "time_limit_s": opt["time_limit"], "requirements": {}}
-        run = _Run(ctx, res, ev.Bench(ctx, cap.executable, dnp, notes, opt["workers"], opt["time_limit"]))
+        base = _base(ctx, requirements)
+        run = _Run(ctx, res, base, ev.Bench(ctx, cap.executable, dnp, notes, opt["workers"], opt["time_limit"]))
         rows = []
         for r in requirements:
             if ctx.cancel.is_set():
@@ -119,6 +122,13 @@ class StatisticsEngine(Engine):
             res.status, res.message = Status.CANCELLED, "the run was cancelled"
         res.runtime_s = time.monotonic() - t0
         return res
+
+
+def _base(ctx, requirements) -> dict:
+    """requirement id -> (verdict, reason) of the requirements that are to be varied, from the simulation engine itself."""
+    ids = {x for r in requirements for x in ([r.params["of"]] if isinstance(r.params["of"], str) else r.params["of"])}
+    got = NgspiceEngine().run(ctx, [t for t in ctx.project.intent.requirements if t.id in ids])
+    return {x.requirement: (x.verdict, x.reason) for x in got.results}
 
 
 def _stop(res, requirements, status, why):
@@ -207,8 +217,8 @@ def _read(project, r, scenarios) -> dict:
 
 
 class _Run:
-    def __init__(self, ctx, res, bench):
-        self.ctx, self.res, self.b = ctx, res, bench
+    def __init__(self, ctx, res, base, bench):
+        self.ctx, self.res, self.base, self.b = ctx, res, base, bench
         self.intent = ctx.project.intent
         self.scenarios, _ = read_scenarios(self.intent)
         self.tol = parse_tolerances(self.intent.tolerances)
@@ -251,6 +261,7 @@ class _Run:
             nominal.update(self.nominal(name, [t for t in q["of"] if t.scenario == name]))
         a = self.scope["analysis"]
         a["kind"] = r.kind
+        a["base"] = {t.id: {"verdict": v.value, "reason": why} for t in q["of"] for v, why in [self.base.get(t.id, (Verdict.NOT_VERIFIED, "no result"))]}
         a["nominal"] = {k: an.point(p) for k, p in nominal.items()}
         a["conditions"] = [an.conditions(self.intent, self.scenarios, t) for t in q["of"]]
         for k, p in nominal.items():
@@ -263,6 +274,13 @@ class _Run:
         if verdict is Verdict.PASS and r.kind != COVERAGE and self.assumed:
             rid, refs = next(iter(self.assumed.items()))
             verdict, reason = Verdict.INDETERMINATE, f"the model of {', '.join(refs)} assumes what {rid} asks, so the result is no evidence for it. Simulated: {reason}"
+        if verdict is Verdict.PASS:
+            for rid in self.scope["of"]:
+                v, why = self.base.get(rid, (Verdict.NOT_VERIFIED, "no result"))
+                if v is not Verdict.PASS:
+                    verdict = Verdict.INDETERMINATE if v is Verdict.INDETERMINATE else Verdict.NOT_VERIFIED
+                    reason = f"{rid} itself does not pass without a variation or fault ({v.value.replace('_', ' ')}: {why}), so this is no pass. Computed: {reason}"
+                    break
         return RequirementResult(r.id, verdict, reason, "statistics", validity, status, list(self.measures), dict(self.limits), self.scope, list(self.caveats))
 
     def finish(self, rows) -> None:
@@ -372,8 +390,8 @@ class _Run:
                 if s.get("margin_sigma") is not None:
                     self.measures.append(Measurement(f"margin of the sampled {side}", s["margin_sigma"], "sigma", t.scenario, "from the sampled mean to the nearest limit"))
         self.caveats.append("sampled extremes are not worst case; the result holds for the stated distributions only, which no tool has checked")
-        said = (f"{bad} of {n} samples violate {t.id}" + (f", {unknown} have no answer" if unknown else "") + (f", {missing} were not run" if missing else "")
-                + f"; {conf} exact interval of the violation rate {lower * 100:.4g} to {upper * 100:.4g} %, limit {q['max_rate'] * 100:g} %")
+        said = (f"{bad} of {n} samples drawn for {', '.join(v.ref for v in got.varied)} violate {t.id}" + (f", {unknown} have no answer" if unknown else "") + (f", {missing} were not run" if missing else "")
+                + f"; {conf} exact interval of the violation rate of the sampled distribution {lower * 100:.4g} to {upper * 100:.4g} %, limit {q['max_rate'] * 100:g} %")
         if lower > q["max_rate"]:
             return self._out(r, Verdict.FAIL, said, validity=Validity.INCOMPLETE if missing else Validity.VALID)
         if missing:
@@ -512,7 +530,8 @@ class _Run:
         cells = [(f.id, rid, c) for f in q["faults"] for rid, c in m[f.id].items()]
         absent = [x for x in cells if x[2]["class"] in (ft.NOT_APPLICABLE, ft.EQUIVALENT)]
         if absent:
-            return self._out(r, Verdict.NOT_VERIFIED, f"fault {absent[0][0]} does not exist in this circuit ({absent[0][2]['why']})", Status.UNSUPPORTED, Validity.NONE)
+            return self._out(r, Verdict.NOT_VERIFIED, f"fault {absent[0][0]} does not exist in this circuit or for {absent[0][1]} ({absent[0][2]['why']})",
+                             Status.UNSUPPORTED, Validity.NONE)
         expect = r.params["expect"]
         if expect == "tolerated":
             wrong = [x for x in cells if x[2]["class"] == ft.DETECTED]
@@ -537,19 +556,21 @@ class _Run:
             f, rid, c = odd[0]
             return self._out(r, Verdict.INDETERMINATE, f"fault {f}, {rid}: {c['class']} ({c['why']}), which is neither detected nor tolerated")
         return self._out(r, Verdict.PASS, f"{len(q['faults'])} fault(s) {expect}" + (f" by {'each' if q['by'] == 'all' else 'at least one'} of " if expect == "detected" else " with ")
-                         + ", ".join(t.id for t in q["of"]))
+                         + ", ".join(t.id for t in q["of"]) + "".join(f"; {f.id} is a stated resistance of {f.resistance:g} ohm, not an open connection" for f in q["faults"]
+                                                                          if f.kind == "open" and f.resistance is not None and f.resistance < ft.OPEN_FROM))
 
     def _fault_caveats(self, faults) -> None:
         self.caveats.append("single faults; what a part or a model does when overstressed is not simulated")
         if any(f.kind == "open" for f in faults):
-            self.caveats.append(f"an open is a resistance ({' and '.join(f'{x:g}' for x in ft.R_OPEN)} ohm, unless stated)")
+            self.caveats.append(f"an open is a resistance ({' and '.join(f'{x:g}' for x in ft.R_OPEN)} ohm, unless stated); from {ft.OPEN_FROM:g} ohm on, both its sides are "
+                                f"also pulled through {ft.R_LEAK:g} ohm to three potentials between the lowest and the highest source voltage, and all answers must agree")
         if any(f.kind == "short" for f in faults):
             self.caveats.append(f"a short is {ft.R_SHORT:g} ohm, unless stated")
         if any(f.time is not None for f in faults):
             self.caveats.append("a fault in time is a switch; it is evaluated again with a quarter of the maximum step and both answers must agree")
 
     def coverage(self, r, q, decks, nominal) -> RequirementResult:
-        usable = [t for t in q["of"] if nominal[t.id].state == ev.OK and t.id not in self.assumed]
+        usable = [t for t in q["of"] if nominal[t.id].state == ev.OK and t.id not in self.assumed and self.base.get(t.id, (None,))[0] is Verdict.PASS]
         faults = ft.systematic(self.b, decks, q["kinds"], q["drift"], q["parts"])
         ids = {f.id for f in faults}
         named = {x for d in decks.values() for x in (*d.terminals, *d.dnp, *(s.name for s in d.scenario.sources))}

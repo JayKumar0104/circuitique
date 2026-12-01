@@ -291,3 +291,18 @@ def test_the_closed_end_of_an_interval_is_checked_too(k, lo, hi, monkeypatch):
     monkeypatch.setattr(s, "_interval", lambda *a: (lo, hi))
     with pytest.raises(sm.SamplerError):
         s.interval(k, 100, 0.95)
+
+
+def test_levels_and_windows():
+    from circuitique.verify.spice.scenario import parse_scenario
+    from circuitique.verify.stats.faults import levels, window
+    src = lambda **kw: {"kind": "V", "plus": "J1.1", "minus": "J1.3", **kw}
+    sc = lambda *sources, **an: parse_scenario("s", {"ground": "J1.3", "sources": {f"V{i}": s for i, s in enumerate(sources)}, "analysis": an or {"type": "op"}})
+    pulse = {"initial": "-2 V", "pulsed": "7 V", "delay": "0", "rise": "1 us", "fall": "1 us", "width": "1 ms"}
+    assert levels(sc(src(dc="5 V"))) == (0, 5, 2.5) and levels(sc(src(dc="5 V"), src(pulse=pulse))) == (-2, 7, 2.5)
+    assert levels(sc({**src(dc="5 V"), "plus": "J1.3", "minus": "J1.1"})) == (-5, 0, -2.5) and levels(sc(src(sine={"offset": "1 V", "amplitude": "3 V", "frequency": "1 kHz"}))) == (-2, 4, 1)
+    assert levels(sc({**src(dc="1 A"), "kind": "I"})) == (0, 1, 0.5) and levels(sc(src(pwl=[["0 s", "1 V"], ["1 s", "9 V"]]))) == (0, 9, 4.5)
+    assert levels(sc(src(dc="1 V"), type="dc", source="V0", start="-3 V", stop="6 V", step="1 V")) == (-3, 6, 1.5)
+    tr = sc(src(dc="5 V"), type="tran", stop="1 ms", max_step="1 us")
+    w = lambda **p: window(Requirement("V1", "sim.x", "", "", "s", p), tr)
+    assert w(time="2 us") == (2e-6, 2e-6) and w(**{"from": "1 us", "to": "3 us"}) == (1e-6, 3e-6) and w(after="4 us") == (4e-6, 1e-3) and w(until="4 us") == (0.0, 4e-6)

@@ -1,8 +1,11 @@
 """Single electrical faults on the elements of a deck: open pin, short, wrong value, drifted value, stuck source.
 
 An open is a large resistance, because a truly open node has no defined voltage. If no resistance is stated the fault is
-evaluated with two of them, and counts only if both give the same answer. A fault with a ``time`` is a switch element that
-operates at that time of a transient scenario.
+evaluated with two of them, and counts only if both give the same answer. That is not enough: whatever hangs on the cut
+connection only can keep its old value through either of them. So both sides are also pulled, through 1e9 ohm, to three
+potentials from the lowest to the highest voltage of the scenario's sources. A connected node does not notice; if the answer
+depends on it, the node floats and there is no answer. A fault with a ``time`` is a switch element that operates at that time
+of a transient scenario.
 """
 from __future__ import annotations
 
@@ -21,7 +24,12 @@ from .tolerances import variable_parts
 
 KINDS = ("open", "short", "drift", "value", "stuck")
 R_OPEN = (1e9, 1e12)         # both must agree unless the fault states one
+R_LEAK = 1e9                 # through which the sides of an open are pulled to other potentials
+OPEN_FROM = 1e8              # a stated or replaced resistance from here on is an open as well
+MIN_STEPS = 2                # a fault in time must act for at least so many maximum steps before the last instant that is used
 R_SHORT = 0.01
+HELD_BELOW = 100.0           # a connection of at most this between two nodes that ideal sources hold says nothing: no real supply is ideal
+DEAF, MOVED = 1e-4, 1e-2     # fractions of the span of the sources: below this nothing moved, above this the cut pin did
 R_SWITCH_ON, R_SWITCH_OFF = 1e-3, 1e12
 RAMP = 100                   # the switch operates within 1/100 of the maximum step
 REFINE = 4                   # step and ramp of the second run of a fault in time
@@ -175,8 +183,67 @@ def _insert(deck, a: str, b: str, ohm: float, fault: Fault, opens: bool, ramp: f
     deck.model_text = "\n".join(x for x in (deck.model_text, f".model fswitch SW(vt=0.5 vh=0.0 ron={ron!r} roff={roff!r})") if x)
 
 
-def faulted(bench, fault: Fault, scenario, reqs, ohm: float | None, refine: int = 1):
-    """The deck with the fault in it. Raises _Outcome when there is nothing to simulate."""
+def _leak(deck, nodes, level: float) -> None:
+    """Pull nodes to a potential through R_LEAK."""
+    pull = [n for n in dict.fromkeys(nodes) if n != "0"]
+    deck.elements.append(Element("vf2", "V", ["f3", "0"], f"vf2 f3 0 DC {level!r}", "leak of an open connection", level))
+    deck.labels["f3"] = "potential of the leak"
+    deck.elements += [Element(f"rf{i}", "R", [n, "f3"], f"rf{i} {n} f3 {R_LEAK!r}", "leak of an open connection", R_LEAK) for i, n in enumerate(pull, 2)]
+
+
+def _shape_values(s) -> list:
+    """The extreme values of a time-dependent source."""
+    kind, p = s.shape or ("", ())
+    return {"pulse": lambda: list(p[:2]), "sine": lambda: [p[0] - abs(p[1]), p[0] + abs(p[1])], "pwl": lambda: [x[1] for x in p], "": list}[kind]()
+
+
+def _values(s, analysis: str) -> list:
+    """The values the source takes in an analysis of that type."""
+    return _shape_values(s) if s.shape and (analysis == "tran" or s.dc is None) else [s.dc]
+
+
+def levels(scenario) -> tuple:
+    """Three potentials from the lowest to the highest voltage that the sources of the scenario have against ground."""
+    seen = [0.0]
+    for s in scenario.sources:
+        if s.kind != "V":
+            continue
+        v = [] if s.dc is None else [s.dc]
+        v += _shape_values(s)
+        a = scenario.analysis
+        if a.type == "dc" and a.p["source"] == s.name:
+            v += [a.p["start"], a.p["stop"]]
+        seen += [-x for x in v] if s.plus == scenario.ground else v
+    lo, hi = min(seen), max(seen)
+    if hi - lo < 1e-3:
+        hi = lo + 1.0
+    return lo, hi, (lo + hi) / 2
+
+
+def window(req, scenario) -> tuple:
+    """(first, last) instant of a transient that the requirement looks at."""
+    t = {k: parse(req.params[k], req.id, "s") for k in ("time", "from", "after", "to", "until") if req.params.get(k) is not None}
+    if "time" in t:
+        return t["time"], t["time"]
+    return t.get("from", t.get("after", 0.0)), t.get("to", t.get("until", scenario.analysis.p["stop"]))
+
+
+def unseen(fault: Fault, req, scenario):
+    """(class, why) if the requirement does not look at the circuit after the fault, or not long enough, otherwise None."""
+    if fault.time is None or scenario.analysis.type != "tran":
+        return None
+    end, step = window(req, scenario)[1], scenario.analysis.p["step"]
+    if fault.time >= end:
+        return NOT_APPLICABLE, f"the fault begins at {fault.time:g} s, but the last instant {req.id} looks at is {end:g} s"
+    if min(fault.until or end, end) - fault.time < MIN_STEPS * step * (1 - 1e-9):
+        return INDETERMINATE, (f"the fault acts for {min(fault.until or end, end) - fault.time:.3g} s before the last instant {req.id} looks at, "
+                               f"less than {MIN_STEPS} maximum steps of {step:g} s: too short to have an effect that could be seen")
+    return None
+
+
+def faulted(bench, fault: Fault, scenario, reqs, ohm: float | None, refine: int = 1, leak: float | None = None):
+    """The deck with the fault in it. Raises _Outcome when there is nothing to simulate. ``leak``: the potential to which the
+    sides of an open connection are pulled; None if the fault opens nothing, or for the plain run."""
     sc = scenario
     a = sc.analysis
     if fault.time is not None:
@@ -193,7 +260,7 @@ def faulted(bench, fault: Fault, scenario, reqs, ohm: float | None, refine: int 
             raise _Outcome(NOT_APPLICABLE, f"the analysis itself drives source {fault.a}")
         if fault.unit and fault.unit != s.kind.replace("I", "A"):
             raise _Outcome(NOT_APPLICABLE, f"source {fault.a} is a {'voltage' if s.kind == 'V' else 'current'} source, the fault is in {fault.unit}")
-        if s.shape is None and s.dc == fault.amount:
+        if all(abs(v - fault.amount) <= 1e-9 * abs(v) for v in _values(s, a.type)):
             raise _Outcome(EQUIVALENT, f"source {fault.a} has that value anyway")
         return bench.deck(replace(sc, sources=[replace(x, dc=fault.amount, shape=None) if x is s else x for x in sc.sources]), reqs)
     deck = bench.deck(sc, reqs)
@@ -216,7 +283,11 @@ def faulted(bench, fault: Fault, scenario, reqs, ohm: float | None, refine: int 
         new = values[ref] * (1 + fault.amount) if fault.kind == "drift" else fault.amount
         if new == values[ref]:
             raise _Outcome(EQUIVALENT, f"{ref} has that value anyway")
-        return bench.deck(sc, reqs, {ref: new})
+        deck = bench.deck(sc, reqs, {ref: new})
+        if leak is not None:
+            e = next(e for e in deck.elements if e.ref == ref and e.letter in PRIMITIVE_UNIT)
+            _leak(deck, e.nodes, leak)
+        return deck
     ramp = a.p["step"] / refine / RAMP if fault.time is not None else 0.0
     if fault.kind == "open":
         _, pin = _split(fault.a)
@@ -236,6 +307,8 @@ def faulted(bench, fault: Fault, scenario, reqs, ohm: float | None, refine: int 
         deck.labels["f1"] = f"{fault.a} (cut off)"
         deck.pins[(ref, pin)] = "f1"          # the stress on the part is measured at the part, not at the net it is cut from
         _insert(deck, net, "f1", ohm, fault, True, ramp)
+        if leak is not None:
+            _leak(deck, [net, "f1"], leak)
         return deck
     ends = []
     for x in (fault.a, fault.b):
@@ -262,6 +335,8 @@ def _switched(fault: Fault):
         for when, until in ((0.0, fault.time), (fault.time, fault.until or t[-1]), *([(fault.until, t[-1])] if fault.until else [])):
             inside = [x for s, x in zip(t, v) if when + step / RAMP < s < until - step / RAMP]
             want = v[0] if when == 0.0 or when == fault.until else 1 - v[0]
+            if when == fault.time and not inside:
+                return "the fault was not resolved in time"
             if any(abs(x - want) > 1e-6 for x in inside):
                 return "the fault switch did not operate at the stated time"
         return ""
@@ -285,29 +360,133 @@ def _merge(cells: list) -> tuple:
     return next(c for c in cells if c[0] == INDETERMINATE)
 
 
+def opens(bench, fault: Fault, scenario, reqs, ohm) -> bool:
+    """Whether the fault interrupts a connection, so that something may float."""
+    if fault.kind == "open":
+        return ohm is None or ohm >= OPEN_FROM
+    if fault.kind not in ("drift", "value"):
+        return False
+    deck = bench.deck(scenario, reqs)
+    old = variable_parts(deck, bench.design)[fault.a]
+    e = next(e for e in deck.elements if e.ref == fault.a and e.letter in PRIMITIVE_UNIT)
+    new = old * (1 + fault.amount) if fault.kind == "drift" else fault.amount
+    return e.letter == "R" and new >= OPEN_FROM > old
+
+
+def _held(deck, a: str, b: str) -> bool:
+    """Whether voltage sources (and at an operating point inductors) alone fix the voltage between two nodes."""
+    reach, todo = {a}, [a]
+    while todo:
+        n = todo.pop()
+        for e in deck.elements:
+            if n in e.nodes and (e.letter == "V" or e.letter == "L" and deck.scenario.analysis.type in ("op", "dc")) and not set(e.nodes) <= reach:
+                todo += set(e.nodes) - reach
+                reach |= set(e.nodes)
+    return b in reach
+
+
+def _blind(bench, fault: Fault, scenario, reqs, ohms) -> str:
+    """Why this circuit cannot show what the fault does, although it can be simulated ('' if nothing is known against it)."""
+    deck = bench.deck(scenario, reqs)
+    if fault.kind == "short" or fault.kind in ("value", "drift"):
+        e = None if fault.kind == "short" else next(e for e in deck.elements if e.ref == fault.a and e.letter in PRIMITIVE_UNIT)
+        ends = [deck.node(x) for x in (fault.a, fault.b)] if e is None else e.nodes
+        ohm = ohms[0] if e is None else variable_parts(deck, bench.design)[fault.a] * (1 + fault.amount) if fault.kind == "drift" else fault.amount
+        if (e is None or e.letter == "R" and ohm < e.value) and ohm <= HELD_BELOW and _held(deck, *ends):
+            return f"ideal sources of the scenario hold both ends of these {ohm:g} ohm, whatever current that takes; no real supply does"
+        return ""
+    ref, pin = _split(fault.a)
+    if fault.kind != "open" or scenario.analysis.type == "ac" or not any(e.ref == ref and e.letter == "X" for e in deck.elements):
+        return ""
+    net = deck.pins[(ref, pin)]
+    runs: list = []
+
+    def keep(sim):
+        runs.append({n: 0.0 if n == "0" else sim.plot.data[f"v({n})"][-1] for n in ("0", *sim.deck.circuit_nodes())})
+        return ""
+    bench.evaluate(deck, reqs, keep)
+    bench.evaluate(faulted(bench, fault, scenario, reqs, ohms[-1]), reqs, keep)
+    if len(runs) != 2:
+        return ""
+    lo, hi, _ = levels(scenario)
+    was, now = runs
+    others = [n for n in was if n in now and not (n in ("f1",) or _behind(deck, ref, pin, n))]
+    if abs(now["f1"] - was[net]) > MOVED * (hi - lo) and all(abs(now[n] - was[n]) <= DEAF * (hi - lo) for n in others):
+        return f"{fault.a} moves from {was[net]:.4g} V to {now['f1']:.4g} V and nothing in the circuit notices, so the model of {ref} does not use this pin"
+    return ""
+
+
+def _behind(deck, ref: str, pin: str, node: str) -> bool:
+    e = deck.ammeters.get((ref, pin))
+    return e is not None and node == e.nodes[1]
+
+
+def _side(p: Point, limits) -> set:
+    """On which side of the limits a violating value lies ('' if it does not rest on a number)."""
+    lo, hi = limits
+    out = {s for s, hit in (("-", lo is not None and p.low is not None and p.low < lo), ("+", hi is not None and p.high is not None and p.high > hi)) if hit}
+    return out or {""}
+
+
 def respond(bench, fault: Fault, scenario, reqs) -> dict:
     """requirement id -> {class, why, value}: what the fault does to each requirement of one scenario."""
-    ohms = [fault.resistance] if fault.resistance is not None else list(R_OPEN) if fault.kind == "open" and fault.time is None else \
-        [R_OPEN[0]] if fault.kind == "open" else [R_SHORT] if fault.kind == "short" else [None]
+    out = {r.id: {"class": c[0], "why": c[1], "value": None} for r in reqs if (c := unseen(fault, r, scenario))}
+    reqs = [r for r in reqs if r.id not in out]
+    if not reqs:
+        return out
+    ohms = [fault.resistance] if fault.resistance is not None else list(R_OPEN) if fault.kind == "open" else \
+        [R_SHORT] if fault.kind == "short" else [None]
     cells: dict = {r.id: [] for r in reqs}
     value: dict = {}
-    for ohm in ohms:
-        try:
+    sides: dict = {}
+    try:
+        for ohm in ohms:
             deck = faulted(bench, fault, scenario, reqs, ohm)
             got = bench.evaluate(deck, reqs, _switched(fault))
             if fault.time is not None:
                 finer = bench.evaluate(faulted(bench, fault, scenario, reqs, ohm, REFINE), reqs, _switched(fault))
                 got = {k: converged(got[k], finer[k]) for k in got}
-        except _Outcome as e:
-            return {r.id: {"class": e.state, "why": str(e), "value": None} for r in reqs}
-        except LoadError as e:
-            return {r.id: {"class": NOT_APPLICABLE, "why": str(e), "value": None} for r in reqs}
-        for r in reqs:
-            cells[r.id].append(_class(got[r.id]))
-            value.setdefault(r.id, [got[r.id].low, got[r.id].high])
-    out = {}
+            for r in reqs:
+                cells[r.id].append(_class(got[r.id]))
+                value.setdefault(r.id, [got[r.id].low, got[r.id].high])
+                sides.setdefault(r.id, []).append(_side(got[r.id], bench.limits(r)))
+        floats = opens(bench, fault, scenario, reqs, ohms[-1])
+        merged = {r.id: _merge(cells[r.id]) for r in reqs}
+        pulled: dict = {r.id: [] for r in reqs}
+        for level in levels(scenario) if floats else ():
+            # only requirements that have an answer so far, and only until it is contradicted
+            todo = [r for r in reqs if merged[r.id][0] in (DETECTED, NOT_NOTICED) and all(c == merged[r.id][0] for c, _ in pulled[r.id])]
+            if not todo:
+                break
+            got = bench.evaluate(faulted(bench, fault, scenario, reqs, ohms[-1], leak=level), reqs, _switched(fault))
+            for r in todo:
+                pulled[r.id].append(_class(got[r.id]))
+                sides[r.id].append(_side(got[r.id], bench.limits(r)))
+        quiet = [r for r in reqs if merged[r.id][0] == NOT_NOTICED and all(c == NOT_NOTICED for c, _ in pulled[r.id])]
+        blind = _blind(bench, fault, scenario, quiet, ohms) if quiet else ""
+        # a fault that is not over by the last instant: does it take effect later?
+        early = [r for r in quiet if fault.time is not None and (fault.until is None or fault.until >= window(r, scenario)[1])]
+        from_start = bench.evaluate(faulted(bench, replace(fault, time=None, until=None), scenario, early, ohms[0]), early) if early else {}
+    except _Outcome as e:
+        return {**out, **{r.id: {"class": e.state, "why": str(e), "value": None} for r in reqs}}
+    except LoadError as e:
+        return {**out, **{r.id: {"class": NOT_APPLICABLE, "why": str(e), "value": None} for r in reqs}}
     for r in reqs:
-        c, why = _merge(cells[r.id])
+        c, why = merged[r.id]
+        odd = next(((k, w) for k, w in pulled[r.id] if k != c), None)
+        if odd is not None and odd[0] == ev.NOT_RUN:
+            c, why = odd
+        elif odd is not None:
+            c, why = INDETERMINATE, (f"floating: the answer depends on the potential that what was cut off drifts to; as computed: {why}; pulled to "
+                                     f"another potential through {R_LEAK:g} ohm: {odd[1]}")
+        elif c == DETECTED and floats and not set.intersection(*sides[r.id]):
+            c, why = INDETERMINATE, (f"floating: depending on the potential that what was cut off drifts to, {r.id} is violated on either side of its limits, "
+                                     f"and so met in between ({why})")
+        elif r in quiet and blind:
+            c, why = INDETERMINATE, blind
+        elif r.id in from_start and from_start[r.id].state != ev.OK:
+            c, why = INDETERMINATE, (f"not noticed until the last instant {r.id} looks at ({window(r, scenario)[1] - fault.time:.3g} s after the fault began), but not met with "
+                                     f"the fault present from the start, so it may only need longer to show: {from_start[r.id].why}")
         out[r.id] = {"class": c, "why": why, "value": value.get(r.id)}
     return out
 

@@ -270,8 +270,8 @@ def test_static_faults_against_closed_forms(tmp_path):
 
 def one_fault(tmp_path, name, expect, sims=None, **kw):
     return one(bench(tmp_path, sims or [V("2.45 V", "2.55 V")], [stat_req("fault.response", of=[x["id"] for x in sims or [{"id": "V1"}]], faults=[name], expect=expect, **kw)],
-                     faults=DIVF, parts={"J1": J(), "R1": R("10k"), "R2": R("10k"), "R3": R("1k", dnp=True)},
-                     nets={"/IN": ["J1.1", "R1.1"], "/OUT": ["R1.2", "R2.1", "J1.2", "R3.1"], "GND": ["R2.2", "J1.3", "R3.2"]}))
+                     faults=DIVF, parts={"J1": J(), "R1": R("10k"), "R2": R("10k"), "R3": R("1k", dnp=True), "R5": R("10k"), "R6": R("10k")},
+                     nets={"/IN": ["J1.1", "R1.1", "R5.1"], "/OUT": ["R1.2", "R2.1", "J1.2", "R3.1"], "/W": ["R5.2", "R6.1"], "GND": ["R2.2", "J1.3", "R3.2", "R6.2"]}))
 
 
 @pytest.mark.parametrize("name,expect,verdict", [
@@ -282,7 +282,7 @@ def test_response(tmp_path, name, expect, verdict):
 
 
 def test_all_or_any(tmp_path):
-    sims = [V("2.45 V", "2.55 V"), {"id": "W", "kind": "sim.voltage", "at": "J1.1", "min": "4 V"}]
+    sims = [V("2.45 V", "2.55 V"), {"id": "W", "kind": "sim.voltage", "at": "R6.1", "min": "2.4 V"}]       # a second divider, independent of the first
     for by, verdict in (("all", FAIL), ("any", PASS)):
         (tmp_path / by).mkdir()
         assert one_fault(tmp_path / by, "d1", "detected", sims, by=by).verdict is verdict
@@ -298,10 +298,10 @@ def test_a_requirement_that_fails_without_a_fault_says_nothing(tmp_path):
 def test_an_open_that_depends_on_the_assumed_resistance_is_not_an_answer(tmp_path):
     # the open pin feeds 1e10 ohm: with 1e9 in series most of the voltage arrives, with 1e12 hardly any
     b = bench(tmp_path, [V("4 V", "5.1 V")], [stat_req("fault.response", of=["V1"], faults=["o"], expect="tolerated"), stat_req("fault.response", "T", of=["V1"], faults=["o9"], expect="tolerated")],
-              faults={"o": {"open": "R1.1"}, "o9": {"open": "R1.1", "resistance": "1e9 ohm"}}, parts={"J1": J(), "R1": R("1k"), "R2": R("10G")})
+              faults={"o": {"open": "R1.1"}, "o9": {"open": "R1.1", "resistance": "1e7 ohm"}}, parts={"J1": J(), "R1": R("1k"), "R2": R("10G")})
     by = run(b)
     assert by["S"].verdict is IND and "depends on the resistance" in analysis(by["S"])["matrix"]["o"]["V1"]["why"]
-    assert by["T"].verdict is PASS and abs(analysis(by["T"])["matrix"]["o9"]["V1"]["value"][0] - 5 * 10 / 11) < 1e-5
+    assert by["T"].verdict is PASS and abs(analysis(by["T"])["matrix"]["o9"]["V1"]["value"][0] - 5 * 1e10 / (1e10 + 1e7 + 1e3)) < 1e-5
 
 
 def test_an_open_changes_the_stress_at_the_part(tmp_path):
@@ -329,9 +329,9 @@ def test_unsimulatable_is_neither_detected_nor_tolerated(tmp_path):
 
 
 def test_coverage_keeps_the_classes_apart(tmp_path):
-    sims = [V("2.45 V", "2.55 V"), {"id": "W", "kind": "sim.voltage", "at": "J1.1", "min": "4 V"}]
-    parts = {"J1": J(), "R1": R("10k"), "R2": R("10k"), "R3": R("1k", dnp=True), "R4": R("1k")}
-    nets = {"/IN": ["J1.1", "R1.1", "R4.1"], "/OUT": ["R1.2", "R2.1", "J1.2", "R3.1"], "GND": ["R2.2", "J1.3", "R3.2", "R4.2"]}
+    sims = [V("2.45 V", "2.55 V"), {"id": "W", "kind": "sim.voltage", "at": "R6.1", "min": "2.4 V"}]       # a second divider, independent of the first
+    parts = {"J1": J(), "R1": R("10k"), "R2": R("10k"), "R3": R("1k", dnp=True), "R4": R("1k"), "R5": R("10k"), "R6": R("10k")}
+    nets = {"/IN": ["J1.1", "R1.1", "R4.1", "R5.1"], "/OUT": ["R1.2", "R2.1", "J1.2", "R3.1"], "/W": ["R5.2", "R6.1"], "GND": ["R2.2", "J1.3", "R3.2", "R4.2", "R6.2"]}
     qs = [stat_req("fault.coverage", of=["V1", "W"]), stat_req("fault.coverage", "T", of=["V1", "W"], kinds=["open"], min_detected=["R1.1:open", "R2.1:open"]),
           stat_req("fault.coverage", "U", of=["V1", "W"], kinds=["open"], min_detected=["R4.1:open"]),
           stat_req("fault.coverage", "X", of=["V1", "W"], kinds=["open"], min_detected=["R3.1:open"]),
@@ -342,9 +342,11 @@ def test_coverage_keeps_the_classes_apart(tmp_path):
     cls = {f: c for c, fs in a["classes"].items() for f in fs}
     for f in ("R1.1:open", "R1.1-2:short", "R1:+50%", "R1:-50%", "R2.1:open", "R2.1-2:short", "R2:+50%", "R2:-50%", "VIN:stuck_0"):
         assert cls[f] == "detected", f
-    assert cls["R4.1:open"] == "not_noticed" and cls["R4:+50%"] == "not_noticed" and cls["R4.1-2:short"] == "not_noticed"     # an ideal supply feeds it
+    assert cls["R4.1:open"] == "not_noticed" and cls["R4:+50%"] == "not_noticed"     # an ideal supply feeds it
+    assert cls["R4.1-2:short"] == "indeterminate"           # and would feed a short as well, which says nothing
     assert cls["R3.1:open"] == cls["R3:+50%"] == "equivalent" and cls["R3.1-2:short"] == "detected"                          # bridging an empty footprint is a fault
-    assert a["requirements"]["W"]["notices"] == ["VIN:stuck_0"] and a["notice_nothing"] == []
+    # W has a minimum only: it notices what lowers 2.5 V
+    assert sorted(a["requirements"]["W"]["notices"]) == ["R5.1:open", "R5:+50%", "R6.1-2:short", "R6:-50%", "VIN:stuck_0"] and a["notice_nothing"] == []
     assert by["S"].verdict is Verdict.NOT_APPLICABLE and "not a probability" in a["note"]
     assert (by["T"].verdict, by["U"].verdict, by["X"].verdict, by["Y"].verdict, by["Z"].verdict) == (PASS, FAIL, NV, NV, NV)
 
@@ -467,3 +469,202 @@ def test_a_switch_that_did_not_operate_is_noticed():
     sim = lambda v: NS(deck=deck, plot=NS(scale=t, data={"v(f2)": v}))
     assert check(sim([1.0 if x < 50.5e-6 and x < 49.9e-6 else 0.0 for x in t])) == ""
     assert check(sim([1.0] * 101)) and check(sim([0.0] * 101)) and check(sim([1.0 if x < 70e-6 else 0.0 for x in t]))
+
+
+# ---- what floats after an open
+
+FLOAT_NETS = {"/IN": ["J1.1", "R1.1"], "/OUT": ["R1.2", "J1.2"], "GND": ["J1.3", "R2.1", "R2.2"]}       # nothing loads /OUT
+DC_TRAN = {"tr": {"ground": "J1.3", "sources": {"VIN": {"kind": "V", "plus": "J1.1", "minus": "J1.3", "dc": "5 V"}}, "analysis": {"type": "tran", "stop": "1 ms", "max_step": "10 us"}}}
+
+
+def opened(tmp_path, lo, hi, fault, expect="tolerated", nets=None, parts=None, scenarios=None, sim=None):
+    r = one(bench(tmp_path, [sim or V(lo, hi)], [stat_req("fault.response", of=["V1"], faults=["f"], expect=expect)], faults={"f": fault}, nets=nets, parts=parts, scenarios=scenarios))
+    return r, analysis(r)["matrix"]["f"]["V1"]
+
+
+@pytest.mark.parametrize("fault", [{"open": "R1.1"}, {"open": "R1.2"}, {"open": "R1.1", "resistance": "1e9 ohm"}, {"value": {"part": "R1", "value": "1e12 ohm"}}])
+@pytest.mark.parametrize("expect", ["tolerated", "detected"])
+def test_a_node_that_hangs_on_the_cut_pin_only_has_no_value(tmp_path, fault, expect):
+    # nodal: V = (5 L + p Ro) / (L + Ro) with the leak L = 1e9 to p, Ro in series; without a leak V = 5 for any Ro
+    assert 5 * 1e9 / (1e9 + 1e9) < 4
+    r, cell = opened(tmp_path, "4 V", "5.1 V", fault, expect, nets=FLOAT_NETS)
+    assert r.verdict is IND and cell["class"] == "indeterminate" and cell["why"].startswith("floating") and abs(cell["value"][0] - 5) < 1e-6
+
+
+def test_a_node_that_is_held_by_something_else_is_still_tolerated(tmp_path):
+    r, cell = opened(tmp_path, "2 V", "6 V", {"open": "R2.1"})
+    assert r.verdict is PASS and abs(cell["value"][0] - 5 * (1e9 + 1e4) / (1e9 + 2e4)) < 1e-6
+    (tmp_path / "wide").mkdir()
+    assert opened(tmp_path / "wide", "-1 V", "6 V", {"open": "R1.1"}, nets=FLOAT_NETS)[0].verdict is PASS        # any potential of the circuit is within the limits
+
+
+def test_violated_on_both_sides_is_not_detected(tmp_path):
+    # cutting R2 leaves /OUT on 100 Gohm: 0.495 V and 4.55 V without a leak, 0.05 V with one to ground; the limits 0.45..0.46 V lie between
+    parts = {"J1": J(), "R1": R("100G"), "R2": R("10G")}
+    want = [5 * (r + 1e10) / (r + 1.1e11) for r in (1e9, 1e12)]
+    assert all(v > 0.46 for v in want) and 5 * 1e9 / 1.01e11 < 0.45 < 5 / 11 < 0.46
+    r, cell = opened(tmp_path, "0.45 V", "0.46 V", {"open": "R2.1"}, "detected", parts=parts)
+    assert abs(cell["value"][0] - want[0]) < 1e-3 and r.verdict is IND and "either side" in cell["why"]
+
+
+def test_an_op_amp_with_its_feedback_cut(tmp_path):
+    """The amplifier of 5 V/V stands behind a 10 kohm resistor; with that cut, its input (1 Gohm to ground) floats."""
+    from test_spice_support import OPAMP
+    models = {"J1": {"expect_value": "Conn", "open": True}, "U1": {"expect_value": "OPX", "include": "m.lib", "subckt": "VCVS", "pins": ["3", "1", "2"], "source": "s"}}
+    parts = {"J1": J(), "U1": ("Amp", "OPX", "OPX"), "R1": R("10k"), "R2": R("1k")}
+    nets = {"/IN": ["J1.1", "R1.1"], "P": ["R1.2", "U1.3"], "/OUT": ["U1.1", "R2.1", "J1.2"], "GND": ["U1.2", "R2.2", "J1.3"]}
+    r = one(bench(tmp_path, [V("10 V", "26 V")], [stat_req("fault.response", of=["V1"], faults=["f"], expect="tolerated")], parts=parts, nets=nets, models=models,
+                  files={"m.lib": OPAMP}, faults={"f": {"open": "R1.2"}}))
+    assert r.verdict is IND and abs(analysis(r)["matrix"]["f"]["V1"]["value"][0] - 25 * 1e9 / (2e9 + 1e4)) < 1e-3
+
+
+def test_an_open_in_time_is_tried_with_both_resistances(tmp_path):
+    parts = {"J1": J(), "R1": R("1k"), "R2": R("10G")}
+    r, cell = opened(tmp_path, None, None, {"open": "R1.1", "time": "100 us"}, parts=parts, scenarios=DC_TRAN,
+                     sim={"id": "V1", "kind": "sim.tran_value", "at": "J1.2", "time": "500 us", "min": "4 V"})
+    assert 5 * 10 / 11 > 4 > 5 * 10 / 1010
+    assert r.verdict is IND and "depends on the resistance" in cell["why"] and abs(cell["value"][0] - 5 * 1e10 / 1.1e10) < 1e-3
+
+
+def test_an_open_in_time_that_leaves_a_node_floating(tmp_path):
+    r, cell = opened(tmp_path, None, None, {"open": "R1.2", "time": "100 us"}, nets=FLOAT_NETS, scenarios=DC_TRAN,
+                     sim={"id": "V1", "kind": "sim.tran_value", "at": "J1.2", "time": "500 us", "min": "4 V"})
+    assert r.verdict is IND and cell["why"].startswith("floating")
+
+
+# ---- a fault in time must lie where the requirement looks, and act for a while
+
+@pytest.mark.parametrize("sim,fault,cls,verdict", [
+    ({"kind": "sim.tran_value", "time": "500 us"}, {"time": "600 us", "until": "900 us"}, "not_applicable", NV),
+    ({"kind": "sim.tran_value", "time": "500 us"}, {"time": "500 us"}, "not_applicable", NV),
+    ({"kind": "sim.tran_bounds", "from": "100 us", "to": "400 us"}, {"time": "450 us"}, "not_applicable", NV),
+    ({"kind": "sim.tran_bounds", "from": "100 us", "to": "400 us"}, {"time": "390 us"}, "indeterminate", IND),
+    ({"kind": "sim.tran_value", "time": "500 us"}, {"time": "495 us"}, "indeterminate", IND),
+    ({"kind": "sim.tran_value", "time": "500 us"}, {"time": "300 us", "until": "301 us"}, "indeterminate", IND),
+    ({"kind": "sim.tran_value", "time": "500 us"}, {"time": "480 us"}, "detected", FAIL),
+    ({"kind": "sim.tran_value", "time": "500 us"}, {"time": "300 us", "until": "400 us"}, "not_noticed", PASS)])
+def test_where_a_fault_in_time_lies(tmp_path, sim, fault, cls, verdict):
+    # a resistive divider answers at once: 2.5 V, and 5 / 3 V while 10 kohm lies across R2
+    r, cell = opened(tmp_path, None, None, {"short": ["J1.2", "J1.3"], "resistance": "10 kohm", **fault}, scenarios=DC_TRAN, sim={"id": "V1", "at": "J1.2", "min": "2 V", **sim})
+    assert (cell["class"], r.verdict) == (cls, verdict)
+    if cls in ("detected", "not_noticed"):
+        assert abs(cell["value"][0] - (5 / 3 if cls == "detected" else 2.5)) < 1e-6
+
+
+# ---- faults that the circuit cannot show
+
+@pytest.mark.parametrize("fault,verdict", [({"short": ["J1.1", "J1.3"]}, IND), ({"short": ["J1.1", "J1.3"], "resistance": "10 ohm"}, IND),
+                                           ({"short": ["J1.1", "J1.3"], "resistance": "10 kohm"}, PASS), ({"value": {"part": "R3", "value": "1 mohm"}}, IND),
+                                           ({"value": {"part": "R3", "value": "2 kohm"}}, PASS), ({"drift": {"part": "R3", "change": "-99.9 %"}}, IND)])
+def test_a_short_across_an_ideal_supply_shows_nothing(tmp_path, fault, verdict):
+    parts = {"J1": J(), "R1": R("10k"), "R2": R("10k"), "R3": R("1k")}
+    nets = {"/IN": ["J1.1", "R1.1", "R3.1"], "/OUT": ["R1.2", "R2.1", "J1.2"], "GND": ["R2.2", "J1.3", "R3.2"]}
+    r, cell = opened(tmp_path, "2.4 V", "2.6 V", fault, nets=nets, parts=parts)
+    assert r.verdict is verdict and abs(cell["value"][0] - 2.5) < 1e-6 and ("ideal source" in cell["why"]) == (verdict is IND)
+
+
+@pytest.mark.parametrize("pulse,verdict", [(("5 V", "5 V"), NV), (("5 V", "5.1 V"), PASS)])
+def test_stuck_at_the_value_it_has_anyway(tmp_path, pulse, verdict):
+    sc = step("1 ms", "10 us")
+    sc["tr"]["sources"]["VIN"]["pulse"].update(initial=pulse[0], pulsed=pulse[1])
+    r, cell = opened(tmp_path, None, None, {"stuck": {"source": "VIN", "at": "5 V"}}, scenarios=sc, sim={"id": "V1", "kind": "sim.tran_value", "at": "J1.2", "time": "900 us", "min": "2.4 V"})
+    assert r.verdict is verdict and (cell["class"] == "equivalent") == (verdict is NV)
+
+
+@pytest.mark.parametrize("at,until,verdict", [("880 us", None, IND), ("880 us", "900 us", IND), ("880 us", "890 us", IND), ("850 us", "880 us", PASS)])
+def test_a_fault_that_had_no_time_to_show(tmp_path, at, until, verdict):
+    # tau of the fault: 1 uF * (10k || 1k) = 0.91 ms; after 20 us 5 V has fallen by 4.5 * (1 - exp(-0.022)) = 0.1 V, in the end to 0.45 V
+    drop = (5 - 5 / 11) * (1 - math.exp(-20e-6 / (1e-6 * 1e7 / 1.1e4)))
+    assert 5 - drop > 4.5 > 5 / 11
+    r, cell = opened(tmp_path, None, None, {"short": ["J1.2", "J1.3"], "resistance": "1 kohm", "time": at, **({"until": until} if until else {})}, parts={**RC_PARTS, "C1": C("1uF")},
+                     nets=RC_NETS, scenarios=DC_TRAN, sim={"id": "V1", "kind": "sim.tran_value", "at": "J1.2", "time": "900 us", "min": "4.5 V"})
+    assert r.verdict is verdict and (until or abs(cell["value"][0] - (5 - drop)) < 2e-3)
+
+
+@pytest.mark.parametrize("pin,verdict", [("5", IND), ("3", FAIL)])
+def test_a_pin_that_the_model_does_not_use(tmp_path, pin, verdict):
+    """The supply pin of this model is a resistor and nothing else, so losing the supply cannot show. Its input can."""
+    models = {"J1": {"expect_value": "Conn", "open": True}, "U1": {"expect_value": "OPX", "include": "m.lib", "subckt": "FOUR", "pins": ["3", "1", "2", "5"], "source": "s"}}
+    nets = {"/IN": ["J1.1", "R1.1", "U1.5"], "P": ["R1.2", "U1.3"], "/OUT": ["U1.1", "R2.1", "J1.2"], "GND": ["U1.2", "R2.2", "J1.3"]}
+    r = one(bench(tmp_path, [V("10 V", "26 V")], [stat_req("fault.response", of=["V1"], faults=["f"], expect="tolerated")], models=models, nets=nets, faults={"f": {"open": f"U1.{pin}"}},
+                  parts={"J1": J(), "U1": ("Amp", "OPX", "OPX"), "R1": R("1k"), "R2": R("1k")},
+                  files={"m.lib": ".subckt FOUR inp out vee vcc\nrid inp vee 1e6\ne1 out vee inp vee 5\nrv vcc vee 1e7\n.ends\n"}))
+    assert r.verdict is verdict and ("does not use this pin" in r.reason) == (pin == "5")
+
+
+def test_a_correlation_with_a_part_that_does_not_exist(tmp_path):
+    tol = {**UNIFORM, "correlation": [{"parts": ["R1", "R22"], "coefficient": "0.5", "source": "s"}]}
+    r = one(bench(tmp_path, [V("2 V", "3 V")], [stat_req("stat.corners", of="V1")], tolerances=tol))
+    assert r.verdict is NV and "R22" in r.reason
+
+
+# ---- what does not pass by itself does not pass varied
+
+def test_a_nominal_violation_is_no_pass_of_the_rate(tmp_path):
+    """The power in R2 is largest at R2 = R1, the nominal point, and only near it above the limit."""
+    if sm.missing():
+        pytest.skip("spicefault is not installed")
+    p = lambda d: 25 * (1 + d) / (2 + d) ** 2 / 1e4
+    limit = 624.98e-6
+    assert p(0) > limit > p(0.0125) and limit > p(-0.0125)        # |d| < 1.25 % of a uniform +-40 %: about 3 % of the samples violate
+    r = one(bench(tmp_path, [{"id": "P", "kind": "sim.power", "part": "R2", "max": "624.98 uW"}], [rate(of="P", samples="60", max_rate="40 %")],
+                  tolerances={"R2": {"dist": "uniform", "tolerance": "40 %", "source": "s"}}))
+    assert analysis(r)["interval"]["upper"] < 0.4 and r.verdict is NV and "P itself does not pass" in r.reason and analysis(r)["base"]["P"]["verdict"] == "fail"
+
+
+@pytest.mark.parametrize("verdict,want", [(FAIL, NV), (NV, NV), (IND, IND)])
+def test_no_kind_passes_if_the_simulation_engine_does_not(tmp_path, monkeypatch, verdict, want):
+    from circuitique.verify.engines.ngspice import NgspiceEngine
+    from circuitique.verify.model import RequirementResult
+    real = NgspiceEngine.run
+    qs = [stat_req("stat.corners", of="V1"), stat_req("fault.response", "F", of=["V1"], faults=["o2"], expect="detected"),
+          stat_req("fault.coverage", "G", of=["V1", "W"], kinds=["open"], min_detected=["R1.1:open"])] + ([] if sm.missing() else [rate(rid="M", samples="60", max_rate="20 %")])
+    b = bench(tmp_path, [V("2.45 V", "2.55 V"), {**V("2.45 V", "2.55 V"), "id": "W"}], qs, faults=DIVF)
+    assert all(r.verdict is PASS for r in run(b).values())
+
+    def spoiled(self, ctx, reqs):
+        res = real(self, ctx, reqs)
+        res.results = [RequirementResult(x.requirement, verdict, "spoiled", "ngspice") if x.requirement == "V1" else x for x in res.results]
+        return res
+    monkeypatch.setattr(NgspiceEngine, "run", spoiled)
+    by = run(b)
+    assert {k: r.verdict for k, r in by.items()} == {k: want for k in by} and all("spoiled" in r.reason for r in by.values())
+
+
+@pytest.mark.parametrize("change", [{"models": {"J1": {"expect_value": "Conn", "open": True, "assumes": ["v1"]}}},
+                                    {"components": {"R*": {"power": {"absolute_maximum": "0.1 W"}, "source": "s"}}}])
+def test_what_the_simulation_engine_refuses_is_refused(tmp_path, change):
+    from circuitique.verify.engines.base import Context
+    from circuitique.verify.engines.ngspice import NgspiceEngine
+    b = bench(tmp_path, [V("2.45 V", "2.55 V")], [stat_req("stat.corners", of="V1"), stat_req("fault.response", "F", of=["V1"], faults=["o2"], expect="detected"), rate(rid="M"),
+                                                  stat_req("fault.coverage", "G", of=["V1"])], faults=DIVF, **change)
+    said = NgspiceEngine().validate(b.project)
+    assert said and StatisticsEngine().validate(b.project) == said
+    got = StatisticsEngine().run(Context(b.project, design=b.design, workdir=str(tmp_path), timeout=60), [r for r in b.project.intent.requirements if r.id != "V1"])
+    assert [r.verdict for r in got.results] == [NV] * 4
+
+
+# ---- statements about parts
+
+@pytest.mark.parametrize("name,text", [("Tolerance", "20"), ("Tolerance", "K"), ("Tolerance", "+80/-20%"), ("Tolerance", "±5 %/±10 %"), ("Tolerance", "0%"),
+                                       ("tolerance", "5%"), ("TOL", "10 %"), ("Tolerance (%)", "20"), ("Grade", "J")])
+def test_a_field_that_cannot_be_compared_contradicts_a_stated_tolerance(tmp_path, name, text):
+    tol = {"R*": {**UNIFORM["R*"], **({"field": "Grade"} if name == "Grade" else {})}}
+    r = one(bench(tmp_path, [V("2 V", "3 V")], [stat_req("stat.corners", of="V1")], tolerances=tol, parts={"J1": J(), "R1": R("10k", fields={name: text}), "R2": R("10k")}))
+    assert r.verdict is NV and r.validity is Validity.UNBOUND and "R1" in r.reason
+
+
+def test_a_custom_field_does_not_hide_the_usual_one(tmp_path):
+    tol = {"R*": {**UNIFORM["R*"], "field": "Grade"}}
+    parts = {"J1": J(), "R1": R("10k", fields={"Tolerance": "5 %", "Grade": "1 %"}), "R2": R("10k")}
+    assert one(bench(tmp_path, [V("2 V", "3 V")], [stat_req("stat.corners", of="V1")], tolerances=tol, parts=parts)).verdict is NV
+    (tmp_path / "ok").mkdir()
+    parts["R1"] = R("10k", fields={"Tolerance": "±0.5 %"})
+    assert one(bench(tmp_path / "ok", [V("2 V", "3 V")], [stat_req("stat.corners", of="V1")], parts=parts)).verdict is PASS
+
+
+@needs_sampler
+def test_unused_entries_and_the_varied_parts_are_named(tmp_path):
+    r = one(bench(tmp_path, [V("2.4 V", "2.6 V")], [rate(samples="60", max_rate="20 %")], tolerances={"R1": UNIFORM["R*"], "R44": UNIFORM["R*"]}))
+    assert r.verdict is PASS and "samples drawn for R1 violate" in r.reason and "of the sampled distribution" in r.reason
+    assert any("match no" in c and "R44" in c for c in r.caveats)
