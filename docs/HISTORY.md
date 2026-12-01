@@ -1,26 +1,9 @@
-# History: where Circuitique comes from
+# History
 
-Circuitique is a small, generic re-authoring of one part of the verification tooling of an earlier private hardware project.
+Circuitique came out of a PCB project I was developing from a working breadboard prototype. Before manufacturing the board, I wanted a way to verify that the design actually matched the circuit I intended.
 
-**No board from that project was ever fabricated, assembled or physically qualified, and nothing in it is validated hardware. Nothing below is evidence that a board works.**
+That project is private. Circuitique is a generic version of one part of its verification tooling: comparing a netlist against an independent description of the circuit, then deliberately mutating the netlist to see whether the comparison notices. The only code carried over is the small S-expression parser (since fixed here). Everything else was re-implemented, and none of the project's files or design data are included. No board from that project was fabricated, assembled or physically qualified, so nothing here is evidence that a board works.
 
-Nothing from that project was copied into this repository except (a) a roughly 50-line KiCad s-expression parser, reviewed and then fixed here as separate commits, and (b) the general idea of checking a netlist against an independent description and measuring that check by mutation testing, re-implemented generically. The project's files, case names and design data are not published here.
+One of the main limitations also comes from there. The project's own netlist checker detected 124 of 127 mutations, and all three misses were changes to a capacitor's voltage rating. A netlist comparison that doesn't model ratings can't see those, and Circuitique doesn't model them either. (These figures are for the earlier checker, not Circuitique, and can't be reproduced from this repository.)
 
-## The earlier mutation result
-
-The earlier project's own netlist verifier was run against deliberately mutated netlists to see whether it noticed. Its summary, whose SHA-256 (computed from the file) is `1f8006dc0948678d40b3102f7a4c9a1ce91c4e8d7ca973e21a9619e327980635`, reads:
-
-```
-mutations: 127   detected: 124   undetected: 3   not_applied_or_error: 0   baseline_clean: true
-blind_spots: D6N_4_C150_cap_wrong_voltage, D6D_8_C209_6V3, AT11_C115_6V3_consistent
-```
-
-**This result was produced by the earlier project's own verifier, not by Circuitique, and the original artifact was not available for independent verification when this repository was reviewed.** All three misses were capacitor voltage-rating mutations: a netlist-level comparison that does not model ratings cannot see them. That is why Circuitique documents "ratings are not checked" as a limitation. Circuitique's own mutation score on its own example is recorded separately in [TEST_RESULTS.md](TEST_RESULTS.md).
-
-## What Circuitique takes from this
-
-1. Keep the part that is generic (identity checks, mutation sensitivity of the checker, provenance stamps).
-2. Make the specification-independence requirement explicit.
-3. Report undetected mutants by name; do not hide them in a score.
-4. Verify that the checker detects faults before trusting its passes.
-5. Say what is not covered, up front.
+The tool was first released as CircuitVerify, which is the name the `v0.1.0` tag still uses.

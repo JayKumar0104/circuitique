@@ -1,10 +1,22 @@
-# KiCad record allow-lists
+# Supported KiCad formats
+
+## Input files
+
+- **Netlist:** the s-expression netlist written by `kicad-cli sch export netlist --format kicadsexpr` (`.net`).
+- **Board:** `.kicad_pcb`. The KiCad 10 syntax (`(net "NAME")` on pads, no board-level net table) is tested. KiCad 9 and earlier write a board-level net table `(net N "NAME")` and pads written `(net N "NAME")`; that form is also read, but only covered by synthetic unit tests.
+- **Specification:** YAML, see [METHODOLOGY.md](METHODOLOGY.md).
+
+Only KiCad 10.0.8 files are tested. KiCad 8 and 9 netlists and boards are parsed the same way, using record names taken from KiCad's writers.
+
+For the legacy board form, every pad's number and name is cross-checked against the net table. The board is rejected (exit 2) on a disagreement, a number missing from the table, a table declaring ambiguous names such as `A` and `/A` (even if no pad uses them), a numbered pad net on a board with no net table (only `(net 0 "")`, meaning no net, is accepted there), a quoted number or an unquoted non-numeric token. A quoted single token `(net "1")` is the net *named* `1`, while an unquoted `(net 1)` is net number 1.
+
+## Record allow-lists
 
 The board and netlist readers validate the record keyword of every direct child at each level they parse against an
 exact, case-sensitive allow-list (`src/circuitique/pcb.py`, `src/circuitique/netlist.py`). An unknown keyword, a
 quoted keyword (`("footprint" ...)`), a case variant (`Footprint`), an empty `()` or an unexpected bare token fails
 closed (exit 2). Every accepted name below was taken from KiCad's own writers, read as source at these tags of
-https://github.com/KiCad/kicad-source-mirror (Review 6, 2026-11-29):
+https://github.com/KiCad/kicad-source-mirror:
 
 - Board: `pcbnew/plugins/kicad/pcb_plugin.cpp` at 6.0.11 and 7.0.11; `pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp`
   at 8.0.0, 8.0.9, 9.0.0, 9.0.9 and 10.0.8 (with the helpers they call: `page_info.cpp` (`paper`), `title_block.cpp`,
@@ -13,11 +25,9 @@ https://github.com/KiCad/kicad-source-mirror (Review 6, 2026-11-29):
   (which writes it as s-expressions; every XML attribute becomes a `(name value)` child record) at the same tags.
 
 "Written by" gives the first and last of those tags whose writer can emit the record at that level. Only the first and
-last release of each series were read; a record added and removed again inside one series would be missed. The
-supported claim is still KiCad 10.0.8 files tested, KiCad 8 and 9 forms derived from the writers (see `README.md`);
-the 6.0.11 / 7.0.11 names are accepted because those writers emit them, not because 6 / 7 files are supported.
+last release of each series were read; a record added and removed again inside one series would be missed. The 6.0.11 / 7.0.11 names are accepted because those writers emit them, not because KiCad 6 / 7 files are supported.
 
-Names that no writer of those versions emits at that level were removed in Review 6 (they now exit 2): board root
+These names are rejected (exit 2) because no writer of those versions emits them at that level: board root
 `host`, `page`, `net_class` (KiCad 5 and earlier), `gr_bbox` (only inside pad primitives), `rule_area`, `teardrops`,
 `component_classes`; footprint `allow_soldermask_bridges` (a token inside `attr`), `teardrops`, `rule_area`; pad
 `copper_clearance`, `solder_mask_clearance`, `solder_paste_clearance`, `solder_paste_ratio`, `custom`, list-form
@@ -288,16 +298,12 @@ Netlist `(components ...)`: `comp`; `(nets ...)`: `net`; `(libparts ...)`: `libp
 | `pintype` | 6.0.11 - 10.0.8 |
 | `ref` | 6.0.11 - 10.0.8 |
 
-## Native files used for validation (local only, not committed)
+## Native files used for validation (not committed)
 
-Parsed with the Review 6 reader; third-party design files were downloaded to a scratch directory outside the
-repository and are not part of it. Boards: `demos/` at 8.0.9 (complex_hierarchy, custom_pads_test, pic_programmer,
-StickHub, video, tinytapeout-demo), 9.0.9 (custom_pads_test, multichannel_mixer, pic_programmer, sonde_xilinx,
-vme-wren, RoyalBlue54L-Feather) and 10.0.8 (CM5_MINIMA_3, multichannel_mixer, RoyalBlue54L-Feather, StickHub, video,
-One-Air-Max, jetson-agx-thor-baseboard); `demos/` holds no netlists, so netlists came from `qa/data/eeschema/netlists/`
-(complex_hierarchy at 8.0.9; component_classes at 9.0.9; bus_connection, hierarchical_component_classes, jumpers,
-noconnects, video at 10.0.8; these QA netlists were saved by 6.99 to 9.99 builds). Most boards at the 10.0.8 tag were saved by 9.0 or 9.99 builds; video.kicad_pcb (version 20260206) is the one true 10.0 board. All record names in all these files are accepted. Every netlist and 15 of the 19 boards
-load. The four that do not are rejected for reasons other than record names: duplicate footprint references
-(`STITCH1` in tinytapeout-demo, `REF**` in jetson-agx-thor-baseboard), a footprint with an empty Reference
-(One-Air-Max), and a malformed file (`(curved_edges no)filter_ratio 0.9)` in the 9.0.9 copy of RoyalBlue54L-Feather;
-the 10.0.8 copy is fixed and loads). See `LIMITATIONS.md`.
+Demo boards (`demos/` at 8.0.9, 9.0.9 and 10.0.8) and QA netlists (`qa/data/eeschema/netlists/`) from the KiCad source
+tree were also parsed locally; they are third-party files and aren't part of this repository. All their record names are
+accepted. All 7 netlists and 15 of the 19 boards load. The other four are rejected for reasons other than record names:
+duplicate footprint references (`STITCH1` in tinytapeout-demo, `REF**` in jetson-agx-thor-baseboard), a footprint with
+an empty Reference (One-Air-Max), and a malformed file (the 9.0.9 copy of RoyalBlue54L-Feather; the 10.0.8 copy loads).
+Most boards at the 10.0.8 tag were saved by 9.0 or 9.99 builds, and `video.kicad_pcb` (version 20260206) is the one
+true 10.0 board. See [LIMITATIONS.md](LIMITATIONS.md).

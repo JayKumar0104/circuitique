@@ -1,103 +1,127 @@
 # Circuitique
 
-> **Read this first.** Circuitique provides **one form** of electrical design verification and **must not be your only verification source**. A passing result does **not** establish electrical functionality, component-rating adequacy, electrical safety, reliability or fabrication readiness. Its correctness depends on the accuracy and independence of the specification you give it. It complements, and does not replace, KiCad ERC / DRC, datasheet analysis, circuit simulation, independent engineering review and physical hardware validation. Mutation coverage applies only to the defined mutation suite and is not a universal defect-detection probability.
+Automated circuit verification and mutation testing for KiCad projects.
 
-Circuitique is a small, pure-Python command-line tool for KiCad projects. It compares the connectivity of a design against a short specification that **you write independently of the design**, and it measures how good that comparison is by deliberately injecting faults into the design and counting how many are noticed.
+**Python 3.10+ | MIT License | v0.1.0 (Experimental)**
 
-Status: **v0.1.0 — Experimental release.** Only the bundled example has been used with it.
+## Functionality
 
-## What Circuitique does
+Circuitique originated from a PCB project I was developing based on a working breadboard prototype. I wanted a way to verify that the PCB design matched the intended circuit before manufacturing it.
 
-- **`check`**: compares an independently written YAML specification (parts with optional value and footprint; nets as lists of `REF.PIN`) with a KiCad netlist. It reports missing, extra and moved pins, merged and split nets, missing and extra parts, and value and footprint mismatches. Nets are compared as partitions of pins, so net names are optional (`--compare-net-names` makes them mandatory). With `--pcb` it also compares the net on every numbered pad of a `.kicad_pcb` with the netlist (schematic-to-board pad parity).
-- **`mutate`**: measures the checks themselves. It first confirms that the unmutated design passes, then injects deterministic single faults into an in-memory copy (nine netlist operators and, with `--pcb`, five board operators; see *Supported mutation types*), re-runs the same checks on each mutant and reports how many were detected and which were not. Each mutant is verified to make exactly the change its operator describes, then classified:
-  - **genuine**: a real change to something an enabled check reads (connectivity, a stated value or footprint, the part list). Only genuine mutants count in the score.
-  - **equivalent**: a swap of the two terminals of an electrically symmetric part (a plain resistor, capacitor, inductor or ferrite bead), which leaves the circuit electrically unchanged. A swap is classified equivalent only with positive evidence (the stock KiCad symbol, library, pins and footprint, every collected metadata copy consistent with them and no polarity word anywhere, or `symmetric: true` in the specification); anything uncertain is genuine.
-  - **ignored**: a change that lies entirely outside what the specification and options check (for example a value the specification does not state), listed with the exclusion that applied.
-  - **invalid**: a mutant whose actual effect differs from its operator's description; excluded and listed with the reason.
+A circuit passing existing automated checks (ERC and DRC, for example) doesn't necessarily mean that it functions as intended. A resistor could accidentally be specified as 100 kΩ instead of 10 kΩ without violating any electrical or manufacturing rules, despite significantly changing the behavior of the circuit.
 
-  The score is *genuine detected / genuine total*; the equivalent, ignored and invalid mutants are listed by name beside it. The full classification rules, allow-lists and metadata handling are in [docs/METHODOLOGY.md](docs/METHODOLOGY.md#genuine-equivalent-ignored-and-invalid-mutants).
+Circuitique addresses part of this problem by comparing the actual circuit against an independently written specification of the intended design.
 
-  **Electrical equivalence is not the same as "not detected".** Because a specification names pins (`R1.1`, `R1.2`), `check` reports a swapped resistor as two moved pins, even though the circuit is electrically the same. That report is a correct pin-level difference from the specification, not evidence of an electrical fault, so such mutants are listed as *equivalent, flagged by pin-specific checks* and are not counted as detections. A swap that does matter electrically (a diode, a polarised capacitor, an op-amp's inputs) is genuine, and detecting it counts.
-- **`hash`**: writes an identity manifest (SHA-256 of each input, tool version, Python version, KiCad version if `kicad-cli` is on `PATH`, UTC time). Every `check` and `mutate` report embeds one, parsed and hashed from a single read of each input, so a result can always be tied to the exact bytes it came from.
+It currently supports:
 
-Exit codes: `0` pass, `1` differences found, `2` usage or input error. For `mutate`, `--fail-under PCT` (a plain decimal 0-100, compared exactly) exits `1` when the score is below PCT; if there is no genuine mutant (none was generated, or every one is equivalent, ignored or invalid) there is no score, the report says how many were generated and how they were classified, and with `--fail-under` that is exit `2`, never a pass. An invalid `SOURCE_DATE_EPOCH` is exit `2`. Reports are printed as text and can be written as JSON (`--json OUT`).
+- Component value, footprint and connectivity verification.
+- Detection of missing components, disconnected pins and unintended connections.
+- Comparison of PCB pad assignments against the schematic netlist.
+- Mutation testing to evaluate the effectiveness of the verification checks.
+- JSON reports tied to the exact design files being checked.
 
-## What it does not do
-
-It does not simulate anything, check component ratings (voltage, current, power, temperature), check that a part is the right part for the job, check electrical rules, clearances or manufacturability, read schematics directly, or understand what the circuit is for. It cannot tell you that the specification itself is wrong. See [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
-
-## Supported KiCad versions and input formats
-
-- Netlist: the KiCad s-expression netlist written by `kicad-cli sch export netlist --format kicadsexpr` (`.net`). **Tested with KiCad 10.0.8 only.**
-- Board: `.kicad_pcb`, KiCad 10 syntax (`(net "NAME")` on pads, no board-level net table) **tested**. KiCad 9 (checked against the 9.0.8 board writer by the independent review) and earlier versions write the legacy form: a board-level net table `(net N "NAME")` and pads written `(net N "NAME")`. That form is also read, covered by synthetic unit tests only. The legacy reader cross-checks every pad's number and name against the table and **rejects** a disagreement, a number missing from the table, a legacy net table declaring ambiguous names such as `A` and `/A` (even if unused by pads), a pad `(net N "NAME")` on a board that has no net table (only `(net 0 "")`, no net, is accepted there), a quoted number or an unquoted non-numeric token (exit 2); a quoted single token `(net "1")` is the net *named* `1`, an unquoted `(net 1)` is net number 1.
-- KiCad 8 and 9 netlists and boards are parsed the same way. The accepted record names at every level come from KiCad's own writers at 6.0.11, 7.0.11, 8.0.0, 8.0.9, 9.0.0, 9.0.9 and 10.0.8 ([docs/KICAD_RECORDS.md](docs/KICAD_RECORDS.md)); unknown records exit 2. Native KiCad 8 / 9 / 10 demo boards and QA netlists from the KiCad source tree were parsed locally for validation but are not committed, so the committed real-file tests are KiCad 10.0.8 only.
-- Specification: YAML, see [docs/METHODOLOGY.md](docs/METHODOLOGY.md).
-- Python 3.10 or newer; runtime dependency: PyYAML only (dev dependencies: pytest and Hypothesis). The final v0.1.0 suite was run locally on **Python 3.10.22, 3.11.18, and 3.13.9** (see [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)); Python 3.12 and 3.14 were not run on this pass, and the CI workflow has not been run on GitHub.
-- KiCad is needed only to export netlists. It is not needed to run Circuitique or the test suite, with one exception: an optional test, enabled with `CIRCUITIQUE_TEST_KICAD=1`, re-exports the example netlist with `kicad-cli` (which must be on `PATH`) and checks that it matches the committed file. It is skipped otherwise, and it was skipped in the recorded runs.
-
-## Installation and quick start
+## Installation
 
 ```sh
-pip install .            # from a clone of this repository; not published to PyPI
-cd examples/opamp_buffer
-circuitique check  spec.yaml opamp_buffer.net --pcb opamp_buffer.kicad_pcb
-circuitique mutate spec.yaml opamp_buffer.net --pcb opamp_buffer.kicad_pcb --seed 0
-circuitique hash   spec.yaml opamp_buffer.net opamp_buffer.kicad_pcb -o identity.json
+git clone https://github.com/JayKumar0104/circuitique.git
+cd circuitique
+python -m pip install .
 ```
 
-The first command should print `Result: PASS`. The second prints a table of mutants per operator, the score, and the mutants left out of it by name. On the bundled example no genuine mutant goes undetected; two value changes on connectors are listed as **ignored** because the specification deliberately states no connector values (see [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)). That is the tool working as intended: a fault the specification does not describe cannot be detected, and it is reported as out of scope rather than counted.
+Requires Python 3.10 or newer. It has been tested with files from KiCad 10.0.8.
 
-To use it on your own design: export the netlist (`kicad-cli sch export netlist --format kicadsexpr -o design.net design.kicad_sch`), write the specification from your written circuit description (not from the netlist), and run `check`.
+## Usage
 
-## Verification methodology
+### 1. Define the intended circuit
 
-See [docs/METHODOLOGY.md](docs/METHODOLOGY.md): independent specification, partition-based comparison, design identity, mutation testing and how to read a score.
+Consider an RC low-pass filter with a 10 kΩ resistor and a 100 nF capacitor. The intended circuit can be represented in YAML:
 
-## Supported mutation types
+```yaml
+parts:
+  J1: {}
+  J2: {}
+  R1: {value: 10k}
+  C1: {value: 100nF}
 
-Netlist (judged by the specification check): `pin_swap`, `pin_moved`, `pin_open`, `nets_merged`, `net_split`, `value_changed`, `footprint_changed`, `part_removed`, `part_added`.
-Board, with `--pcb` (judged by pad parity): `pad_net_changed`, `pad_net_cleared`, `pad_swap`, `board_footprint_removed`, `pad_removed`.
-Mutants are generated deterministically from a seed (a version-independent SHA-256 based generator, so the same seed gives the same mutants on every Python version; targets are a seeded sample, not an enumeration of all faults); each applies exactly one fault.
+nets:
+  VIN:  [J1.1, R1.1]
+  VOUT: [R1.2, C1.1, J2.1]
+  GND:  [J1.2, C1.2, J2.2]
+```
 
-## Reproducible examples
+Each net is essentially a list of pins that should be electrically connected. Since the values of R1 and C1 are also specified, Circuitique can check those in addition to connectivity.
 
-`examples/opamp_buffer/` is a new, tiny KiCad 10 project (about 11 parts: input connector, RC input filter, bias divider, op-amp buffer with decoupling, output connector). It contains the schematic, a placed (unrouted) board, the exported netlist, a written circuit description ([DESCRIPTION.md](examples/opamp_buffer/DESCRIPTION.md)) and a hand-written `spec.yaml`. `regenerate.sh` re-exports the netlist with `kicad-cli`; a test checks the committed files against `manifest.json` so CI does not need KiCad. **It is an example only: it was not simulated, built or validated as hardware.**
+The specification should be written independently of the KiCad design. Otherwise, mistakes in the design could simply be reproduced in the specification itself.
 
-**Example score and its limits.** On this example `circuitique mutate` reports 233 / 233 genuine mutants detected (100 %), with 16 equivalent mutants (swapped pins / pads of two-terminal resistors and capacitors; all 16 are reported by the pin-specific comparison as moved pins, which is a correct pin-level difference but not an electrical fault, so they are not counted as detections) listed separately, and two **ignored** (out-of-scope) value changes on connectors whose values the specification does not state; those two were counted as undetected genuine mutants (233 / 235) before Review 7. The score is over in-scope mutants only, so read the ignored list beside it: it shows what the specification leaves unchecked. **Independence disclosure:** the description, the specification, the schematic and the board of this example were all produced in one AI-assisted session by the same author, so the specification is *not* independent of the design in the sense this tool requires; the score shows that the mechanics work, not that an independent specification would score this well. Parts of the score are by construction: `part_added` mutants are detected by the new reference alone, and the targets are a seeded sample.
+### 2. Export the KiCad netlist
 
-## Demonstrated test coverage
+```sh
+kicad-cli sch export netlist --format kicadsexpr \
+  -o design.net design.kicad_sch
+```
 
-[docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) records the test counts and the mutation score on the example, with the date and commit. The suite contains a known-answer test for every finding kind and every mutation operator, parser tests, CLI exit-code tests and malformed-input tests.
+### 3. Verify the design
 
-## Known limitations and failure modes
+```sh
+circuitique check spec.yaml design.net \
+  --pcb design.kicad_pcb
+```
 
-See [docs/LIMITATIONS.md](docs/LIMITATIONS.md). In brief:
+Circuitique reports discrepancies between the specification and the exported netlist. The PCB file is optional and allows for additional verification of the PCB's pad assignments.
 
-- A specification copied or generated from the design proves nothing: it will pass whatever the design contains. The specification must be written independently, from the intended circuit.
-- Component ratings are not checked. In the earlier project this tool grew out of, the three faults its netlist verifier missed were all capacitor voltage-rating changes ([docs/HISTORY.md](docs/HISTORY.md)).
-- Hierarchical sheets, buses and net-name conventions need care: only the leading `/` of a net name is normalised.
-- Only KiCad 10.0.8 files are in the committed tests; native KiCad 8 / 9 / 10 demo files were parsed locally only. Boards with duplicate footprint references (such as `REF**` logos) are rejected.
-- **Known polarity-classification limitation.** Whether a pin or pad swap is "equivalent" is decided from the polarity evidence in the metadata records Circuitique collects. Some accepted KiCad records are not consulted (for example netlist component classes, a polarity property with an empty value, board text boxes, or a library pin list that contradicts a two-pin part), so a polarised part marked only there can be classified equivalent. Its swaps are then left out of the score, which reads higher than it should; the checks still flag those swaps, so this does not turn a real connectivity difference into a pass. Review the printed equivalent list; setting `polarized: true` (or `symmetric: false`) for that part in the specification makes its swaps genuine. Details are in [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
-- The mutation score measures these checks against these synthetic operators on the specification supplied. It is not a measure of electrical fault coverage in general.
+The exit status is 0 on a pass, 1 if there are differences and 2 for a usage or input error. Adding `--json report.json` also writes a JSON report, which includes a SHA-256 hash of each input file. To record just those hashes, use `circuitique hash spec.yaml design.net design.kicad_pcb`.
 
-## Appropriate use alongside other methods
+### 4. Evaluate the checks
 
-Use it as one inexpensive check that the design you are about to review, simulate or send to a board house is the circuit you wrote down. Keep using ERC and DRC, read the datasheets, simulate the parts of the circuit whose behaviour matters, have someone else review the design, and test real hardware.
+```sh
+circuitique mutate spec.yaml design.net \
+  --pcb design.kicad_pcb --seed 0
+```
 
-## Possible future directions (not implemented)
+To determine how effective the checks actually are, Circuitique deliberately introduces faults (incorrect component values, disconnected pins, etc.) into in-memory copies of the design and checks which ones are detected.
 
-None of these exist in Circuitique today; they are ideas for later versions, with no schedule:
+The original design files are not modified.
 
-- **Rating checks:** compare each part's stated ratings with stresses stated in the specification, with the source of every limit recorded.
-- **Board-to-fabrication checks:** compare board pads with BOM and placement files, including part orientation.
-- **Simulation support:** generate circuit-simulation decks from the checked netlist and grade waveforms against stated limits, including fault injection, worst-case and Monte Carlo variation.
-- **Evidence integrity for larger campaigns:** identity stamps that cover tool versions and models, and checks that a test scenario actually exercised what it claims before its result is graded.
-- **More formats and automation:** other EDA formats and a ready-made CI action.
+## Example
 
-## AI-assisted development attribution
+An [op-amp buffer circuit](examples/opamp_buffer/) is included with its KiCad schematic, PCB, netlist and specification.
 
-Circuitique is directed and maintained by Jay Kumar (GitHub: JayKumar0104), who set its scope and requirements, directed its development and reviews, and decides what is released. It was developed with substantial AI assistance: most code and documentation were written by AI coding agents, and the code went through a series of independent AI-assisted reviews (Codex is credited as co-author on commits that implement review findings). The maintainer did not personally review every line of code; the evidence for its behaviour is the automated test suite, the mutation self-test and those reviews, within the limitations stated in this repository. Provided as is, without warranty. See [NOTICE](NOTICE).
+To try Circuitique with the example:
+
+```sh
+cd examples/opamp_buffer
+
+circuitique check spec.yaml opamp_buffer.net \
+  --pcb opamp_buffer.kicad_pcb
+
+circuitique mutate spec.yaml opamp_buffer.net \
+  --pcb opamp_buffer.kicad_pcb --seed 0
+```
+
+The check passes on the files as they are. If R1 is changed from 10k to 100k in a copy of the netlist (leaving the specification alone), the output includes:
+
+```text
+Result: FAIL (1 finding(s): value_mismatch x1)
+  [value_mismatch] R1 value: spec '10k', netlist '100k'
+```
+
+The example's specification and design were written together by the same author, so the two aren't truly independent. It shows how the tool works, not what an independently written specification would catch.
+
+## Documentation
+
+- [Specification format and methodology](docs/METHODOLOGY.md)
+- [Test results](docs/TEST_RESULTS.md)
+- [Limitations](docs/LIMITATIONS.md)
+- [Supported KiCad formats](docs/KICAD_RECORDS.md)
+
+## Scope
+
+Circuitique currently focuses on structural verification. It does not check component ratings, simulate circuit behavior or verify routed copper connectivity. As such, it should be used alongside existing verification methods, not as a replacement for them.
+
+The comparison is also pin-specific, so a resistor drawn the other way round from the specification gets reported even though the circuit is electrically the same.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The example project is covered by the same licence; it embeds only what KiCad itself writes into schematic and board files, and no KiCad library files are redistributed (see [NOTICE](NOTICE) for the KiCad libraries licence and its exception).
+[MIT](LICENSE)
+
+A substantial amount of the code was developed with heavy assistance from AI.
