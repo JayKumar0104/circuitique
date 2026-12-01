@@ -23,7 +23,7 @@ models:
     pins: ["1", "2", "3"]                # gnd, out, in
     source: generic behavioural model written for this example, not a vendor model
     fidelity: nominal 5.000 V, so the regulator's own tolerance is not covered; no transient behaviour
-    valid_range: {voltage: [{between: ["3", "1"], min: -0.5 V, max: 15 V}]}
+    valid_range: {voltage: [{between: ["3", "1"], min: 6.3 V, max: 15 V}]}      # 5.0 V and 1.3 V dropout; the range of the part is 15 V
   D1:
     expect_value: SS14
     include: models/generic_supply.lib
