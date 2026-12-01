@@ -26,6 +26,11 @@ def report_text(rep: dict) -> str:
     for e in rep["engines"]:
         lines.append(f"  engine {e['engine']:<14} {e['status']:<12} {e['version'] or '-'}" + (f"  {e['message']}" if e["message"] else ""))
     lines.append("")
+    times: dict = {}
+    for r in rep["requirements"]:
+        for c in r["caveats"]:
+            times[c] = times.get(c, 0) + 1
+    common = [c for c, n in times.items() if n >= 3]     # printed once below instead of under every requirement
     for r in rep["requirements"]:
         lines.append(f"  [{_MARK[r['verdict']]}] {r['id']} ({r['kind']}): {r['reason']}")
         if r["text"]:
@@ -35,7 +40,10 @@ def report_text(rep: dict) -> str:
         if r["limits"]:
             lines.append(f"        limits: {_limits_text(r['limits'])}")
         for c in r["caveats"]:
-            lines.append(f"        note: {c}")
+            if c not in common:
+                lines.append(f"        note: {c}")
+    if common:
+        lines += ["", "  Notes that apply to several requirements:"] + [f"    - {c} ({times[c]} requirements)" for c in common]
     if rep["findings"]:
         lines += ["", f"  {len(rep['findings'])} finding(s):"]
         lines += [f"    {f['engine']}: [{f['kind']}] {f['message']}" for f in rep["findings"][:40]]
