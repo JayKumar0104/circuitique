@@ -20,6 +20,16 @@ It currently supports:
 - Mutation testing to evaluate the effectiveness of the verification checks.
 - JSON reports tied to the exact design files being checked.
 
+Beyond the structure, it can check a design against independently written requirements using several engines:
+
+- KiCad's ERC, DRC and schematic parity, and whether exported files still match the design.
+- Simulation of the actual circuit with ngspice: DC, AC and transient limits, component stress, tolerances and faults.
+- Manufacturing files: BOM, placement coordinates, orientation, board edges, and Gerber and drill files.
+- Coverage analysis: which deliberately introduced defects each check notices, and what nothing notices.
+- A browser interface that runs locally, and standalone HTML reports.
+
+Only the structural and manufacturing checks work on their own. The others need KiCad, ngspice or spicefault installed.
+
 ## Installation
 
 ```sh
@@ -82,6 +92,25 @@ To determine how effective the checks actually are, Circuitique deliberately int
 
 The original design files are not modified.
 
+### 5. Check requirements
+
+A project file names the design files, and a requirements file states what the circuit should do:
+
+```yaml
+requirements:
+  - {id: F1, kind: sim.ac_cutoff, scenario: bode, at: R1.2, reference_frequency: 10 Hz,
+     direction: low_pass, min: 150 Hz, max: 170 Hz}
+```
+
+```sh
+circuitique engines                                # what can run on this machine
+circuitique verify project.yaml --html report.html
+circuitique coverage project.yaml                  # how much do these checks notice?
+circuitique gui project.yaml                       # the same in a browser
+```
+
+A requirement that couldn't be evaluated is reported as not verified or indeterminate, never as a pass. The simulated circuit is built from the KiCad netlist, so a wrong value in the design is a wrong value in the simulation. [VERIFICATION.md](docs/VERIFICATION.md) describes the files and every engine.
+
 ## Example
 
 An [op-amp buffer circuit](examples/opamp_buffer/) is included with its KiCad schematic, PCB, netlist and specification.
@@ -107,8 +136,11 @@ Result: FAIL (1 finding(s): value_mismatch x1)
 
 The example's specification and design were written together by the same author, so the two aren't truly independent. It shows how the tool works, not what an independently written specification would catch.
 
+A larger example, a [sensor amplifier](examples/sensor_frontend/) with a routed board and fabrication files, uses all engines: `circuitique verify examples/sensor_frontend/project.yaml`. Some of its requirements come out indeterminate on purpose, since the simulation models are generic ones that simply assume the answer.
+
 ## Documentation
 
+- [Requirements, engines and coverage](docs/VERIFICATION.md)
 - [Specification format and methodology](docs/METHODOLOGY.md)
 - [Test results](docs/TEST_RESULTS.md)
 - [Limitations](docs/LIMITATIONS.md)
@@ -116,7 +148,7 @@ The example's specification and design were written together by the same author,
 
 ## Scope
 
-Circuitique currently focuses on structural verification. It does not check component ratings, simulate circuit behavior or verify routed copper connectivity. As such, it should be used alongside existing verification methods, not as a replacement for them.
+`check` and `mutate` are structural only: no ratings, behavior or routed copper. `verify` evaluates what the requirements state, in the scenarios they state, with the models they name, and nothing beyond that. Circuitique should be used alongside existing verification methods, not as a replacement for them. It doesn't establish that a board works, is safe or can be assembled.
 
 The comparison is also pin-specific, so a resistor drawn the other way round from the specification gets reported even though the circuit is electrically the same.
 
