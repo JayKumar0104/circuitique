@@ -46,6 +46,8 @@ circuitique verify project.yaml --json r.json --html r.html
 circuitique status project.yaml r.json                # is that report still about these files?
 ```
 
+External programs are found on `PATH` or through `CIRCUITIQUE_KICAD_CLI` and `CIRCUITIQUE_NGSPICE`. `pip install "circuitique[stats]"` (or `".[stats]"` in a checkout) adds the sampler used by `stat.violation_rate`. Everything is optional: what can't be run is reported as not verified.
+
 Exit status of `verify`: 0 all requirements pass, 1 at least one fails, 2 input error, 3 nothing fails but something was not verified.
 
 ## Verdicts
@@ -58,7 +60,7 @@ Exit status of `verify`: 0 all requirements pass, 1 at least one fails, 2 input 
 | not verified | nothing evaluated it: the tool is missing, an input is missing, a part has no model, the output was incomplete |
 | not applicable | the requirement doesn't apply |
 
-Engine status, verdict and evidence validity are separate fields in the report. An engine exiting with 0 isn't a pass: the runner downgrades any pass whose job didn't complete or whose evidence isn't valid, and withdraws passes that rest on an exported file (netlist, BOM, placement, fabrication set) found not to match its source.
+Engine status, verdict and evidence validity are separate fields in the report. An engine exiting with 0 isn't a pass: the runner downgrades any pass whose job didn't complete or whose evidence isn't valid, and withdraws passes that rest on an exported file (netlist, BOM, placement, fabrication set) found not to match its source. If the project names a source and nothing shows that the exported file matches it, the run is incomplete even when every requirement passes.
 
 ## Engines and requirement kinds
 
@@ -74,7 +76,7 @@ The two examples use most of them; [`examples/sensor_frontend/requirements.yaml`
 
 ### KiCad
 
-ERC, DRC and parity are KiCad's. A finding fails the requirement unless the requirement waives it with a reason (`waive: [{type, match, reason}]`). An exclusion or an ignored rule in the KiCad project is not a waiver: exclusions still count, and a rule that was switched off makes a clean result indeterminate. The `artifact.*` kinds export again and compare, with the same export options stated in the requirement.
+ERC, DRC and parity are KiCad's. A finding fails the requirement unless the requirement waives it with a reason (`waive: [{type, match, reason}]`). An exclusion or an ignored rule in the KiCad project is not a waiver: exclusions still count, a lowered severity is judged by KiCad's default, and a rule that was switched off makes a clean result indeterminate (`accept_ignored`, `accept_relaxed: true` and `default_rules: accept` say that it's intended). KiCad silently drops a `.kicad_dru` file with a mistake in it, so a rule that must report something is added to a copy first, to see whether custom rules take effect. The `artifact.*` kinds export again and compare, with the same export options stated in the requirement.
 
 ### Simulation
 
@@ -93,11 +95,43 @@ models:
     assumes: [E1]                       # requirements this model is simply given the answer to
 ```
 
+A connector or test point is bound with `{expect_symbol: "Connector_Generic:*", open: true}`. If parts from `Device` aren't recognised ("the netlist does not show that library 'Device' is KiCad's stock library"), the netlist was exported without KiCad's symbol library table; export it from a KiCad with its default tables, or bind the parts with `primitive` and `expect_value`.
+
 A part without a matching binding makes every requirement of the scenario not verified. A model outside its `valid_range` gives an indeterminate result, and so does a pass of a requirement the model `assumes`. Each analysis is run a second time with a finer step to estimate the numerical error, and a value closer to its limit than that error is indeterminate. Pin order in a binding can't be checked by the tool, so it has to come from the data sheet.
 
 Scenarios state the ground pin, sources, loads and one analysis (`op`, `ac`, `tran` or `dc`). Anchors are pins (`J1.2`) of the actual design.
 
-Ratings compare a simulated stress with data you supply: an entry in `components` with its source, or a field of the actual part (`rating_from: field`). Without that data the requirement isn't verified.
+Ratings compare a simulated stress with data you supply: an entry in `components` with its source, or a field of the actual part (`rating_from: field`). Without that data the requirement isn't verified. With `components`, `basis` says which limit is meant, since they aren't interchangeable:
+
+```yaml
+components:
+  C1:
+    expect_value: 10uF
+    source: manufacturer's data sheet, table 3
+    voltage: {absolute_maximum: 25 V, recommended: 20 V, derating: 80 %}
+requirements:
+  - {id: RV1, kind: rating.voltage, scenario: high_line, part: C1, basis: derated}   # or absolute_maximum, recommended
+```
+
+### Tolerances and faults
+
+`stat.violation_rate` draws component values from distributions you state, simulates each draw and compares an exact confidence interval with the accepted rate. A sample that couldn't be simulated counts against the result. `stat.corners` runs every combination of the tolerance limits and checks whether the response is monotonic in between. `fault.response` asks whether given requirements notice a fault (`expect: detected`) or survive it (`expect: tolerated`), and `fault.coverage` lists which single opens, shorts and drifts they notice.
+
+```yaml
+tolerances:
+  "R*": {dist: uniform, from: field, source: Tolerance field of the part}
+  "C*": {dist: normal, tolerance: 10 %, sigma_at_limit: 3, source: assumption}
+  correlation: [{parts: [R2, R3], coefficient: 0.9, source: one array}]
+faults:
+  R1_open: {open: R1.1}
+  OUT_short: {short: [J3.2, J3.3], resistance: 1 ohm, time: 1 ms, until: 1.2 ms}
+requirements:
+  - {id: M6, kind: stat.violation_rate, of: E6, samples: 300, seed: 1, max_rate: 2 %, confidence: 95 %}
+  - {id: C6, kind: stat.corners, of: E6, parts: [R1, C3]}
+  - {id: F1, kind: fault.response, of: [E6], faults: [R1_open], expect: detected}
+```
+
+The distributions are your claim, the sampled extremes aren't worst-case bounds, and only resistors, capacitors and inductors vary. [`requirements_tolerance.yaml`](../examples/sensor_frontend/requirements_tolerance.yaml) is a complete example.
 
 ### Manufacturing
 
@@ -106,3 +140,21 @@ Coordinates mean nothing without a convention, so `manufacturing.placement` has 
 ## Evidence
 
 Each engine's results carry an identity: hashes of every file it read, of the files those were exported from, of the requirement, project and model files, the engine version, its configuration and Circuitique's own code. `status` compares that with the files as they are now. Any difference makes the evidence stale; nothing is reused because a change looks local.
+
+## Coverage
+
+```sh
+circuitique coverage project.yaml --max-per-operator 1 --workers 2 --json coverage.json
+```
+
+`mutate` tests the structural comparison on in-memory copies. `coverage` goes further: it makes defects in copies of the actual files, carries design defects through every export, confirms each one with a check that doesn't use the engines being judged, and runs all engines on it. The result is a matrix of what each check detects, misses, can't evaluate or is blind to, together with false alarms on harmless changes, defects nothing detected, requirements that never failed on any defect, and facts about the design whose change nothing noticed. A check that merely stops vouching for a result is listed as withheld, not as a detection.
+
+The counts depend on which operators apply to the project. They say what happened to those mutants and nothing about defects that weren't tried. A campaign takes minutes to tens of minutes; `--checkpoint` lets it be resumed.
+
+## Interface
+
+```sh
+circuitique gui path/to/project.yaml
+```
+
+opens a local page (this machine only, protected by a token, no external resources) for editing requirements and specifications, running engines and campaigns, and reading results. The specification editor can import references and pin numbers from the netlist to save typing, but never connections or values, because a specification read from the design verifies nothing.
