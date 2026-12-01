@@ -80,6 +80,11 @@ def identity(exe: str) -> tuple:
         return None, None
 
 
+# every place ngspice looks for start-up files is the working directory of the run; relative, because ngspice ends without a
+# result where these are longer than about 250 characters
+_OWN_DIR = {k: "." for k in ("HOME", "SPICE_SCRIPTS", "SPICE_LIB_DIR", "NGSPICE_INPUT_DIR")}
+
+
 def run_text(text: str, kind: str, exe: str, workdir: str, timeout: float, cancel=None) -> tuple:
     """(Plot or None, Status, message, seconds) of one deck. Only the process and file level rules; see ``_accept``."""
     with tempfile.TemporaryDirectory(prefix="spice-", dir=workdir or None) as d:
@@ -89,7 +94,7 @@ def run_text(text: str, kind: str, exe: str, workdir: str, timeout: float, cance
         open(os.path.join(d, "spinit"), "w").close()
         # -n: without it a .spiceinit in the working or home directory is executed
         p = run_process([exe, "-n", "-b", "-r", "out.raw", "deck.cir"], cwd=d, timeout=timeout, cancel=cancel,
-                        env={"LC_ALL": "C", "LANG": "C", "SPICE_ASCIIRAWFILE": "0", "HOME": d, "SPICE_SCRIPTS": d, "SPICE_LIB_DIR": d, "NGSPICE_INPUT_DIR": d})
+                        env={"LC_ALL": "C", "LANG": "C", "SPICE_ASCIIRAWFILE": "0", **_OWN_DIR})
         if p.status is not Status.COMPLETED:
             return None, p.status, p.message, p.runtime_s
         said = (p.out + b"\n" + p.err).decode("utf-8", "replace")
@@ -120,7 +125,7 @@ def run_batch(text: str, count: int, exe: str, workdir: str, timeout: float, can
             fh.write(text)
         open(os.path.join(d, "spinit"), "w").close()
         p = run_process([exe, "-n", "-b", "deck.cir"], cwd=d, timeout=timeout, cancel=cancel,
-                        env={"LC_ALL": "C", "LANG": "C", "SPICE_ASCIIRAWFILE": "0", "HOME": d, "SPICE_SCRIPTS": d, "SPICE_LIB_DIR": d, "NGSPICE_INPUT_DIR": d})
+                        env={"LC_ALL": "C", "LANG": "C", "SPICE_ASCIIRAWFILE": "0", **_OWN_DIR})
         sim.runtime_s += p.runtime_s
         said = (p.out + b"\n" + p.err).decode("utf-8", "replace")
         if p.status is not Status.COMPLETED or p.code != 0 or any(BAD.search(ln) and not _HARMLESS.match(ln.strip()) for ln in said.splitlines()):

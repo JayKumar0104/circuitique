@@ -71,7 +71,17 @@ def make_evidence(res: EngineResult, cap: Capability, snap: dict, project: Proje
 
 def _executable_hash(cap: Capability | None) -> str | None:
     """SHA-256 of the external program, so that swapping the binary under the same version number is noticed."""
-    exe = cap.executable if cap else None
+    return _file_hash(cap.executable if cap else None)
+
+
+def kicad_identity() -> dict:
+    """Version and SHA-256 of the kicad-cli that is found now; both None if there is none. Recorded by an engine that uses it besides its own program."""
+    from . import kicad_cli
+    exe = kicad_cli.find()
+    return {"version": kicad_cli.version(exe) if exe else None, "sha256": _file_hash(exe)}
+
+
+def _file_hash(exe: str | None) -> str | None:
     try:
         return hash_path(os.path.realpath(exe)) if exe and os.path.isfile(exe) else None
     except LoadError:
@@ -108,6 +118,12 @@ def assess(project: Project, evidence: dict, current_version: str | None, snap: 
             why.append("an environment variable that the external program reads changed")
         if evidence.get("executable") != _executable_hash(cap):
             why.append(f"the {evidence.get('engine')} program file changed")
+    cross = (evidence.get("config") or {}).get("kicad_cli")
+    if cross is not None:
+        now = kicad_identity()
+        if now != cross:
+            why.append("kicad-cli, which the cross-check used, " + ("is no longer found" if now["sha256"] is None else
+                       f"changed (version {cross.get('version')} -> {now['version']})" if now["version"] != cross.get("version") else "changed (program file)"))
     if evidence.get("engine_version") != current_version:
         why.append(f"{evidence.get('engine')} version {evidence.get('engine_version')} -> {current_version}")
     if evidence.get("code") != (code_digest() if code is None else code):

@@ -29,6 +29,9 @@ MIN_REFERENCE = -60.0     # dB relative to the source: a weaker response at the 
 FLAT = 0.5                # dB by which the response may vary over the octave at the reference frequency
 NEAR_END = 0.02           # overshoot: the signal must end this close to 'final', as a fraction of the step
 REVERSE_MAX = 0.5         # V, for polarised capacitors
+OUTSIDE = 0.3             # V by which an output of a model may lie outside its supply
+NOTHING_DB = -180.0       # relative to the source: below it nothing arrives
+NOTHING_A = 1e-11         # current of a source that supplies nothing
 PLATEAU = 0.25            # over the last tenth of the window a signal with 'final: end' may move by this fraction of the band
 ANALYSES = {
     "sim.voltage": ("op",), "sim.current": ("op",), "sim.power": ("op",), "sim.ac_gain": ("ac",), "sim.ac_cutoff": ("ac",),
@@ -819,7 +822,7 @@ def range_violations(sim: Sim) -> list:
     out = []
     plots = [sim.op] + ([sim.plot] if sim.deck.scenario.analysis.type in ("tran", "dc") else [])
     for ref, x, y, lo, hi in sim.deck.ranges:
-        apart = [p for p in (x, y) if sim.deck.raw.get((ref, p)) in sim.deck.isolated]
+        apart = [p for p in (x, y) if (ref, p) not in sim.deck.raw or sim.deck.raw[(ref, p)] in sim.deck.isolated]
         if apart:
             # a supply pin nobody connected floats to wherever the model's own internals put it, and the model may work on
             out.append(f"{ref}: pin {' and '.join(apart)} is not connected, and its model's validity depends on it")
@@ -832,6 +835,73 @@ def range_violations(sim: Sim) -> list:
         if min(vs) < lo - 1e-6 or max(vs) > hi + 1e-6:
             out.append(f"{ref}: {show(min(vs), 'V')} to {show(max(vs), 'V')} between pins {x} and {y} is outside the stated range of its model "
                        f"({show(lo, 'V')} to {show(hi, 'V')})")
+    for ref in sorted({r for r, *_ in sim.deck.outputs}):
+        pairs = [(x, y) for r, x, y, lo, _ in sim.deck.ranges if r == ref and lo > 0]
+        nodes = [sim.deck.pins.get((ref, p)) for pair in pairs for p in pair]
+        if any(n is None or not sim.deck.used(n) for n in nodes):
+            continue              # reported above
+        for _, pin, above, below in (o for o in sim.deck.outputs if o[0] == ref):
+            n = sim.deck.pins[(ref, pin)]
+            if not sim.deck.used(n):
+                continue
+            for pl in plots:
+                v, rails = _volts(pl, n), [_volts(pl, x) for x in nodes]
+                over = max(a - max(r) for a, *r in zip(v, *rails)) if above else 0.0
+                under = max(min(r) - a for a, *r in zip(v, *rails)) if below else 0.0
+                if max(over, under) > OUTSIDE:
+                    out.append(f"{ref}: its output pin {pin} lies {show(max(over, under), 'V')} {'above' if over >= under else 'below'} its supply, "
+                               "which the part cannot do")
+                    break
+    return out
+
+
+def no_evidence(req: Requirement, deck: Deck, m: Measured) -> str:
+    """Why a value within the limits is no evidence for the requirement ('' if it is): the kind of analysis or the scenario itself
+    sets it, or nothing arrives at all. Only passes are withheld for this."""
+    p, k, a = req.params, req.kind, deck.scenario.analysis
+    ref = p.get("part") or p.get("through")
+    if deck.unfed:
+        return deck.unfed[0]
+    if a.type in ("op", "dc"):
+        kinds = {e.letter for e in deck.elements if e.ref == ref and not e.external and e.letter in "RCL"} if deck.scenario.source(ref or "") is None else set()
+        what = k.split(".")[1]
+        if kinds == {"C"} and what in ("current", "power") or kinds == {"L"} and what in ("voltage", "power"):
+            return f"the {what} of {'a capacitor' if kinds == {'C'} else 'an inductor'} is 0 in this analysis ({a.type}) whatever the circuit does; it needs a transient"
+        ends = {deck.node(p["at"]), deck.node(_ref(req, deck))} if "at" in p else set()
+        # a net that an inductor of the design ties to ground is 0 V because of the design; the voltage across one is not
+        if ends and "0" not in ends and ends <= _by_inductors(deck, min(ends)):
+            return f"the voltage across an inductor is 0 in this analysis ({a.type}) whatever the circuit does; it needs a transient"
+    if k in RATING_UNIT and a.type != "tran":
+        s = next((s for s in deck.scenario.sources if s.shape), None)
+        if s is not None:
+            return f"source {s.name} has a {s.shape[0]}, which this analysis ({a.type}) replaces by its dc value; a rating needs the transient"
+    if k == "sim.ac_gain" and m.high < (NOTHING_DB if p["unit"] == "dB" else 10 ** (NOTHING_DB / 20)):
+        return f"the response is below {NOTHING_DB:g} dB relative to the source: nothing arrives at {p['at']}"
+    if k == "sim.current" and p["through"] in deck.sources and max(abs(m.low), abs(m.high)) < NOTHING_A:
+        return f"source {p['through']} delivers no current at all: nothing that takes any is connected to it"
+    if k == "sim.dc_sweep_bounds" and (p.get("from") is None or p.get("to") is None):
+        return "the requirement does not state the range it is about (from and to)"
+    if k in ("sim.tran_value", "sim.tran_bounds") and deck.scenario.initial:
+        t = parse(p["time"] if k == "sim.tran_value" else p["to"], f"requirement {req.id}", "s")
+        held = {deck.node(x): v for x, v in deck.scenario.initial.items()}
+        x, y = deck.node(p["at"]), deck.node(_ref(req, deck))
+        if t <= 2 * a.p["step"] and {x, y} <= {"0", *held}:
+            v0 = held.get(x, 0.0) - held.get(y, 0.0)
+            if max(abs(m.low - v0), abs(m.high - v0)) <= 0.01 * max(abs(held.get(x, 0.0)), abs(held.get(y, 0.0)), 1e-3):
+                return f"at the start of the run {p['at']} is where the scenario's initial condition puts it"
+    return ""
+
+
+def _by_inductors(deck: Deck, node: str) -> set:
+    """The nodes joined to ``node`` by inductors (and ammeters in series with them) alone."""
+    out, todo, meters = {node}, [node], list(deck.ammeters.values())
+    while todo:
+        n = todo.pop()
+        for e in deck.elements:
+            if n in e.nodes and (e.letter == "L" or e in meters):
+                new = set(e.nodes) - out
+                out |= new
+                todo += new
     return out
 
 

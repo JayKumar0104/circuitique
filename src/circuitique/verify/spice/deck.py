@@ -62,6 +62,7 @@ class Element:
     ref: str = ""              # part reference, or the source / load name
     value: float | None = None
     groups: list = field(default_factory=list)   # subcircuit: DC label of each port
+    held: list = field(default_factory=list)     # subcircuit: whether the model itself gives each port a voltage
     inner: list = field(default_factory=list)    # subcircuit: ngspice names of R, C, L inside it with computed values
     external: bool = False     # a source or load of the scenario, not part of the design
 
@@ -98,6 +99,8 @@ class Deck:
     far: bool = False                                  # a value was varied by more than LIGHT
     mild: int = 0                                      # which of FINE is used
     rests: list = field(default_factory=list)          # times of a transient at which it is compared with the point it would come to rest at
+    outputs: list = field(default_factory=list)        # (ref, pin, above, below): driving pins of models, and on which side of the supply they may not lie
+    unfed: list = field(default_factory=list)          # why a pin of a model is fed by nothing but the model itself: no pass rests on it
 
     @property
     def simulatable(self) -> bool:
@@ -514,6 +517,7 @@ def build_deck(design, project, scenario, overrides: dict | None = None, *, dnp=
         if not any(c in key for c in "*?[") and key not in design.parts:
             d.caveats.append(f"model binding {key} matches no part of the design")
     _add_external(d, name)
+    _check_sources(d)
     for a in sc.initial:
         try:
             n = d.node(a)
@@ -523,6 +527,9 @@ def build_deck(design, project, scenario, overrides: dict | None = None, *, dnp=
             d.unsupported.append(f"initial condition: {e}")
     if d.simulatable:
         _check_topology(d, file_of)
+    if d.simulatable:
+        _check_fed(d, design)
+        _outputs(d, design)
     d.spots = sorted({parse(r.params["frequency"], r.id, "Hz") for r in (project.intent.requirements if requirements is None else requirements)
                       if r.kind == "sim.ac_gain" and r.scenario == sc.name})
     if sc.analysis.type == "tran":
@@ -658,6 +665,7 @@ def _add_part(d, design, project, ref, overrides, probed, name, file_of, defined
         raise _Unbound(f"model binding {b.key}: {e}") from None
     target = b.subckt or b.model
     ports: list = []
+    held: list = []
     if b.subckt:
         sub = f.subckts.get(b.subckt.lower())
         if sub is None:
@@ -667,7 +675,7 @@ def _add_part(d, design, project, ref, overrides, probed, name, file_of, defined
         for p in b.params:
             if p not in sub.params:
                 raise _Unbound(f"model binding {b.key}: subcircuit {b.subckt} has no parameter {p}")
-        ports = f.port_groups(b.subckt)
+        ports, held = f.port_groups(b.subckt), f.held_ports(b.subckt)
         if f.uses_ground(b.subckt):
             if not any(d.pins.get((ref, p)) == "0" for p in named):
                 raise _Unbound(f"model binding {b.key}: subcircuit {b.subckt} uses the ground node internally, but no pin of the part it stands for is on "
@@ -694,7 +702,7 @@ def _add_part(d, design, project, ref, overrides, probed, name, file_of, defined
     letter = "X" if b.subckt else b.type
     nm = name(letter)
     tail = "".join(f" {k}={v!r}" for k, v in b.params.items())
-    d.elements.append(Element(nm, letter, nodes, f"{nm} {' '.join(nodes)} {target}{tail}", ref, groups=ports,
+    d.elements.append(Element(nm, letter, nodes, f"{nm} {' '.join(nodes)} {target}{tail}", ref, groups=ports, held=held,
                               inner=f.computed(b.subckt, nm) if b.subckt else []))
     d.terminals[ref] = sorted(set(named))
     d.models[ref] = f"{target} from {rel} (sha256 {sha[:12]})"
@@ -812,6 +820,33 @@ def _shape_text(s, sc) -> str:
     return "PWL(" + " ".join(f"{t!r} {x!r}" for t, x in v) + ")"
 
 
+def _check_sources(d: Deck) -> None:
+    """Sources that do not do in this analysis what the scenario says they do: the scenario does not apply."""
+    a = d.scenario.analysis
+    stop = a.p["stop"] * (1 + 1e-9) if a.type == "tran" else 0.0
+    moving = False
+    for s in d.scenario.sources:
+        bad = ""
+        kind, v = s.shape or ("", ())
+        if kind and a.type != "tran" and s.dc is None:
+            bad = f"its {kind} does not act in this analysis ({a.type}), and it states no dc value"
+        elif kind and a.type == "tran" and s.dc is not None and not math.isclose(s.dc, _initial_value(s), rel_tol=1e-9, abs_tol=1e-12):
+            bad = f"its dc value {s.dc:g} contradicts its {kind}, which starts at {_initial_value(s):g}; a transient starts from the latter"
+        elif a.type == "dc" and s.name == a.p["source"] and s.dc is not None and not a.p["start"] - 1e-12 <= s.dc <= a.p["stop"] + 1e-12:
+            bad = f"its stated dc value {s.dc:g} is not part of the sweep ({a.p['start']:g} to {a.p['stop']:g})"
+        elif a.type == "tran" and kind == "pulse" and v[0] != v[1] and v[2] + v[3] > stop:
+            bad = f"its pulse reaches its level at {v[2] + v[3]:g} s, after the end of the run ({a.p['stop']:g} s)"
+        elif a.type == "tran" and kind == "pwl" and any(x != y and t > stop for (_, x), (t, y) in zip(v, v[1:])):
+            bad = f"its pwl still changes after the end of the run ({a.p['stop']:g} s)"
+        elif a.type == "tran" and kind == "sine" and v[1] and v[3] + 1 / v[2] > stop:
+            bad = f"the run ends ({a.p['stop']:g} s) before its sine completes one period ({v[3] + 1 / v[2]:g} s)"
+        if bad:
+            d.unsupported.append(f"the scenario does not do what it says. Source {s.name}: {bad}")
+        moving = moving or (kind == "sine" and v[1] != 0) or (kind == "pulse" and v[0] != v[1]) or (kind == "pwl" and len({y for _, y in v}) > 1)
+    if a.type == "tran" and not moving:
+        d.caveats.append("no source changes during this transient" + ("" if d.scenario.initial else ": it only shows the operating point"))
+
+
 def _check_topology(d: Deck, file_of) -> None:
     """Conditions ngspice answers with plausible numbers or with an unexplained failure: voltage sources in a loop, and
     nodes without a DC path to ground."""
@@ -860,6 +895,128 @@ def _check_topology(d: Deck, file_of) -> None:
         names = sorted({_label(d, n) for n in floating})
         d.blocked.append(("sim.floating", f"no DC path to ground from {', '.join(names[:6])}" + (" and others" if len(names) > 6 else "")
                           + ": the operating point is undefined", names))
+
+
+# Pin types (KiCad) through which a part takes current or a signal, and those with which it drives.
+_SINK, _DRIVE = ("power_in", "input"), ("output", "power_out", "open_collector", "open_emitter", "tri_state", "no_connect")
+_VAGUE = {"passive", "unspecified", "free"}
+_RETURN = re.compile(r"(?:V-|VS-|VSS[A-Z]?|VEE|[ADPS]?GND[A-Z]?\d*|COM)\Z")
+_FEED = re.compile(r"(?:V\+|VS\+|VCC[A-Z]?|[AD]?VDD[A-Z]?|VIN|VBAT)\Z")
+
+
+def _pin_types(design, ref: str, pin: str) -> set:
+    """The KiCad types of a pin: those of the netlist's node, or the symbol's where the node does not say more than 'passive'."""
+    types = {t.split("+")[0] for _, t in design.pin_meta.get((ref, pin), ()) if t}
+    return types if types - _VAGUE else {p.pin_type.split("+")[0] for p in _lib_pins(design, ref) if p.num == pin and p.pin_type} or types
+
+
+def _lib_pins(design, ref: str):
+    part = design.parts[ref]
+    lp = design.libparts.get((part.lib, part.libpart))
+    return lp.pins if lp else ()
+
+
+def _pin_role(d: Deck, design, ref: str, pin: str) -> str:
+    """What a pin of a model is for: 'drive', 'input', 'feed' (current flows into it), 'return' (out of it), 'power' (a supply pin
+    of either kind) or '' where neither the types, the names nor the model's valid_range tell."""
+    types = _pin_types(design, ref, pin)
+    if types and types <= set(_DRIVE):
+        return "drive"
+    if types == {"input"}:
+        return "input"
+    first = any(r == ref and x == pin and lo > 0 for r, x, _, lo, _ in d.ranges)
+    second = any(r == ref and y == pin and lo > 0 for r, _, y, lo, _ in d.ranges)
+    if first != second:
+        return "feed" if first else "return"
+    names = {re.sub(rf"_{re.escape(pin)}\Z", "", n).upper() for n, _ in design.pin_meta.get((ref, pin), ())}
+    names |= {p.name.upper() for p in _lib_pins(design, ref) if p.num == pin}
+    if "COM" in names and types != {"power_in"}:
+        names.discard("COM")           # the common contact of a switch
+    if not first and any(_RETURN.match(n) for n in names) != any(_FEED.match(n) for n in names):
+        return "return" if any(_RETURN.match(n) for n in names) else "feed"
+    return "power" if first or (types and types <= set(_SINK)) else ""
+
+
+def _outputs(d: Deck, design) -> None:
+    """Driving pins of models whose supply pins are known from a voltage range with a positive minimum. A pin that the binding
+    states a range of its own for is left to that; an open collector may be pulled up above the supply, an open emitter down below it."""
+    def power(ref, pin) -> bool:       # a range may also be stated between two inputs
+        types = _pin_types(design, ref, pin)
+        names = {re.sub(rf"_{re.escape(pin)}\Z", "", n).upper() for n, _ in design.pin_meta.get((ref, pin), ())} | {x.name.upper() for x in _lib_pins(design, ref) if x.num == pin}
+        return bool(types & {"power_in", "power_out"}) or any(_RETURN.match(n) or _FEED.match(n) for n in names)
+
+    supply = {x for ref, p, q, lo, _ in d.ranges if lo > 0 and power(ref, p) and power(ref, q) for x in ((ref, p), (ref, q))}
+    stated = {x for ref, p, q, _, _ in d.ranges for x in ((ref, p), (ref, q))}
+    for ref in sorted({r for r, _ in supply}):
+        for pin in d.terminals.get(ref, ()):
+            types = _pin_types(design, ref, pin) - {"no_connect"}
+            if (ref, pin) not in stated and types and types <= set(_DRIVE):
+                d.outputs.append((ref, pin, "open_collector" not in types, "open_emitter" not in types))
+
+
+def _check_fed(d: Deck, design) -> None:
+    """Supply, ground and input pins of subcircuit models that reach ground only through the model itself. A behavioural model has
+    paths of its own between all its pins, so it gives such a pin a voltage and may work on as if it were connected. A pin counts
+    as fed if a DC path leads from its net to ground that does not enter a part through one of its supply or input pins; from a
+    supply pin, a diode is crossed only in the direction the pin's current has, and the part's own output not at all. An input may be fed by its own part's output, or
+    by a divider inside the model (``held``) where something is connected to it."""
+    parts = {e.ref: e for e in d.elements if e.letter == "X" and e.ref in d.terminals}
+    role = {(ref, pin): _pin_role(d, design, ref, pin) for ref in parts for pin in d.terminals[ref]}
+    on: dict = {}
+    for ref in parts:
+        for pin in d.terminals[ref]:
+            on.setdefault((ref, d.pins[(ref, pin)]), []).append(pin)
+    inner = {e.nodes[1]: e.nodes[0] for e in d.ammeters.values()}
+    meters = list(d.ammeters.values())
+    at: dict = {}
+    for e in d.elements:
+        if e not in meters:
+            for i, n in enumerate(e.nodes):
+                at.setdefault(inner.get(n, n), []).append((e, i))
+
+    def exits(e, i, node, own, kind) -> list:
+        if e.letter in ("C", "I"):
+            return []
+        if e.letter == "X" and e.ref in parts:
+            if e.ref == own or all(role[(e.ref, p)] in ("feed", "return", "power", "input") for p in on.get((e.ref, node), ())):
+                return []
+            return [n for n, g in zip([*e.nodes, "0"], [*e.groups, "0"]) if g == e.groups[i]]
+        if e.letter == "D":
+            return [] if kind == ("feed" if i == 0 else "return") else list(e.nodes)
+        if e.letter == "M":
+            return [e.nodes[k] for k in (0, 2)] if i in (0, 2) else []
+        return list(e.nodes)
+
+    def grounded(start, own, kind) -> bool:
+        seen, queue = {start}, [start]
+        while queue:
+            node = queue.pop()
+            ours = any(role[(own, p)] == "drive" for p in on.get((own, node), ()))
+            if node == "0" or (kind == "input" and ours):
+                return True
+            if ours and node != start:
+                continue           # the part's own output does not carry its supply current
+            for e, i in at.get(node, ()):
+                for n in (inner.get(x, x) for x in exits(e, i, node, own, kind)):
+                    if n not in seen:
+                        seen.add(n)
+                        queue.append(n)
+        return False
+
+    for (ref, pin), kind in sorted(role.items()):
+        if kind == "drive":
+            continue
+        node, own = d.pins[(ref, pin)], parts[ref]
+        others = [e for e, _ in at.get(node, ()) if e is not own]
+        if kind:
+            fed = grounded(node, ref, kind)
+        else:
+            fed = any(e.letter != "C" for e in others) or len(on[(ref, node)]) > 1
+        if not fed and kind in ("", "input") and others and _pin_types(design, ref, pin):
+            fed = any(h and inner.get(n, n) == node for n, h in zip(own.nodes, own.held))
+        if not fed:
+            d.unfed.append(f"{ref}.{pin} is connected to nothing that gives it a voltage (net {d.labels.get(node, node)}); the model of {ref} "
+                           "would supply it itself. If the pin is meant to be open, the binding has to say so")
 
 
 def _label(d: Deck, n: str) -> str:

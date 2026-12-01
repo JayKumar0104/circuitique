@@ -13,6 +13,7 @@ import re
 from ...model import LoadError
 
 MAX_BYTES = 1_000_000
+FIRM_OHM = 1e5      # a divider or a pull-up inside a part is below it, the input resistance of an amplifier above
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.\-]{0,63}\Z")
 _PART_NAME = re.compile(r"[1-9][A-Za-z]{1,3}\d{2,5}[A-Za-z0-9_\-]{0,24}\Z")       # 2N3904, 1N4148W, 2SC1815: a name, not a number
 _NODE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_+\-.#]{0,63}\Z")
@@ -40,6 +41,7 @@ class Subckt:
     params: dict = field(default_factory=dict)
     nodes: set = field(default_factory=set)
     dc: list = field(default_factory=list)        # (node, node) pairs joined by something that conducts at DC
+    firm: list = field(default_factory=list)      # those of them that give a node a voltage: no junctions, and no resistor above FIRM_OHM
     calls: list = field(default_factory=list)     # (subckt name, nodes)
     names: list = field(default_factory=list)     # element name of each call
     computed: list = field(default_factory=list)  # R, C, L elements whose value is an expression: read back after parsing
@@ -64,7 +66,12 @@ class ModelFile:
         s = self.subckts[name.lower()]
         return "0" in s.nodes or any(self.uses_ground(c) for c, _ in s.calls)
 
-    def port_groups(self, name: str) -> list:
+    def held_ports(self, name: str) -> list:
+        """For each port, whether the model itself gives it a voltage, with at most FIRM_OHM in each step, from another port or ground."""
+        g = self.port_groups(name, firm=True)
+        return [x == "0" or g.count(x) > 1 for x in g]
+
+    def port_groups(self, name: str, firm: bool = False) -> list:
         """For each port, a label; ports with the same label are joined by a DC path inside. Ground is label '0'."""
         parent: dict = {}
 
@@ -78,7 +85,7 @@ class ModelFile:
         def walk(sub: Subckt, outer: dict, depth: int) -> None:
             def node(n):
                 return "0" if n == "0" else outer.get(n, (depth, id(outer), n))
-            for a, b in sub.dc:
+            for a, b in sub.firm if firm else sub.dc:
                 parent[find(node(a))] = find(node(b))
             for callee, nodes in sub.calls:
                 inner = self.subckts[callee]
@@ -191,6 +198,11 @@ def _positive(t: str) -> bool:
     return bool(_NUMBER.match(t)) and float(re.match(r"[\d.]+(?:[eE][+-]?\d+)?", t).group(0)) > 0
 
 
+def _number(t: str) -> float:
+    m = re.match(r"([+-]?[\d.]+(?:[eE][+-]?\d+)?)([A-Za-z]*)\Z", t)
+    return float(m.group(1)) * {"": 1, "t": 1e12, "g": 1e9, "meg": 1e6, "k": 1e3, "m": 1e-3, "u": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15}[m.group(2).lower()]
+
+
 def _is_name(t: str) -> bool:
     return bool(_NAME.match(t) or (_PART_NAME.match(t) and not _NUMBER.match(t)))
 
@@ -228,6 +240,8 @@ def _element(toks, sub: Subckt, pend_models: list, pend_calls: list, pend_v: lis
             raise ModelError(f"{toks[0]}: value must be positive")
         if k != "C":
             sub.dc.append(tuple(nd))
+            if not _SIGNED.match(rest[0]) or _number(rest[0]) <= FIRM_OHM:
+                sub.firm.append(tuple(nd))
     elif k in "VI":
         nd = _nodes(toks, 2)
         rest = toks[3:]
@@ -237,6 +251,7 @@ def _element(toks, sub: Subckt, pend_models: list, pend_calls: list, pend_v: lis
             raise ModelError(f"{toks[0]}: a source inside a model needs exactly one DC value and nothing else")
         if k == "V":
             sub.dc.append(tuple(nd))
+            sub.firm.append(tuple(nd))
     elif k in "EG":
         nd = _nodes(toks, 2)
         rest = toks[3:]
@@ -248,6 +263,7 @@ def _element(toks, sub: Subckt, pend_models: list, pend_calls: list, pend_v: lis
             raise ModelError(f"{toks[0]}: expected four nodes and a gain, or value={{...}}")
         if k == "E":
             sub.dc.append((nd[0], nd[1]))
+            sub.firm.append((nd[0], nd[1]))
     elif k in "FH":
         nd = _nodes(toks, 2)
         if len(toks) != 5 or not _is_value(toks[4]):
@@ -255,6 +271,7 @@ def _element(toks, sub: Subckt, pend_models: list, pend_calls: list, pend_v: lis
         pend_v.append((toks[0], toks[3].lower()))
         if k == "H":
             sub.dc.append(tuple(nd))
+            sub.firm.append(tuple(nd))
     elif k == "B":
         nd = _nodes(toks, 2)
         body = " ".join(toks[3:])
@@ -262,6 +279,7 @@ def _element(toks, sub: Subckt, pend_models: list, pend_calls: list, pend_v: lis
             raise ModelError(f"{toks[0]}: expected V=... or I=...")
         if body[0].lower() == "v":
             sub.dc.append(tuple(nd))
+            sub.firm.append(tuple(nd))
     elif k in "DQJMS":
         n, options = {"D": (2, (3,)), "Q": (3, (4, 5)), "J": (3, (4,)), "M": (3, (4, 5)), "S": (4, (5,))}[k]
         nd = _nodes(toks, n)
@@ -276,6 +294,7 @@ def _element(toks, sub: Subckt, pend_models: list, pend_calls: list, pend_v: lis
         if k == "M" and at == 5:
             pairs = pairs + [(0, 3)]
         sub.dc += [(nd[a], nd[b]) for a, b in pairs]
+        sub.firm += [(nd[a], nd[b]) for a, b in pairs if (a, b) == (0, 2) or k == "S"]
     elif k == "K":
         if len(toks) != 4 or not _positive(toks[3]) or not re.match(r"(?:0?\.\d+|1|1\.0*|0\.\d+)\Z", toks[3]) or toks[1].lower() == toks[2].lower():
             raise ModelError(f"{toks[0]}: expected two inductors and a factor above 0 and at most 1")
