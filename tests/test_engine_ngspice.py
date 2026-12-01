@@ -665,3 +665,17 @@ def test_program_that_is_not_ngspice(tmp_path, monkeypatch, body):
     exe.chmod(0o755)
     monkeypatch.setenv("CIRCUITIQUE_NGSPICE", str(exe))
     assert divider(tmp_path, [V("2.4 V", "2.6 V")]).one(timeout=1).verdict is NV
+
+
+@pytest.mark.parametrize("r3, assumes, want", [("10k", [], PASS), ("10k", ["REQ"], IND), ("100k", ["REQ"], FAIL)])
+def test_a_model_that_assumes_the_answer_is_no_evidence_for_it(tmp_path, r3, assumes, want):
+    """A pass that only repeats what the model was given is withheld; a failure still counts."""
+    b = gain_stage(tmp_path, r3=r3, binding={"assumes": assumes})
+    rid = b.project.intent.requirements[0].id
+    b.project.intent.models["U1"]["assumes"] = [rid if x == "REQ" else x for x in assumes]
+    assert b.one().verdict is want
+
+
+def test_assumes_must_name_a_requirement(tmp_path):
+    b = gain_stage(tmp_path, binding={"assumes": ["NO_SUCH"]})
+    assert any("unknown requirement" in x for x in NgspiceEngine().validate(b.project))

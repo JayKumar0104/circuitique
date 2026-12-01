@@ -44,6 +44,7 @@ class Binding:
     source: str = ""
     fidelity: str = ""
     temperature: tuple | None = None
+    assumes: list = field(default_factory=list)
     voltages: list = field(default_factory=list)      # (pin, pin, min, max)
 
 
@@ -71,12 +72,16 @@ def parse_binding(key: str, raw) -> Binding:
     if not isinstance(key, str) or not key or not key.strip():
         raise ProjectError(f"{w}: expected a reference or a pattern")
     d = need_keys(need_map(raw, w), w, (*EXPECT, *ACTIONS, "subckt", "model", "type", "pins", "params", "source", "fidelity",
-                                        "valid_range"))
+                                        "valid_range", "assumes"))
     expect = parse_expect(d, w)
     given = [a for a in ACTIONS if d.get(a) not in (None, False)]
     if len(given) != 1:
         raise ProjectError(f"{w}: needs exactly one of include, open, short, primitive")
     b = Binding(key, expect, given[0], source=_opt(d, "source", w), fidelity=_opt(d, "fidelity", w))
+    # requirements about something this model was simply given: a pass would only repeat the assumption
+    b.assumes = d.get("assumes") or []
+    if not isinstance(b.assumes, list) or any(not isinstance(x, str) for x in b.assumes):
+        raise ProjectError(f"{w}: assumes must be a list of requirement ids")
     extra = {"include": ("subckt", "model", "type", "pins", "params", "valid_range")}.get(b.action, ())
     for k in ("subckt", "model", "type", "pins", "params", "valid_range"):
         if d.get(k) is not None and k not in extra:

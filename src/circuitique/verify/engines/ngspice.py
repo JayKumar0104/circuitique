@@ -1,6 +1,7 @@
 """Simulation engine: ngspice (external program) computes; Circuitique builds the deck, guards the run and judges."""
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
 import os
 import time
 
@@ -44,6 +45,10 @@ class NgspiceEngine(Engine):
                 parse_binding(key, raw)
             except LoadError as e:
                 bad.append(str(e))
+                continue
+            for rid in (raw.get("assumes") or []):
+                if project.intent.requirement(rid) is None:
+                    bad.append(f"model {key}: assumes names an unknown requirement {rid!r}")
         for key, raw in project.intent.components.items():
             bad += validate_component(key, raw)
         for r in project.intent.requirements:
@@ -149,6 +154,9 @@ class NgspiceEngine(Engine):
             validity = kw.pop("validity", Validity.VALID)
             if outside and verdict in (Verdict.PASS, Verdict.FAIL):
                 verdict, reason = Verdict.INDETERMINATE, f"a model is used outside its stated range: {'; '.join(outside[:2])}. Simulated: {reason}"
+            given = assumed_by(ctx.project, deck, r.id)
+            if given and verdict is Verdict.PASS:
+                verdict, reason = Verdict.INDETERMINATE, f"the model of {', '.join(given)} assumes what this requirement asks, so the result is no evidence for it. Simulated: {reason}"
             if sim.unstable and verdict in (Verdict.PASS, Verdict.FAIL):
                 verdict, reason = Verdict.INDETERMINATE, f"{sim.unstable}. Computed at that point: {reason}"
             answer(r, verdict, reason, validity, Status.COMPLETED, **kw)
@@ -205,6 +213,12 @@ class NgspiceEngine(Engine):
             res.findings += [Finding(self.name, CROSS, d, [d]) for d in diff]
             return out(Verdict.FAIL, f"{len(diff)} difference(s); first: {diff[0]}", Status.COMPLETED, Validity.VALID, remarks)
         return out(Verdict.PASS, f"{n} resistors, capacitors and inductors agree in connectivity and value", Status.COMPLETED, Validity.VALID, remarks)
+
+
+def assumed_by(project, deck, requirement: str) -> list:
+    """Parts in the deck whose model binding says it assumes this requirement (``assumes``)."""
+    return sorted(ref for key, raw in project.intent.models.items() if requirement in ((raw or {}).get("assumes") or [])
+                  for ref in deck.parts if fnmatchcase(ref, key))
 
 
 def _stop(res: EngineResult, requirements, status: Status, why: str) -> EngineResult:
