@@ -6,6 +6,7 @@ import os
 import time
 
 from ...model import LoadError, decode_input, read_input
+from ..evidence import kicad_identity
 from ..kicad_cli import KicadCli
 from ..project import sheet_files
 from ..model import Capability, EngineResult, Finding, RequirementResult, Status, Validity, Verdict
@@ -14,7 +15,7 @@ from ..spice import crosscheck
 from ..spice.bindings import parse_binding
 from ..spice.deck import build_deck, last_point, netlist_flags
 from ..spice.measure import (KINDS, RATING_UNIT, RatingError, Unmeasurable, _ref, as_measurements, decimate, judge, limits, measure,
-                             precheck, range_violations, rating_limit, read_scenarios, signal, stress, unit_of, validate, validate_component, _db)
+                             no_evidence, precheck, range_violations, rating_limit, read_scenarios, signal, stress, unit_of, validate, validate_component, _db)
 from ..spice.simulate import QUALIFIED, find, identity, selftest, simulate
 from .base import Context, Engine, not_verified
 
@@ -147,15 +148,19 @@ class NgspiceEngine(Engine):
         deck.caveats += sim.notes
         if sim.found:
             res.findings.append(Finding(self.name, "sim.unstable", f"scenario {name}: {sim.found[0][1]}", [name]))
+        for why in deck.unfed:
+            res.findings.append(Finding(self.name, "sim.unfed_pin", f"scenario {name}: {why}", [name]))
         outside = range_violations(sim)
         if outside:
             res.findings.append(Finding(self.name, "sim.outside_model_range", f"scenario {name}: {'; '.join(outside)}", [name], "warning"))
         marks = []
         for r in todo:
             verdict, reason, kw = self._judge(ctx, r, sim, marks)
-            validity = kw.pop("validity", Validity.VALID)
+            validity, weak = kw.pop("validity", Validity.VALID), kw.pop("weak", "")
             if outside and verdict in (Verdict.PASS, Verdict.FAIL):
                 verdict, reason = Verdict.INDETERMINATE, f"a model is used outside its stated range: {'; '.join(outside[:2])}. Simulated: {reason}"
+            if weak and verdict is Verdict.PASS:
+                verdict, reason = Verdict.INDETERMINATE, f"{weak}. Simulated: {reason}"
             given = assumed_by(ctx.project, deck, r.id)
             if given and verdict is Verdict.PASS:
                 verdict, reason = Verdict.INDETERMINATE, f"the model of {', '.join(given)} assumes what this requirement asks, so the result is no evidence for it. Simulated: {reason}"
@@ -182,6 +187,7 @@ class NgspiceEngine(Engine):
         except Unmeasurable as e:
             return e.verdict, str(e), kw
         verdict, reason, margin, unc = judge(fine, coarse, lo, hi)
+        kw["weak"] = no_evidence(r, sim.deck, fine) if verdict is Verdict.PASS else ""
         kw["measurements"] = as_measurements(r, fine, margin, unc)
         marks += [{"requirement": r.id, "unit": unit_of(r), **m, **({"min": lo} if lo is not None else {}), **({"max": hi} if hi is not None else {})}
                   for m in (fine.marks or [{"type": "level"}])]
@@ -200,6 +206,7 @@ class NgspiceEngine(Engine):
         if not sch or not os.path.isfile(sch):
             return out(Verdict.NOT_VERIFIED, "the project names no schematic", Status.UNSUPPORTED)
         res.inputs = sorted({*res.inputs, "schematic"})
+        res.config["kicad_cli"] = kicad_identity()      # only with a cross-check: nothing else here depends on it
         kc = KicadCli(ctx.scratch("kicad"), timeout=ctx.timeout, cancel=ctx.cancel)
         if not kc.exe:
             return out(Verdict.NOT_VERIFIED, "kicad-cli was not found", Status.UNAVAILABLE)

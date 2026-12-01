@@ -60,7 +60,8 @@ def supplied(analysis, **sig):
      {"type": "tran", "stop": "1 s", "max_step": "1 ms"}, {"kind": "sim.tran_value", "time": "0.9 s", "min": "1.95 V", "max": "2.05 V"}),
     ({"pulse": {"initial": "0.5 V", "pulsed": "1 V", "delay": "1 ms", "rise": "5 ms", "fall": "1 ms", "width": "10 s"}},
      {"type": "tran", "stop": "1 s", "max_step": "1 ms"}, {"kind": "sim.settling_time", "after": "1 ms", "until": "1 s", "final": "2 V", "band": "2 %", "max": "0.5 s"}),
-    ({"dc": "0 V"}, {"type": "dc", "source": "S", "start": "1 V", "stop": "1.2 V", "step": "0.01 V"}, {"kind": "sim.dc_sweep_bounds", "min": "1.95 V", "max": "2.45 V"}),
+    ({"dc": "1 V"}, {"type": "dc", "source": "S", "start": "1 V", "stop": "1.2 V", "step": "0.01 V"},
+     {"kind": "sim.dc_sweep_bounds", "from": "1 V", "to": "1.2 V", "min": "1.95 V", "max": "2.45 V"}),
     ({"dc": "1 V", "ac": "1 V"}, {"type": "ac", "start": "1 Hz", "stop": "100 kHz"},
      {"kind": "sim.ac_gain", "input": "S", "frequency": "10 Hz", "unit": "V/V", "min": "1.9", "max": "2.1"})])
 def test_an_unstable_equilibrium_is_not_a_result(tmp_path, pins, want, sig, analysis, req):
@@ -102,7 +103,7 @@ def test_lc_tank_with_negative_resistance(tmp_path, l, c, gm):
               {"IN": ["J1.1", "R2.1"], "T": ["L1.1", "C1.1", "R1.1", "U1.1", "J1.2"], "M": ["R2.2", "L1.2", "C1.2", "R1.2", "U1.2"], "GND": ["J1.3"]},
               models={"J1": JB, "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "NEG", "pins": ["1", "2"], "source": "t"}},
               scenarios=op("1 V", loads={"RL": {"kind": "R", "a": "R2.2", "b": "J1.3", "value": "1 kohm"}}),
-              requirements=[{"kind": "sim.voltage", "at": "net:T", "ref": "net:M", "min": "-0.01 V", "max": "0.01 V"}],
+              requirements=[{"kind": "sim.voltage", "at": "net:M", "min": "0.49 V", "max": "0.51 V"}],
               files={"m.lib": f".subckt NEG a b\ng1 a b b a {gm!r}\nr1 a b 1e9\n.ends\n"})
     assert b.one().verdict is (PASS if gm < 1e-3 else IND)
 
@@ -448,12 +449,13 @@ def test_a_node_must_not_name_the_inside_of_a_nested_instance():
 # ---- transient details
 
 @needs_ngspice
-def test_a_dc_value_beside_a_shape_is_not_the_start_of_the_transient(tmp_path):
-    # ngspice would start from the 10 V operating point: the capacitor would hold 10 V at time 0. The pulse says 0 V.
+@pytest.mark.parametrize("dc,want", [("10 V", NV), ("0 V", PASS)])
+def test_a_dc_value_beside_a_shape_is_not_the_start_of_the_transient(tmp_path, dc, want):
+    # ngspice would start from the 10 V operating point: the capacitor would hold 10 V at time 0. The pulse says 0 V, so the scenario contradicts itself.
     sc = step(stop="1 ms", delay="0.9 ms")
-    sc["tr"]["sources"]["VIN"]["dc"] = "10 V"
+    sc["tr"]["sources"]["VIN"]["dc"] = dc
     r = rc(tmp_path, [{"kind": "sim.tran_bounds", "at": "J1.2", "from": "0 s", "to": "0.5 ms", "min": "-0.001 V", "max": "0.001 V"}], sc).one()
-    assert r.verdict is PASS
+    assert r.verdict is want and ("contradicts its pulse" in r.reason) == (want is NV)
 
 
 def test_source_shapes_are_evaluated_as_stated():

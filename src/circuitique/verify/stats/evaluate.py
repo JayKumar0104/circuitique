@@ -8,7 +8,7 @@ import time
 from ...model import LoadError
 from ..model import Status, Verdict
 from ..spice.deck import build_deck
-from ..spice.measure import RATING_UNIT, Unmeasurable, judge, limits, measure, precheck, range_violations, rating_limit
+from ..spice.measure import RATING_UNIT, Unmeasurable, judge, limits, measure, no_evidence, precheck, range_violations, rating_limit
 from ..spice.simulate import simulate
 
 OK, VIOLATED, UNKNOWN, UNSIMULATABLE, NOT_RUN = "ok", "violated", "unknown", "unsimulatable", "not_run"
@@ -96,6 +96,9 @@ class Bench:
         state = {Verdict.PASS: OK, Verdict.FAIL: VIOLATED}.get(verdict, UNKNOWN)
         if doubt and state in (OK, VIOLATED):
             return Point(UNKNOWN, doubt)
+        weak = no_evidence(r, sim.deck, fine) if state == OK else ""
+        if weak:
+            return Point(UNKNOWN, weak)
         low, high = (None, None) if fine.decided else (fine.low, fine.high)
         return Point(state, reason, low, high, margin, unc)
 

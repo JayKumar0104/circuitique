@@ -144,7 +144,7 @@ def test_diode_against_independent_solution(tmp_path):
 
 def test_dc_sweep(tmp_path):
     sc = op("0 V", analysis={"type": "dc", "source": "VIN", "start": "-2 V", "stop": "8 V", "step": "0.5 V"})
-    by = divider(tmp_path, [{"kind": "sim.dc_sweep_bounds", "at": "J1.2", "min": "-1.1 V", "max": "4.1 V"},
+    by = divider(tmp_path, [{"kind": "sim.dc_sweep_bounds", "at": "J1.2", "from": "-2 V", "to": "8 V", "min": "-1.1 V", "max": "4.1 V"},
                             {"kind": "sim.dc_sweep_bounds", "at": "J1.2", "max": "1 V", "from": "0 V", "to": "1.9 V"},
                             {"kind": "sim.dc_sweep_bounds", "at": "J1.2", "max": "3.9 V"}], scenarios=sc).run()
     assert abs(value(by["Q1"], "dc_sweep_bounds min") + 1) < 1e-9 and abs(value(by["Q1"], "dc_sweep_bounds max") - 4) < 1e-9
