@@ -25,8 +25,8 @@ def read_cards(text: str) -> tuple:
     """({ref: (node, node, value text)}, problems) of the R, C and L cards of a KiCad SPICE netlist."""
     cards, bad = {}, []
     joined = re.sub(r"\n\+", " ", text.replace("\r", ""))
-    if ".end" not in joined:
-        bad.append("the SPICE export is not complete (no .end)")
+    if not any(line.strip().lower() == ".end" for line in joined.splitlines()):
+        raise LoadError("KiCad's SPICE export is cut off (no .end), so nothing was compared")
     for line in joined.splitlines():
         t = line.split()
         if not t or t[0][0].upper() not in "RCL":
