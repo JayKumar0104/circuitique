@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 
 from circuitique.verify import kicad_cli
-from circuitique.verify.engines.kicad import KicadEngine, compare_facts, fab_file, missing_sheets, netlist_facts
-from circuitique.verify.project import load_project
+from circuitique.verify.engines.kicad import KicadEngine, compare_facts, fab_file, netlist_facts
+from circuitique.verify.project import load_project, sheet_tree
 from circuitique.verify.runner import run_project
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "opamp_buffer"
@@ -43,7 +43,12 @@ def edit(path, old, new, count=1):
 # ---- a scripted stand-in for kicad-cli: what if its answer is not what it should be?
 
 def fake_cli(tmp_path, body):
-    exe = tmp_path / "fake-kicad-cli"
+    home = tmp_path.parent / (tmp_path.name + "-kicad")
+    (home / "bin").mkdir(parents=True, exist_ok=True)
+    (home / "share" / "kicad" / "template").mkdir(parents=True, exist_ok=True)
+    for t in ("sym-lib-table", "fp-lib-table"):
+        (home / "share" / "kicad" / "template" / t).write_text(f"({t.replace('-', '_')})")
+    exe = home / "bin" / "kicad-cli"
     exe.write_text(f"#!{sys.executable}\nimport json, sys\na = sys.argv[1:]\nif a == ['version']:\n    print('10.0.8'); sys.exit(0)\n"
                    "out = a[a.index('-o') + 1]\n" + body)
     exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
@@ -106,9 +111,9 @@ def test_unreadable_rules_stop_the_check(tmp_path, monkeypatch, name, text):
 def test_missing_subsheet_is_found(tmp_path):
     f = tmp_path / "a.kicad_sch"
     f.write_text('(kicad_sch (sheet (property "Sheetname" "S") (property "Sheetfile" "sub.kicad_sch")))')
-    assert missing_sheets(str(f)) == ["sub.kicad_sch"]
+    assert sheet_tree(str(f)) == ([], ["sub.kicad_sch"])
     (tmp_path / "sub.kicad_sch").write_text('(kicad_sch (sheet (property "Sheetfile" "a.kicad_sch")))')   # a cycle must end
-    assert missing_sheets(str(f)) == []
+    assert sheet_tree(str(f)) == ([str(tmp_path / "sub.kicad_sch")], [])
 
 
 def test_netlist_facts_ignore_header_and_node_order_only():
@@ -217,3 +222,137 @@ def test_real_inputs_are_not_modified(tmp_path):
     before = {f.name: f.read_bytes() for f in tmp_path.iterdir()}
     run(p)
     assert {f.name: f.read_bytes() for f in tmp_path.iterdir()} == before
+
+
+# ---- found by independent review: ways a clean report was believed although KiCad had not looked
+
+def put(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+@needs_kicad
+def test_real_sheet_outside_the_project_directory_is_read(tmp_path):
+    """The whole circuit moved into a sheet in ../shared: KiCad must be given that sheet, not an empty one."""
+    d = tmp_path / "proj"
+    d.mkdir()
+    p = make(d, "{id: ERC, kind: erc.clean, min_severity: error}", "{id: NET, kind: artifact.netlist_current}")
+    old = (d / "opamp_buffer.kicad_sch").read_text()
+    put(tmp_path / "shared" / "sub.kicad_sch", old)
+    uid = re.search(r'\(uuid "([^"]+)"\)', old).group(1)
+    put(d / "opamp_buffer.kicad_sch", f'''(kicad_sch (version 20250114) (generator "eeschema") (uuid "{uid}") (paper "A4")
+      (sheet (at 50 50) (size 30 20) (uuid "11111111-2222-4333-8444-555555555555")
+        (property "Sheetname" "S" (at 50 49 0)) (property "Sheetfile" "../shared/sub.kicad_sch" (at 50 71 0))))''')
+    _, r = run(p)
+    assert r["NET"]["verdict"] == "fail"          # sheet paths and net names differ, so the sheet was read
+    (tmp_path / "shared" / "sub.kicad_sch").unlink()
+    _, r = run(p)
+    assert r["NET"]["verdict"] == r["ERC"]["verdict"] == "not_verified" and "empty" in r["ERC"]["reason"]
+
+
+@needs_kicad
+@pytest.mark.parametrize("dru, want", [
+    ("(version 1)\n", "pass"),
+    ('(version 1)\n(rule "ok" (constraint clearance (min 0.1mm)))\n', "pass"),
+    ('(version 1)\n(rule "typo" (constrant clearance (min 0.1mm)))\n', "not_verified"),
+    ('(version 1)\n(rule "no unit" (constraint clearance (min 0.1zz)))\n', "not_verified"),
+    ('(rule "no version" (constraint clearance (min 0.1mm)))\n', "not_verified"),
+    ('(version 1)\n(rule "lenient" (severity ignore) (constraint clearance (min 5mm)))\n', "indeterminate"),
+])
+def test_real_custom_rules_must_take_effect(tmp_path, dru, want):
+    p = make(tmp_path, "{id: DRC, kind: drc.clean}")
+    put(tmp_path / "opamp_buffer.kicad_dru", dru)
+    _, r = run(p)
+    assert r["DRC"]["verdict"] == want, r["DRC"]["reason"]
+
+
+@needs_kicad
+def test_real_no_project_file(tmp_path):
+    p = make(tmp_path, "{id: DRC, kind: drc.clean}", "{id: ACC, kind: drc.clean, default_rules: accept}", "{id: ERC, kind: erc.clean, " + U1_WAIVER + "}")
+    (tmp_path / "opamp_buffer.kicad_pro").unlink()
+    _, r = run(p)
+    assert [r[k]["verdict"] for k in ("DRC", "ACC", "ERC")] == ["indeterminate", "pass", "indeterminate"]
+
+
+@needs_kicad
+def test_real_lowered_severity_still_counts(tmp_path):
+    """A short made a 'warning' in the project file is an error to a requirement about errors."""
+    p = make(tmp_path, "{id: DRC, kind: drc.clean, min_severity: error}")
+    pro = tmp_path / "opamp_buffer.kicad_pro"
+    d = json.loads(pro.read_text())
+    d["board"] = {"design_settings": {"rule_severities": {"courtyards_overlap": "warning"}}}
+    pro.write_text(json.dumps(d))
+    b = tmp_path / "opamp_buffer.kicad_pcb"
+    s = b.read_text()
+    at = {m.group(1): m for m in re.finditer(r'\(footprint "Resistor_SMD:R_0603_1608Metric"(?:(?!\(footprint ).)*?\n\t\t\(at ([^)]*)\)', s, flags=re.S)}
+    spots = sorted(at)
+    assert len(spots) >= 2
+    m = at[spots[0]]
+    b.write_text(s[:m.start(1)] + spots[1] + s[m.end(1):])      # two resistors in one place
+    _, r = run(p)
+    assert r["DRC"]["verdict"] == "fail"
+
+
+@pytest.mark.parametrize("pro", ['{"board": {"design_settings": {"rules": {"min_clearance": "5.0"}}}}', '{"board": {"design_settings": {"rules": {"min_claerance": 5.0}}}}',
+                                 '{"board": {"design_settings": {"rule_severities": {"clearance": "warn"}}}}', '{"erc": {"pin_map": [[0]]}}', '{"board": []}'])
+def test_mistyped_project_settings_stop_the_check(tmp_path, monkeypatch, pro):
+    p = make(tmp_path, "{id: A, kind: erc.clean}")
+    (tmp_path / "opamp_buffer.kicad_pro").write_text(pro)
+    monkeypatch.setenv(kicad_cli.ENV_VAR, fake_cli(tmp_path, f"open(out, 'w').write({json.dumps(json.dumps(GOOD))})"))
+    _, r = run(p, only={"kicad"})
+    assert r["A"]["verdict"] == "not_verified" and "silently" in r["A"]["reason"]
+
+
+def test_zeroed_pin_map_is_not_a_clean_erc(tmp_path, monkeypatch):
+    p = make(tmp_path, "{id: A, kind: erc.clean}", "{id: B, kind: erc.clean, accept_relaxed: true}")
+    (tmp_path / "opamp_buffer.kicad_pro").write_text(json.dumps({"erc": {"pin_map": [[0] * 12] * 12}}))
+    monkeypatch.setenv(kicad_cli.ENV_VAR, fake_cli(tmp_path, f"open(out, 'w').write({json.dumps(json.dumps(GOOD))})"))
+    _, r = run(p, only={"kicad"})
+    assert (r["A"]["verdict"], r["B"]["verdict"]) == ("indeterminate", "pass")
+
+
+def test_a_waiver_needs_a_match(tmp_path):
+    for w in ("{type: clearance, reason: r}", "{type: clearance, match: '', reason: r}", "{type: clearance, match: , reason: r}"):
+        assert KicadEngine().validate(load_project(str(make(tmp_path, f"{{id: A, kind: drc.clean, waive: [{w}]}}"))))
+
+
+@needs_kicad
+def test_real_fabrication_set_that_could_not_be_compared(tmp_path):
+    p = make(tmp_path, "{id: FAB, kind: artifact.fabrication_current}", arts="board: opamp_buffer.kicad_pcb, schematic: opamp_buffer.kicad_sch, gerbers: fab")
+    w = tmp_path / "w"
+    w.mkdir()
+    k = kicad_cli.KicadCli(str(w))
+    fab, good = tmp_path / "fab", k.gerbers(str(tmp_path / "opamp_buffer.kicad_pcb")).path
+
+    def verdict(change):
+        shutil.rmtree(fab, ignore_errors=True)
+        shutil.copytree(good, fab)
+        change()
+        return run(p)[1]["FAB"]["verdict"]
+
+    def only_job():
+        for f in fab.iterdir():
+            if f.suffix != ".gbrjob":
+                f.unlink()
+
+    def strip():
+        f = fab / "opamp_buffer-F_Cu.gtl"
+        f.write_text("\n".join(ln for ln in f.read_text().splitlines() if "TF." not in ln) + "\n")
+
+    def smuggle():
+        f = fab / "opamp_buffer-F_Cu.gtl"
+        f.write_text(re.sub(r"(G04 Created by KiCad[^*]*\*)", r"\1X1000000Y-1000000D03*", f.read_text()))
+
+    def nested():
+        (fab / "more").mkdir()
+        (fab / "opamp_buffer-F_Cu.gtl").rename(fab / "more" / "opamp_buffer-F_Cu.gtl")
+    assert verdict(lambda: None) == "pass"
+    assert verdict(only_job) == "not_verified"
+    assert verdict(strip) == "indeterminate" and verdict(nested) == "indeterminate"
+    assert verdict(smuggle) == "fail"
+
+
+def test_netlist_library_records_count():
+    a = '(export (components) (libraries (library (logical "Device") (uri "a"))) (libparts (libpart (lib "Device") (part "R") (pins (pin (num "1"))))))'
+    assert compare_facts(netlist_facts(a), netlist_facts(a.replace('uri "a"', 'uri "b"')))
+    assert compare_facts(netlist_facts(a), netlist_facts(a.replace('num "1"', 'num "2"')))

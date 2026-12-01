@@ -19,8 +19,8 @@ from .quantity import parse, show
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gui", "static")
 VERDICTS = {"pass": ("✓", "Pass"), "fail": ("✕", "Fail"), "not_verified": ("?", "Not verified"), "indeterminate": ("≈", "Indeterminate"),
             "not_applicable": ("–", "Not applicable")}
-OUTCOMES = {"pass": ("pass", "Every applicable requirement passed"), "fail": ("fail", "At least one requirement failed"),
-            "incomplete": ("not_verified", "Nothing failed, but not every requirement was verified")}
+OUTCOMES = {"pass": ("pass", "Every stated requirement passed. Nothing beyond them was examined"), "fail": ("fail", "At least one requirement failed"),
+            "incomplete": ("not_verified", "Nothing failed, but not everything was verified")}
 VALIDITY = {"valid": "evidence valid", "stale": "evidence stale", "incomplete": "evidence incomplete", "unbound": "evidence not bound to the design",
             "none": "no evidence"}
 # outcome of one check on one mutant: letter, name, meaning
@@ -134,7 +134,7 @@ def summary(rep: dict) -> str:
     tiles = "".join(f'<div class="tile {"" if c.get(k) else "zero"}">{chip(k)}<b>{int(c.get(k) or 0)}</b></div>' for k in VERDICTS)
     warn = [f"The {x} file named by the project does not exist." for x in rep.get("missing_artifacts") or []]
     warn += [str(v) for v in (rep.get("load_errors") or {}).values()]
-    warn += [str(w)[:1].upper() + str(w)[1:] + "." for w in rep.get("lineage_warnings") or []]
+    warn += [str(w)[:1].upper() + str(w)[1:] + "." for w in [*(rep.get("notes") or []), *(rep.get("lineage_warnings") or [])]]
     if rep.get("changed_during_run"):
         warn.append("Files changed while the run was in progress: " + ", ".join(map(str, rep["changed_during_run"])) + ". Verdicts were withdrawn.")
     total = len(rep.get("requirements") or [])

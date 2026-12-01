@@ -508,7 +508,7 @@ def test_run_results_and_evidence(gui, proj):
     job = gui.finish()
     assert job["state"] == "done" and job["done"] == 2
     rows = gui.call("reports")["reports"]
-    assert rows[0]["name"] == job["report"] and rows[0]["outcome"] == "pass"
+    assert rows[0]["name"] == job["report"] and rows[0]["outcome"] == "incomplete"    # nothing shows that the netlist is an export of the schematic
     rep = gui.call("report", name=job["report"])
     html = "".join(h for _, _, h in rep["sections"])
     assert EVIL not in html and "&lt;script&gt;alert(1)" in html and "<img" not in html
@@ -599,8 +599,8 @@ def test_exports(gui, proj):
     name = gui.finish()["report"]
     html = gui.call("export", name=name, format="html", save=True)
     assert html["content"].startswith("<!doctype html>") and EVIL not in html["content"] and (proj / html["saved"]).read_text() == html["content"]
-    assert json.loads(gui.call("export", name=name, format="json")["content"])["outcome"] == "pass"
-    assert "Result: PASS" in gui.call("export", name=name, format="text")["content"]
+    assert json.loads(gui.call("export", name=name, format="json")["content"])["outcome"] == "incomplete"
+    assert "Result: INCOMPLETE (2 pass, 0 fail, 0 not verified, 0 indeterminate" in gui.call("export", name=name, format="text")["content"]
     assert gui.call("export", name=name, format="csv")["content"].count("\n") == 3
     gui.call("export", 400, name=name, format="exe")
 

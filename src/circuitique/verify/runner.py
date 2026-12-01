@@ -1,6 +1,7 @@
 """Run the engines of a project and combine their answers without losing the difference between them."""
 from __future__ import annotations
 
+import json
 import tempfile
 import threading
 import time
@@ -11,12 +12,13 @@ from ..netlist import load_netlist
 from ..pcb import load_pcb
 from ..provenance import utc_now
 from .engines.base import Context, not_verified
-from .evidence import code_digest, make_evidence, snapshot
+from .evidence import code_digest, make_evidence, report_digest, snapshot
 from .model import EngineResult, RequirementResult, Status, Validity, Verdict, plain
 from .project import Project
 from .registry import all_engines, engines_by_kind
 
 REPORT_FORMAT = 1
+SETTLES = {"mfg.placement_position": "placement", "mfg.bom_consistency": "bom"}
 
 # Requirement kinds that establish that a derived file still matches its source. When one FAILS, passes that rest on the
 # derived file describe something other than the current design, so they are withdrawn.
@@ -57,21 +59,29 @@ def _enforce(results, engine: str, requirements, engine_status: Status) -> list:
                                          Validity.NONE, engine_status))
             continue
         r = got[0]
-        if r.verdict is Verdict.PASS:
+        if not isinstance(r.verdict, Verdict) or not isinstance(r.status, Status) or not isinstance(r.validity, Validity):
+            out += not_verified([req], engine, engine_status, "the engine returned a malformed result")
+            continue
+        r.engine = engine
+        if r.verdict in (Verdict.PASS, Verdict.NOT_APPLICABLE):
             if r.status is not Status.COMPLETED or engine_status is not Status.COMPLETED:
-                r.verdict, r.reason = Verdict.NOT_VERIFIED, f"downgraded from pass: execution status {r.status.value}, engine {engine_status.value}. {r.reason}"
-            elif r.validity is not Validity.VALID:
+                r.verdict, r.reason = Verdict.NOT_VERIFIED, f"downgraded from {r.verdict.value}: execution status {r.status.value}, engine {engine_status.value}. {r.reason}"
+            elif r.verdict is Verdict.PASS and r.validity is not Validity.VALID:
                 r.verdict, r.reason = Verdict.NOT_VERIFIED, f"downgraded from pass: evidence is {r.validity.value}. {r.reason}"
         out.append(r)
     return out
 
 
-def _withdraw_stale(project: Project, results: dict, engine_inputs: dict) -> list:
-    """Withdraw passes that rest on a derived artifact shown not to be current. Returns warnings about unproven lineage."""
+def _withdraw_stale(project: Project, results: dict, engine_inputs: dict) -> tuple:
+    """Withdraw passes that rest on a derived artifact shown not to be current. Returns warnings, and the roles whose
+    agreement with their source nothing established."""
     kinds = {r.id: r.kind for r in project.intent.requirements}
     params = {r.id: r.params for r in project.intent.requirements}
     failed, proven = set(), set()
     for rid, kind in kinds.items():
+        # comparing the file's content with its source establishes the same thing
+        if kind in SETTLES and results[rid].verdict is Verdict.PASS:
+            proven.add(SETTLES[kind])
         role = CURRENCY.get(kind)
         if kind == "artifact.placement_current":
             role = params[rid].get("role", role)
@@ -89,14 +99,25 @@ def _withdraw_stale(project: Project, results: dict, engine_inputs: dict) -> lis
         if bad and r.verdict is Verdict.PASS:
             r.verdict, r.validity = Verdict.NOT_VERIFIED, Validity.STALE
             r.reason = f"withdrawn: the {', '.join(bad)} file does not match its current source. {r.reason}"
-    warn = []
+    warn, open_ = [], []
     for role in sorted(used & set(CURRENCY.values())):
         source = {"netlist": "schematic", "bom": "schematic", "placement": "board", "gerbers": "board"}[role]
         if role in failed:
             warn.append(f"the {role} file does not match the {source}; passes that rest on it were withdrawn")
+        elif source not in project.artifacts:
+            warn.append(f"the project names no {source}, so the {role} file was taken as it is")
         elif role not in proven:
             warn.append(f"nothing established that the {role} file was exported from the current {source}")
-    return warn
+            open_.append(role)
+    return warn, open_
+
+
+def _uncovered(project: Project, findings) -> list:
+    """Errors found by the structural engine, which always runs, when no requirement asks for that comparison."""
+    kinds = {r.kind for r in project.intent.requirements}
+    board = ("pad_", "board_")
+    return [f for f in findings if f.engine == "structural" and f.severity == "error"
+            and ("structure.board" if f.kind.startswith(board) else "structure.netlist") not in kinds]
 
 
 def outcome(results) -> str:
@@ -123,6 +144,9 @@ def run_project(project: Project, *, engines=None, only=None, timeout: float = 6
     started = utc_now()
     say = progress or (lambda **k: None)
     snap = snapshot(project)
+    for k, h in project.loaded.items():
+        if snap[k] != h:
+            raise LoadError(f"the {k} file changed after it was read; load the project again")
     missing = [r for r, h in snap["artifacts"].items() if h is None]
     caps, eng_out, all_results, findings = {}, [], {}, []
     assigned: dict = {}
@@ -176,6 +200,7 @@ def run_project(project: Project, *, engines=None, only=None, timeout: float = 6
         load_errors = dict(ctx.load_errors)
     after = snapshot(project)
     changed = sorted(k for k in snap["artifacts"] if snap["artifacts"][k] != after["artifacts"].get(k))
+    changed += sorted(k for k in snap["rules"] if snap["rules"][k] != after["rules"].get(k))
     if snap["intent"] != after["intent"] or snap["project"] != after["project"]:
         changed.append("intent or project file")
     ordered = [all_results[r.id] for r in project.intent.requirements]
@@ -184,13 +209,17 @@ def run_project(project: Project, *, engines=None, only=None, timeout: float = 6
             if r.verdict in (Verdict.PASS, Verdict.FAIL):
                 r.verdict, r.validity = Verdict.NOT_VERIFIED, Validity.STALE
                 r.reason = f"files changed while the run was in progress ({', '.join(changed)}). {r.reason}"
-    lineage_warnings = _withdraw_stale(project, all_results, {x.engine: x.inputs for x in eng_out})
+    lineage_warnings, unproven = _withdraw_stale(project, all_results, {x.engine: x.inputs for x in eng_out})
+    result = outcome(ordered)
+    notes = [f"finding without a requirement that covers it: {f.message}" for f in _uncovered(project, findings)]
+    if result == "pass" and (unproven or notes):
+        result = "incomplete"      # every stated requirement passes, but not about files shown to be current, or not about everything found
     counts = {v.value: sum(1 for r in ordered if r.verdict is v) for v in Verdict}
-    return {
+    report = {
         "format": REPORT_FORMAT, "tool": "circuitique", "version": __version__, "code": code_digest(),
         "project": {"name": project.name, "title": project.intent.title, "source": project.intent.source},
         "started_utc": started, "runtime_s": round(time.monotonic() - t0, 3),
-        "outcome": outcome(ordered), "counts": counts,
+        "outcome": result, "counts": counts, "notes": notes[:20],
         "snapshot": snap, "missing_artifacts": missing, "load_errors": load_errors, "changed_during_run": changed,
         "lineage_warnings": lineage_warnings,
         "requirements": [{**plain(r), **_result(all_results[r.id])} for r in project.intent.requirements],
@@ -202,6 +231,9 @@ def run_project(project: Project, *, engines=None, only=None, timeout: float = 6
         "measurements": [plain(m) for x in eng_out for m in x.measurements],
         "waveforms": {k: plain(v) for x in eng_out for k, v in x.waveforms.items()},
     }
+    report = json.loads(json.dumps(report))      # what is digested is exactly what will be read back
+    report["digest"] = report_digest(report)
+    return report
 
 
 def _result(r: RequirementResult) -> dict:

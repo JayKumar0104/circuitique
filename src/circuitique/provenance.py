@@ -8,6 +8,7 @@ import platform
 import re
 import shutil
 import subprocess
+import tempfile
 
 from . import __version__
 from .model import LoadError, read_input
@@ -29,7 +30,8 @@ def kicad_cli_version() -> str | None:
     if not exe:
         return None
     try:
-        r = subprocess.run([exe, "--version"], capture_output=True, text=False, timeout=15)
+        with tempfile.TemporaryDirectory(prefix="circuitique-") as cfg:     # kicad-cli writes a configuration even for this
+            r = subprocess.run([exe, "--version"], capture_output=True, text=False, timeout=15, env={**os.environ, "KICAD_CONFIG_HOME": cfg})
     except (OSError, subprocess.SubprocessError, ValueError):
         return "unknown"
     if r.returncode != 0:

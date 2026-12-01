@@ -165,7 +165,7 @@ manufacturing:
 
 requirements:
   # ---- structure and KiCad's own checks
-  - {id: S-NET, kind: structure.netlist, text: parts, values, footprints and connections, source: DESCRIPTION.md sections 2 and 3}
+  - {id: S-NET, kind: structure.netlist, text: "parts, values, footprints and connections", source: DESCRIPTION.md sections 2 and 3}
   - {id: S-PCB, kind: structure.board, text: the board's pads carry the netlist's nets}
   - id: K-ERC
     kind: erc.clean

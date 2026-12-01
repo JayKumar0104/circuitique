@@ -30,7 +30,7 @@ scenarios:
     loads: {RLOAD: {kind: R, a: J2.1, b: J2.2, value: 100k}}
     analysis: {type: ac, start: 0.1 Hz, stop: 100 kHz, points_per_decade: 50}
 requirements:
-  - {id: S-NET, kind: structure.netlist, text: parts, values, footprints and connections}
+  - {id: S-NET, kind: structure.netlist, text: "parts, values, footprints and connections"}
   - {id: S-PCB, kind: structure.board, text: the board's pads carry the netlist's nets}
   - id: K-ERC
     kind: erc.clean

@@ -10,12 +10,13 @@ import hashlib
 import json
 import os
 import platform
+import re
 
 from .. import __version__
 from ..model import LoadError, read_input
 from ..provenance import utc_now
 from .model import Capability, EngineResult, Validity, plain
-from .project import Project, hash_artifact, hash_path, lineage
+from .project import Project, hash_artifact, hash_path, lineage, rule_files
 
 
 def code_digest() -> str:
@@ -37,6 +38,9 @@ def snapshot(project: Project) -> dict:
         "artifacts": {role: hash_artifact(role, p) for role, p in sorted(project.artifacts.items())},
         "intent": hash_path(project.intent_path) if project.intent_path else None,
         "project": hash_path(project.path) if project.path else None,
+        "rules": {os.path.relpath(p, project.root).replace(os.sep, "/"): hash_path(p) for p in rule_files(project)},
+        "env": {k: hashlib.sha256(v.encode("utf-8", "replace")).hexdigest()[:16] for k, v in sorted(os.environ.items())
+                if re.fullmatch(r"KICAD\d*_\w+_DIR|SPICE_\w+|NGSPICE_\w+", k)},
     }
 
 
@@ -48,14 +52,25 @@ def make_evidence(res: EngineResult, cap: Capability, snap: dict, project: Proje
         "artifacts": {r: snap["artifacts"].get(r) for r in roles},
         "intent": snap["intent"], "project": snap["project"],
         "extra_inputs": dict(sorted(res.extra_inputs.items())), "config": plain(res.config),
+        "rules": snap["rules"] if {"schematic", "board"} & set(roles) else {}, "env": snap["env"] if cap.origin == "external" else {},
+        "executable": _executable_hash(cap),
     }
     blob = json.dumps(ident, sort_keys=True, ensure_ascii=True).encode()
     return {"id": hashlib.sha256(blob).hexdigest(), **ident, "read_roles": sorted(res.inputs),
             "created_utc": utc_now(), "python": platform.python_version(), "platform": platform.platform(terse=True)}
 
 
+def _executable_hash(cap: Capability | None) -> str | None:
+    """SHA-256 of the external program, so that swapping the binary under the same version number is noticed."""
+    exe = cap.executable if cap else None
+    try:
+        return hash_path(os.path.realpath(exe)) if exe and os.path.isfile(exe) else None
+    except LoadError:
+        return None
+
+
 def assess(project: Project, evidence: dict, current_version: str | None, snap: dict | None = None,
-           code: str | None = None) -> tuple:
+           code: str | None = None, cap: Capability | None = None) -> tuple:
     """(Validity, list of reasons) of recorded evidence against the files as they are now."""
     snap = snapshot(project) if snap is None else snap
     why = []
@@ -75,6 +90,15 @@ def assess(project: Project, evidence: dict, current_version: str | None, snap: 
             new = None
         if new != old:
             why.append(f"{path} {'changed' if new else 'no longer exists'}")
+    if evidence.get("rules"):
+        for name in sorted(set(evidence["rules"]) | set(snap["rules"])):
+            if evidence["rules"].get(name) != snap["rules"].get(name):
+                why.append(f"{name} {'changed' if evidence['rules'].get(name) and snap['rules'].get(name) else 'appeared or disappeared'}")
+    if cap is not None:
+        if cap.origin == "external" and evidence.get("env") != snap["env"]:
+            why.append("an environment variable that the external program reads changed")
+        if evidence.get("executable") != _executable_hash(cap):
+            why.append(f"the {evidence.get('engine')} program file changed")
     if evidence.get("engine_version") != current_version:
         why.append(f"{evidence.get('engine')} version {evidence.get('engine_version')} -> {current_version}")
     if evidence.get("code") != (code_digest() if code is None else code):
@@ -84,6 +108,15 @@ def assess(project: Project, evidence: dict, current_version: str | None, snap: 
 
 def recompute_id(evidence: dict) -> str:
     """The id an evidence record should carry; a mismatch means the record was edited or damaged."""
-    keys = ("engine", "engine_version", "circuitique", "code", "artifacts", "intent", "project", "extra_inputs", "config")
+    keys = ("engine", "engine_version", "circuitique", "code", "artifacts", "intent", "project", "extra_inputs", "config", "rules", "env", "executable")
     blob = json.dumps({k: evidence.get(k) for k in keys}, sort_keys=True, ensure_ascii=True).encode()
     return hashlib.sha256(blob).hexdigest()
+
+
+def report_digest(report: dict) -> str:
+    """Digest over the verdicts and the evidence identities of a report. It shows that a report was edited or damaged; it
+    does not show who made it."""
+    body = {"requirements": report.get("requirements"), "evidence": [(e.get("engine"), e.get("status"), (e.get("evidence") or {}).get("id"))
+                                                                     for e in report.get("engines", [])],
+            "outcome": report.get("outcome"), "counts": report.get("counts"), "snapshot": report.get("snapshot")}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=True).encode()).hexdigest()

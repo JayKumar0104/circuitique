@@ -13,7 +13,9 @@ import shutil
 import tempfile
 
 from .engines.base import Proc, find_executable, run_process
+from ..model import LoadError
 from .model import Status
+from .project import sheet_tree
 
 ENV_VAR = "CIRCUITIQUE_KICAD_CLI"
 LOCATIONS = ("/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli", "/usr/bin/kicad-cli",
@@ -23,6 +25,13 @@ _COMPANIONS = (".kicad_sch", ".kicad_pro", ".kicad_dru", ".kicad_wks", ".kicad_s
 _TABLES = ("sym-lib-table", "fp-lib-table", "design-block-lib-table")
 BOM_FIELDS = "Reference,Value,Footprint,${QUANTITY},${DNP},MPN,Manufacturer,Tolerance,Voltage"
 BOM_LABELS = "Reference,Value,Footprint,Quantity,DNP,MPN,Manufacturer,Tolerance,Voltage"
+
+
+MAX_STAGED = 5000
+
+
+class StageError(LoadError):
+    """The design cannot be copied completely, so KiCad would not read what the user has."""
 
 
 @dataclass
@@ -50,7 +59,8 @@ def version(exe: str) -> str | None:
     except OSError:
         return None
     if key not in _versions:
-        p = run_process([exe, "version"], timeout=30)
+        with tempfile.TemporaryDirectory(prefix="circuitique-kicad-") as cfg:      # it writes a configuration even for this
+            p = run_process([exe, "version"], timeout=30, env={"KICAD_CONFIG_HOME": cfg})
         m = re.search(rb"\d+\.\d+\.\d+\S*", p.out) if p.status is Status.COMPLETED and p.code == 0 else None
         if m is None:
             return None
@@ -66,6 +76,8 @@ class KicadCli:
         self.workdir, self.timeout, self.cancel = workdir, timeout, cancel
         self._config = os.path.join(workdir, "kicad-config")
         os.makedirs(self._config, exist_ok=True)
+        self.last_output = ""
+        self.tables = False      # KiCad's stock library tables were found
         self._install_tables()
 
     def _install_tables(self) -> None:
@@ -76,7 +88,15 @@ class KicadCli:
             return
         d = os.path.join(self._config, ".".join(v.split(".")[:2]))
         os.makedirs(d, exist_ok=True)
-        base = os.path.dirname(os.path.dirname(os.path.realpath(self.exe)))
+        # beside this program; a wrapper script may live elsewhere, so the standard installations are tried after it
+        bases = [os.path.dirname(os.path.dirname(os.path.realpath(x))) for x in (self.exe, *LOCATIONS)]
+        for base in bases:
+            if all(os.path.exists(os.path.join(d, t)) for t in ("sym-lib-table", "fp-lib-table")):
+                break
+            self._copy_tables(base, d)
+        self.tables = all(os.path.exists(os.path.join(d, t)) for t in ("sym-lib-table", "fp-lib-table"))
+
+    def _copy_tables(self, base: str, d: str) -> None:
         for rel in ("SharedSupport/template", "share/kicad/template"):
             for t in ("sym-lib-table", "fp-lib-table"):
                 src = os.path.join(base, rel, t)
@@ -84,30 +104,56 @@ class KicadCli:
                     shutil.copyfile(src, os.path.join(d, t))
 
     def _stage(self, *paths: str) -> list:
-        """Copy the given files and their companions into one fresh directory; returns the new paths."""
-        d = tempfile.mkdtemp(prefix="kicad-", dir=self.workdir)
-        for src_dir in {os.path.dirname(os.path.abspath(p)) for p in paths}:
-            for base, dirs, files in os.walk(src_dir):
-                depth = os.path.relpath(base, src_dir).count(os.sep) + (base != src_dir)
-                dirs[:] = [x for x in dirs if not x.startswith(".") and not x.endswith("-backups") and depth < 2]
-                for f in files:
-                    if f.endswith(_COMPANIONS) and (f.endswith(".kicad_sch") or depth == 0) or (f in _TABLES and depth == 0):
-                        dst = os.path.join(d, os.path.relpath(base, src_dir), f)
-                        os.makedirs(os.path.dirname(dst), exist_ok=True)
-                        shutil.copyfile(os.path.join(base, f), dst)
-        out = []
+        """Copy the given files, the complete sheet tree and everything beside them that KiCad reads into one fresh
+        directory with the same relative layout; returns the new paths. Symbolic links are followed, so the copy holds
+        the content. A sheet that is missing from the copy is an error here, because KiCad would treat it as empty."""
+        files: list = []
         for p in paths:
-            dst = os.path.join(d, os.path.basename(p))
-            shutil.copyfile(p, dst)
-            out.append(dst)
+            files.append(os.path.abspath(p))
+            if p.endswith(".kicad_sch"):
+                sheets, missing = sheet_tree(p)
+                if missing:
+                    raise StageError(f"sub-sheet file(s) missing, which KiCad would treat as empty: {', '.join(missing[:5])}")
+                files += [os.path.abspath(x) for x in sheets]
+        for src_dir in sorted({os.path.dirname(os.path.abspath(p)) for p in paths}):
+            for base, dirs, names in os.walk(src_dir, followlinks=False):
+                depth = 0 if base == src_dir else os.path.relpath(base, src_dir).count(os.sep) + 1
+                # project-local libraries: a .pretty directory or a symbol library up to three levels down
+                dirs[:] = sorted(x for x in dirs if not x.startswith(".") and not x.endswith("-backups")) if depth < 3 else \
+                    sorted(x for x in dirs if x.endswith(".pretty"))
+                pretty = base.endswith(".pretty")
+                for f in sorted(names):
+                    if (f.endswith(_COMPANIONS) and depth == 0) or (f in _TABLES and depth == 0) or f.endswith(".kicad_sym") \
+                            or (pretty and f.endswith(".kicad_mod")):
+                        files.append(os.path.join(base, f))
+                if len(files) > MAX_STAGED:
+                    raise StageError(f"more than {MAX_STAGED} KiCad files beside the design")
+        files = list(dict.fromkeys(files))
+        root = os.path.commonpath([os.path.dirname(f) for f in files])
+        if any(os.path.relpath(f, root).startswith("..") for f in files):
+            raise StageError("the design files have no common directory")
+        d = tempfile.mkdtemp(prefix="kicad-", dir=self.workdir)
+        for f in files:
+            dst = os.path.join(d, os.path.relpath(f, root))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(f, dst)
+        out = [os.path.join(d, os.path.relpath(os.path.abspath(p), root)) for p in paths]
+        for p in out:
+            if p.endswith(".kicad_sch") and sheet_tree(p)[1]:
+                raise StageError("a sub-sheet is not part of the copy KiCad would read")
         return out
+
+    def stage(self, *paths: str) -> list:
+        """As used by the commands; public for a caller that changes the copy before running them."""
+        return self._stage(*paths)
 
     def _run(self, args, want: str, *, is_dir=False, ok_codes=(0,)) -> Output:
         if not self.exe:
-            return Output(Status.UNAVAILABLE, message="kicad-cli was not found")
+            return Output(Status.UNAVAILABLE, message=f"kicad-cli was not found (on PATH, or named by {ENV_VAR})")
         p: Proc = run_process([self.exe, *args], timeout=self.timeout, cancel=self.cancel,
                               env={"KICAD_CONFIG_HOME": self._config, "LC_ALL": "C", "LANG": "C"})
         said = (p.out + b"\n" + p.err).decode("utf-8", "replace").replace(self.workdir, "")
+        self.last_output = said
         tail = " ".join(ln.strip() for ln in said.splitlines() if ln.strip() and "ontconfig" not in ln)[-300:]
         if p.status is not Status.COMPLETED:
             return Output(p.status, message=p.message, runtime_s=p.runtime_s)
@@ -143,14 +189,18 @@ class KicadCli:
         want = self._out(s, "erc.json")
         return self._report(["sch", "erc", "--format", "json", "--units", "mm", "--severity-all", "-o", want, s], want, ("sheets",))
 
-    def drc(self, board: str, schematic: str | None = None, *, refill: bool = False) -> Output:
-        """DRC with every severity. With a schematic beside the board, schematic parity is included."""
+    def drc(self, board: str, schematic: str | None = None, *, refill: bool = False, extra_rules: str = "") -> Output:
+        """DRC with every severity. With a schematic, schematic parity is included. ``extra_rules`` are appended to the copy
+        of the custom rule file."""
         staged = self._stage(board, *([schematic] if schematic else []))
+        if extra_rules:
+            with open(os.path.splitext(staged[0])[0] + ".kicad_dru", "a", encoding="utf-8") as fh:
+                fh.write(extra_rules)
         if schematic:
             # parity reads the schematic named like the board; any other name is silently "no parity problems"
             twin = os.path.splitext(staged[0])[0] + ".kicad_sch"
             if staged[1] != twin:
-                os.replace(staged[1], twin)
+                shutil.copyfile(staged[1], twin)
         want = self._out(staged[0], "drc.json")
         args = ["pcb", "drc", "--format", "json", "--units", "mm", "--severity-all", "--all-track-errors", "-o", want]
         if schematic:
@@ -158,7 +208,7 @@ class KicadCli:
         if refill:
             args.append("--refill-zones")
         o = self._report([*args, staged[0]], want, ("violations", "unconnected_items", *(("schematic_parity",) if schematic else ())))
-        if o.status is Status.COMPLETED and schematic and "Failed to fetch schematic netlist" in o.message:
+        if o.status is Status.COMPLETED and schematic and "Failed to fetch schematic netlist" in self.last_output:
             return Output(Status.FAILED, message="DRC ran, but the schematic parity test did not", runtime_s=o.runtime_s)
         return o
 
