@@ -110,7 +110,15 @@ class App:
     def project(self) -> Project:
         if not self.current:
             raise Refused("no project is open", 409)
+        obj = spec_tools.load(decode_input(read_input(self.current), self.current, "project"), "project")
+        self._intent_inside(obj)
         return load_project(self.current)
+
+    def _intent_inside(self, obj) -> None:
+        """Refuse a project whose intent file is outside the opened tree, before anything of that file is read."""
+        rel = obj.get("intent") if isinstance(obj, dict) else None
+        if isinstance(rel, str) and rel:
+            self.inside(os.path.join(os.path.dirname(self.current or ""), rel))
 
     def _target(self, which: str) -> str:
         """The file ``which`` names, if it may be read and written."""
@@ -136,7 +144,9 @@ class App:
             os.makedirs(d, exist_ok=True)
         return d
 
-    def _write(self, path: str, data: bytes) -> None:
+    def _write(self, path: str, data: bytes, expect: str | None = None) -> None:
+        """Replace ``path`` atomically. With ``expect``, only if its content still has that etag; the remaining window
+        between this comparison and the replacement is a few microseconds."""
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".circuitique-")
         try:
             with os.fdopen(fd, "wb") as fh:
@@ -144,6 +154,8 @@ class App:
                 fh.flush()
                 os.fsync(fh.fileno())
             os.chmod(tmp, os.stat(path).st_mode & 0o777 if os.path.exists(path) else 0o644)
+            if expect is not None and etag(self._read(path)) != expect:
+                raise Refused("not saved: the file changed on disk while it was being saved. Reload it and apply the change again.", 409)
             os.replace(tmp, path)
         except BaseException:
             os.unlink(tmp)
@@ -165,8 +177,11 @@ class App:
                 elif ext in (".drl", ".xln"):
                     dirs.add((self.rel(base), "drill"))
                 elif ext in (".yaml", ".yml"):
-                    with open(os.path.join(base, f), "rb") as fh:
-                        head = fh.read(65536)
+                    try:
+                        with open(self.inside(os.path.join(base, f)), "rb") as fh:
+                            head = fh.read(65536)
+                    except (OSError, Refused):      # a broken link, a link out of the tree, no permission
+                        continue
                     role = next((r for key, r in ((rb"circuitique_project", "circuitique_project"), (rb"circuitique_intent", "intent"), (rb"nets", "spec"))
                                  if re.search(rb"^" + key + rb"\s*:", head, re.M)), None)
                 if role:
@@ -184,7 +199,7 @@ class App:
             try:
                 p = self.project()
                 out |= {"name": p.name, "title": p.intent.title, "requirements": len(p.intent.requirements)}
-            except LoadError as e:
+            except (LoadError, Refused) as e:
                 out["error"] = str(e)
         return out
 
@@ -259,7 +274,7 @@ class App:
     def do_read(self, a) -> dict:
         path = self._target(a.get("which"))
         data = self._read(path)
-        return {"path": self.rel(path), "etag": etag(data), "text": "" if data is None else decode_input(data, path, "file").replace("\r\n", "\n"), "exists": data is not None}
+        return {"path": self.rel(path), "project": self.rel(self.current), "etag": etag(data), "text": "" if data is None else decode_input(data, path, "file").replace("\r\n", "\n"), "exists": data is not None}
 
     def do_check(self, a) -> dict:
         """Problems of a draft, found by the real loaders and the engines' own validation."""
@@ -268,6 +283,7 @@ class App:
         try:
             if which == "project":
                 obj = spec_tools.load(text, "project")
+                self._intent_inside(obj)
                 rel = obj.get("intent") if isinstance(obj, dict) else None
                 fresh = isinstance(rel, str) and not os.path.exists(os.path.join(os.path.dirname(self.current), rel))
                 parse_project(obj, self.current, intent_obj={"circuitique_intent": "1"} if fresh else None)
@@ -285,7 +301,7 @@ class App:
                 known = {k for e in self.engines() for k in e.kinds}
                 problems += [{"message": f"no engine evaluates requirement kind {r.kind}", "section": "requirements", "id": r.id, "field": "kind"}
                              for r in project.intent.requirements if r.kind not in known]
-        except LoadError as e:
+        except (LoadError, Refused) as e:
             fatal = [_locate(str(e))]
         return {"fatal": fatal, "problems": problems, "entries": self._entries(which, text)}
 
@@ -315,6 +331,8 @@ class App:
         which, text = a.get("which"), _text(a)
         with self.lock:
             self._idle()
+            if a.get("project") is not None and a["project"] != self.rel(self.current or ""):
+                raise Refused("not saved: another project was opened in the meantime", 409)
             path = self._target(which)
             fatal = self.do_check({"which": which, "text": text})["fatal"]
             if fatal and (which == "project" or not a.get("anyway")):
@@ -332,7 +350,7 @@ class App:
                 backup = os.path.join(d, f"{os.path.basename(path)}.{_stamp()}.{etag(old)[:8]}")
                 self._write(backup, old)
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            self._write(path, text.encode("utf-8"))
+            self._write(path, text.encode("utf-8"), expect=a["etag"])
         return {"etag": etag(text.encode("utf-8")), "backup": self.rel(backup) if backup else None}
 
     def _design(self):

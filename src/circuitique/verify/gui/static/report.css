@@ -82,7 +82,7 @@ ul.caveats { margin: 4px 0 0; padding-left: 16px; color: var(--ink2); font-size:
 .lims { color: var(--ink2); font-size: 12.5px; }
 .limitbar { display: block; width: 160px; height: 16px; margin-top: 2px; }
 .lb-track { fill: var(--line); } .lb-ok { fill: var(--ink2); opacity: .55; } .lb-lim { stroke: var(--ink); stroke-width: 1.5; }
-.lb-in { fill: var(--ok); stroke: var(--surface); stroke-width: 1.5; } .lb-off { fill: var(--fail); stroke: var(--surface); stroke-width: 1; }
+.lb-open { fill: var(--surface); stroke: var(--ink2); stroke-width: 2; } .lb-in { fill: var(--ok); stroke: var(--surface); stroke-width: 1.5; } .lb-off { fill: var(--fail); stroke: var(--surface); stroke-width: 1; }
 .st { font-weight: 600; } .st-completed { font-weight: 400; }
 .st:not(.st-completed):not(.st-not_run)::before { content: "! "; }
 .val-valid { color: var(--ink2); } .val:not(.val-valid) { font-weight: 600; }

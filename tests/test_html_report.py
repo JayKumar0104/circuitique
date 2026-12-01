@@ -212,3 +212,21 @@ def test_report_of_a_real_run(tmp_path):
     (tmp_path / "p.yaml").write_text("circuitique_project: 1\nname: d\nintent: i.yaml\nartifacts: {spec: spec.yaml, netlist: opamp_buffer.net}\n")
     html = hr.render(run_project(load_project(str(tmp_path / "p.yaml")), engines=[StructuralEngine()]))
     assert "no differences" in html and "no engine evaluates requirement kind" in html and "INCOMPLETE" in html
+
+
+def test_marker_is_not_green_when_the_verdict_is_open():
+    from circuitique.verify.html_report import limit_bar
+    assert 'class="lb-in"' in limit_bar(5.0, 4.0, 6.0)
+    open_ = limit_bar(5.0, 4.0, 6.0, False)
+    assert 'class="lb-in"' not in open_ and "not decided" in open_
+    assert 'class="lb-off"' in limit_bar(7.0, 4.0, 6.0, False)
+
+
+def test_campaign_of_other_files_is_marked():
+    from circuitique.verify.html_report import render
+    rep = {"project": {"name": "x"}, "snapshot": {"artifacts": {"netlist": "a"}}, "code": "c", "requirements": [], "engines": [], "findings": [],
+           "counts": {}, "outcome": "incomplete", "lineage_warnings": [], "missing_artifacts": [], "waveforms": {}, "measurements": []}
+    cov = {"kind": "coverage", "snapshot": {"artifacts": {"netlist": "b"}}, "code": "c"}
+    assert "made on other files" in render(rep, cov)
+    assert "made on other files" in render(rep, {**cov, "snapshot": rep["snapshot"], "code": "d"})
+    assert "made on other files" not in render(rep, {**cov, "snapshot": rep["snapshot"]})
