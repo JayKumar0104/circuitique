@@ -29,6 +29,7 @@ import re
 import yaml
 
 from ..model import LoadError, decode_input, read_input, short_repr
+from ..sexp import ParseError, find, parse, uq
 from ..spec import _StrictLoader, _check_depth
 from .model import Requirement
 
@@ -72,6 +73,7 @@ class Project:
     artifacts: dict = field(default_factory=dict)      # role -> absolute path
     intent: Intent = field(default_factory=Intent)
     engines: dict = field(default_factory=dict)        # engine name -> options
+    loaded: dict = field(default_factory=dict)         # "project" / "intent" -> SHA-256 of the bytes that were parsed
 
     def artifact(self, role: str) -> str | None:
         return self.artifacts.get(role)
@@ -181,7 +183,21 @@ def parse_project(obj, path: str, *, intent_obj=None) -> Project:
 
 
 def load_project(path: str) -> Project:
-    return parse_project(load_yaml(path, "project"), path)
+    """Read the project and intent files once each; ``loaded`` identifies exactly the bytes that were parsed."""
+    data = read_input(path, ProjectError)
+    obj = load_yaml(path, "project", data)
+    loaded, intent_obj = {"project": hashlib.sha256(data).hexdigest()}, None
+    rel = obj.get("intent") if isinstance(obj, dict) else None
+    if isinstance(rel, str) and rel:
+        ipath = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(path)), rel))
+        idata = read_input(ipath, ProjectError)
+        loaded["intent"] = hashlib.sha256(idata).hexdigest()
+        intent_obj = load_yaml(ipath, "intent", idata)
+        if intent_obj is None:
+            intent_obj = {}
+    project = parse_project(obj, path, intent_obj=intent_obj)
+    project.loaded = loaded
+    return project
 
 
 def hash_path(path: str) -> str | None:
@@ -204,23 +220,53 @@ def hash_path(path: str) -> str | None:
     return hashlib.sha256(read_input(path)).hexdigest()
 
 
-_SHEET = re.compile(r'\(property\s+"Sheet ?file"\s+"((?:[^"\\]|\\.)*)"')
+def sheet_names(data: bytes) -> list:
+    """The file names of the sub-sheets a schematic refers to, as written."""
+    try:
+        root = parse(data.decode("utf-8", "replace"))
+    except (ParseError, RecursionError):
+        return []
+    out = []
+    for sheet in find(root, "sheet"):
+        for prop in find(sheet, "property"):
+            if len(prop) > 2 and isinstance(prop[1], str) and isinstance(prop[2], str) and uq(prop[1]).lower() in ("sheetfile", "sheet file"):
+                out.append(uq(prop[2]))
+    return out
+
+
+def sheet_tree(path: str) -> tuple:
+    """(existing sub-sheet files in a fixed order, references to files that do not exist), recursively."""
+    out, missing, todo, seen = [], [], [path], set()
+    while todo:
+        cur = todo.pop(0)
+        key = os.path.abspath(cur)
+        if key in seen:
+            continue
+        seen.add(key)
+        if cur != path:
+            out.append(cur)
+        for name in sheet_names(read_input(cur)):
+            sub = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(cur)), name))
+            if os.path.isfile(sub):
+                todo.append(sub)
+            else:
+                missing.append(name)
+    return out, missing
 
 
 def sheet_files(path: str) -> list:
-    """The sub-sheet files of a schematic, recursively, as existing paths in a fixed order."""
-    out, todo, seen = [], [path], set()
-    while todo:
-        cur = todo.pop(0)
-        real = os.path.realpath(cur)
-        if real in seen or not os.path.isfile(cur):
-            continue
-        seen.add(real)
-        if cur != path:
-            out.append(cur)
-        for name in _SHEET.findall(read_input(cur).decode("utf-8", "replace")):
-            todo.append(os.path.join(os.path.dirname(cur), re.sub(r"\\(.)", r"\1", name)))
-    return out
+    return sheet_tree(path)[0] if os.path.isfile(path) else []
+
+
+def rule_files(project: Project) -> list:
+    """Files beside the board and the schematic that change what KiCad reports, whether or not they exist."""
+    out = set()
+    for role in ("board", "schematic"):
+        p = project.artifact(role)
+        if p:
+            out |= {os.path.splitext(p)[0] + ext for ext in (".kicad_pro", ".kicad_dru")}
+            out |= {os.path.join(os.path.dirname(p), t) for t in ("sym-lib-table", "fp-lib-table")}
+    return sorted(out)
 
 
 def hash_artifact(role: str, path: str) -> str | None:

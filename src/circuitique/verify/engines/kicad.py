@@ -17,19 +17,14 @@ from ...model import LoadError, decode_input, read_input
 from ...sexp import ParseError, find, parse, uq
 from .. import kicad_cli
 from ..kicad_cli import KicadCli
+from ..kicad_rules import IGNORED, PROBE_NAME, PROBE_RULE, default_severity, read_custom_rules, read_project_rules
 from ..model import Capability, EngineResult, Finding, RequirementResult, Status, Validity, Verdict
 from ..project import ProjectError, need_keys
 from .base import Context, Engine, not_verified
 
 KINDS = ("erc.clean", "drc.clean", "drc.connected", "drc.parity", "artifact.netlist_current", "artifact.bom_current",
          "artifact.placement_current", "artifact.fabrication_current")
-# Checks KiCad 10.0.8 ignores in a new project. Anything else ignored was switched off in this project.
-DEFAULT_IGNORED = frozenset({
-    "single_global_label", "four_way_junction", "simulation_model_issue", "footprint_filter",      # ERC
-    "footprint_filters_mismatch", "footprint_type_mismatch", "missing_courtyard", "track_not_centered_on_via",
-    "tuning_profile_track_geometries",                                                             # DRC
-})
-_ERC_KEYS = ("min_severity", "waive", "accept_ignored")
+_ERC_KEYS = ("min_severity", "waive", "accept_ignored", "accept_relaxed", "default_rules")
 _FLAGS = {
     "gerber_options": {"--no-protel-ext", "--no-x2", "--no-netlist", "--subtract-soldermask", "--use-drill-file-origin",
                        "--disable-aperture-macros", "--exclude-refdes", "--exclude-value", "--check-zones", "--board-plot-params"},
@@ -39,7 +34,8 @@ _FLAGS = {
     "bom_options": {"--exclude-dnp", "--include-excluded-from-bom"},
 }
 _PARAMS = {
-    "erc.clean": _ERC_KEYS, "drc.clean": _ERC_KEYS, "drc.connected": ("accept_ignored",), "drc.parity": ("waive", "accept_ignored"),
+    "erc.clean": _ERC_KEYS, "drc.clean": _ERC_KEYS, "drc.connected": ("accept_ignored", "default_rules"),
+    "drc.parity": ("waive", "accept_ignored", "default_rules"),
     "artifact.netlist_current": (), "artifact.bom_current": ("bom_options", "fields", "labels", "group_by"),
     "artifact.placement_current": ("placement_options", "role"),
     "artifact.fabrication_current": ("gerber_options", "drill_options", "layers"),
@@ -63,8 +59,12 @@ def check_params(req) -> None:
     if not isinstance(waive, list):
         raise ProjectError(f"{w}: waive must be a list")
     for x in waive:
-        if not isinstance(x, dict) or set(x) - {"type", "match", "reason"} or not x.get("type") or not x.get("reason"):
-            raise ProjectError(f"{w}: each waiver needs a type and a reason (and optionally match, text that must occur in the finding)")
+        if not isinstance(x, dict) or set(x) != {"type", "match", "reason"} or not all(isinstance(v, str) and v.strip() for v in x.values()):
+            raise ProjectError(f"{w}: each waiver needs type, match (text that must occur in the finding) and reason")
+    if req.params.get("default_rules", "accept") != "accept":
+        raise ProjectError(f"{w}: default_rules can only be 'accept'")
+    if req.params.get("accept_relaxed", True) is not True:
+        raise ProjectError(f"{w}: accept_relaxed can only be true")
     _list(req.params.get("accept_ignored"), f"{w}: accept_ignored")
     for key, allowed in _FLAGS.items():
         for f in _list(req.params.get(key), f"{w}: {key}"):
@@ -94,49 +94,15 @@ def _valid_violations(vs) -> bool:
                and all(isinstance(i, dict) for i in v.get("items", [])) for v in vs)
 
 
-def missing_sheets(path: str, _seen=None) -> list:
-    """Sub-sheet files a schematic refers to that do not exist. KiCad treats a missing sheet as an empty one, silently."""
-    seen = _seen if _seen is not None else set()
-    real = os.path.realpath(path)
-    if real in seen:
-        return []
-    seen.add(real)
-    out = []
-    try:
-        root = parse(decode_input(read_input(path), path, "schematic"))
-    except (ParseError, LoadError) as e:
-        raise LoadError(f"schematic {os.path.basename(path)}: {e}") from e
-    for sheet in find(root, "sheet"):
-        for prop in find(sheet, "property"):
-            if len(prop) > 2 and isinstance(prop[1], str) and uq(prop[1]) in ("Sheetfile", "Sheet file") and isinstance(prop[2], str):
-                sub = os.path.join(os.path.dirname(path), uq(prop[2]))
-                if not os.path.isfile(sub):
-                    out.append(uq(prop[2]))
-                else:
-                    out += missing_sheets(sub, seen)
-    return out
-
-
-def rules_problem(project) -> str | None:
-    """KiCad ignores an unreadable project or rule file without a word, so a malformed one must stop the run here."""
-    for role in ("board", "schematic"):
-        p = project.artifact(role)
-        if not p:
-            continue
-        pro = os.path.splitext(p)[0] + ".kicad_pro"
-        if os.path.exists(pro):
-            try:
-                if not isinstance(json.loads(decode_input(read_input(pro), pro, "project settings")), dict):
-                    raise ValueError("not an object")
-            except (ValueError, LoadError) as e:
-                return f"{os.path.basename(pro)} is not readable, and KiCad would silently use default rules instead: {e}"
-        dru = os.path.splitext(p)[0] + ".kicad_dru"
-        if os.path.exists(dru):
-            try:
-                parse("(" + decode_input(read_input(dru), dru, "design rules") + "\n)")
-            except (ParseError, LoadError) as e:
-                return f"{os.path.basename(dru)} is not readable, and KiCad would silently ignore it: {e}"
-    return None
+def rules_of(project, role: str) -> tuple:
+    """([(what, text)] of relaxed rules, project file present?). Raises LoadError for rule files KiCad would silently drop."""
+    stem = os.path.splitext(project.artifact(role))[0]
+    relaxed, pro, dru = [], stem + ".kicad_pro", stem + ".kicad_dru"
+    if os.path.exists(pro):
+        relaxed += read_project_rules(pro)
+    if os.path.exists(dru):
+        relaxed += read_custom_rules(dru)
+    return relaxed, os.path.exists(pro)
 
 
 def _drop(node, heads):
@@ -148,6 +114,12 @@ def netlist_facts(text: str) -> dict:
     """What a netlist states about the design, without its header (date, tool, paths): per component and per net."""
     root = parse(text)
     out = {}
+    for lib in find(root, "libraries"):
+        for it in find(lib, "library"):
+            out[("library", json.dumps(find(it, "logical")))] = [json.dumps(it)]
+    for lib in find(root, "libparts"):
+        for it in find(lib, "libpart"):
+            out.setdefault(("libpart", json.dumps([find(it, "lib"), find(it, "part")])), []).append(json.dumps(it))
     for sec, item, key in (("components", "comp", "ref"), ("nets", "net", "name")):
         for s in find(root, sec):
             for it in find(s, item):
@@ -174,7 +146,9 @@ def compare_facts(old: dict, new: dict) -> list:
     return out
 
 
-_GBR_VOLATILE = re.compile(r"^(%?(G04 #@! )?TF\.CreationDate|G04 Created by KiCad|; DRILL file|; #@! TF\.CreationDate|%TF\.CreationDate)")
+_GBR_VOLATILE = re.compile(r"(%TF\.CreationDate,[^*%]*\*%|G04 #@! TF\.CreationDate,[^*%]*\*|G04 Created by KiCad \([^*%]*\*|; DRILL file \{?KiCad.*|"
+                           r"; #@! TF\.CreationDate,.*|%TF\.GenerationSoftware,[^*%]*\*%|G04 #@! TF\.GenerationSoftware,[^*%]*\*|"
+                           r"; #@! TF\.GenerationSoftware,.*)\s*\Z")
 _GBR_SOFTWARE = re.compile(r"TF\.GenerationSoftware,([^*\n%]*)")
 _GBR_FUNCTION = re.compile(r"TF\.FileFunction,([^*\n%]*)")
 
@@ -197,7 +171,7 @@ def fab_file(data: bytes, name: str) -> tuple:
             return "job", f"{gen.get('Vendor', '')},{gen.get('Application', '')},{gen.get('Version', '')}", [json.dumps(job, sort_keys=True)]
         except (ValueError, AttributeError):
             return "job", "", text.splitlines()
-    lines = [ln.rstrip() for ln in text.splitlines() if not _GBR_VOLATILE.match(ln) and "TF.GenerationSoftware" not in ln]
+    lines = [ln.rstrip() for ln in text.splitlines() if not _GBR_VOLATILE.match(ln)]
     return (fn.group(1) if fn else ext), (sw.group(1) if sw else ""), lines
 
 
@@ -227,10 +201,16 @@ def rows_of(path: str) -> list:
 
     def cell(c):
         try:
-            return f"{float(c):.6f}" if re.fullmatch(r"-?\d+\.\d+", c.strip()) else c
+            return f"{float(c):.6f}" if re.fullmatch(r"-?\d+\.\d{3,}", c.strip()) else c
         except ValueError:
             return c
     return [rows[0]] + sorted([cell(c) for c in r] for r in rows[1:]) if rows else []
+
+
+def _tool_of(data: bytes) -> str:
+    """``Eeschema 10.0`` from a netlist's tool record: the series, because the format only changes between series."""
+    m = re.search(rb'\(tool "([A-Za-z]+)[^0-9"]*(\d+\.\d+)', data[:4000])
+    return f"{m.group(1).decode()} {m.group(2).decode()}" if m else ""
 
 
 def _same_version(generator: str, version: str) -> bool:
@@ -251,7 +231,7 @@ class KicadEngine(Engine):
         v = kicad_cli.version(exe) if exe else None
         if v is None:
             return Capability(self.name, False, None, exe, self.origin, self.kinds,
-                              "kicad-cli was not found" if exe is None else "kicad-cli did not report a version")
+                              f"kicad-cli was not found (on PATH, or named by {kicad_cli.ENV_VAR})" if exe is None else "kicad-cli did not report a version")
         return Capability(self.name, True, v, exe, self.origin, self.kinds,
                           "KiCad's ERC and DRC; export currency by re-export and comparison")
 
@@ -279,14 +259,6 @@ class KicadEngine(Engine):
             one.scope.setdefault("inputs", sorted(read))
             inputs |= set(read) | set(one.scope["inputs"])
             res.results.append(one)
-        # .kicad_pro carries the rules and is not always named as an artifact of its own
-        for role in ("board", "schematic"):
-            p = ctx.project.artifact(role)
-            for ext in (".kicad_pro", ".kicad_dru"):
-                f = os.path.splitext(p)[0] + ext if p else ""
-                if f and os.path.isfile(f):
-                    from ..project import hash_path
-                    res.extra_inputs[os.path.relpath(f, ctx.project.root).replace(os.sep, "/")] = hash_path(f)
         res.inputs = sorted(inputs)
         seen, uniq = set(), []
         for f in res.findings:
@@ -310,14 +282,6 @@ class KicadEngine(Engine):
                 return not_verified([r], self.name, Status.UNSUPPORTED, f"the project names no {role}")[0], []
             if not os.path.exists(p):
                 return not_verified([r], self.name, Status.UNSUPPORTED, f"the {role} file does not exist")[0], []
-        problem = rules_problem(ctx.project)
-        if problem:
-            return not_verified([r], self.name, Status.UNSUPPORTED, problem)[0], need
-        if "schematic" in need:
-            gone = missing_sheets(ctx.project.artifact("schematic"))
-            if gone:
-                return not_verified([r], self.name, Status.UNSUPPORTED,
-                                    f"sub-sheet file(s) missing, which KiCad would treat as empty: {', '.join(gone[:5])}")[0], need
         if r.kind.startswith("artifact."):
             return getattr(self, "_" + r.kind.split(".")[1])(ctx, cli, r, res), need
         return self._rules(ctx, cli, r, cache, res), need
@@ -330,6 +294,18 @@ class KicadEngine(Engine):
 
     def _rules(self, ctx, cli, r, cache, res):
         p = ctx.project
+        relaxed, has_pro = rules_of(p, "schematic" if r.kind == "erc.clean" else "board")
+        if not cli.tables:
+            return not_verified([r], self.name, Status.UNSUPPORTED, "KiCad's stock library tables were not found beside kicad-cli, so every library "
+                                "check would report nonsense")[0]
+        if r.kind.startswith("drc.") and os.path.exists(os.path.splitext(p.artifact("board"))[0] + ".kicad_dru"):
+            probe = cache.get("probe") or cache.setdefault("probe", cli.drc(p.artifact("board"), extra_rules=PROBE_RULE))
+            bad = self._output(r, probe)
+            if bad:
+                return bad
+            if not any(PROBE_NAME in json.dumps(v) for v in probe.data["violations"]):
+                return not_verified([r], self.name, Status.UNSUPPORTED, "KiCad does not apply the custom rules in the .kicad_dru file: a rule added to a "
+                                    "copy of it that must report something reported nothing (one bad rule silently disables the file)")[0]
         if r.kind == "erc.clean":
             out = cache.get("erc") or cache.setdefault("erc", cli.erc(p.artifact("schematic")))
         else:
@@ -363,7 +339,7 @@ class KicadEngine(Engine):
         for v in vs:
             f = _finding(group, v)
             res.findings.append(f)
-            w = next((i for i, x in enumerate(waivers) if x["type"] == v["type"] and x.get("match", "") in f.message), None)
+            w = next((i for i, x in enumerate(waivers) if x["type"] == v["type"] and x["match"] in f.message), None)
             if w is not None:
                 used.add(w)
                 waived += 1
@@ -371,7 +347,8 @@ class KicadEngine(Engine):
                 continue
             if v.get("excluded"):
                 excluded += 1      # an exclusion in the design file is not an independent waiver, so it still counts
-            if order.get(v.get("severity"), 2) >= least:
+            # the project can lower a severity, so KiCad's default counts if it is higher
+            if max(order.get(v.get("severity"), 2), order[default_severity(group, v["type"])]) >= least:
                 counted.append(f)
         caveats = []
         if waived:
@@ -381,12 +358,21 @@ class KicadEngine(Engine):
                 caveats.append(f"waiver for {x['type']} matched nothing")
         if excluded:
             caveats.append(f"{excluded} finding(s) are excluded in the design file; they were counted")
-        off = sorted({str(i.get("key")) for i in d["ignored_checks"] if isinstance(i, dict)} - DEFAULT_IGNORED
+        off = sorted({str(i.get("key")) for i in d["ignored_checks"] if isinstance(i, dict)} - IGNORED
                      - set(r.params.get("accept_ignored") or []))
         scope = {"ignored_checks": sorted(str(i.get("key")) for i in d["ignored_checks"] if isinstance(i, dict)), "findings": len(vs)}
         if counted:
             why = f"{len(counted)} finding(s); first: {counted[0].message}"
             return RequirementResult(r.id, Verdict.FAIL, why, self.name, Validity.VALID, Status.COMPLETED, scope=scope, caveats=caveats)
+        lenient = [t for what, t in relaxed if what in ("pin_map", "custom")]
+        caveats += [f"the project file is more lenient than KiCad's default: {t}" for what, t in relaxed if what == "rule"]
+        if lenient and not r.params.get("accept_relaxed"):
+            return RequirementResult(r.id, Verdict.INDETERMINATE, f"nothing found, but: {'; '.join(lenient)} (accept_relaxed: true if that is intended)",
+                                     self.name, Validity.INCOMPLETE, Status.COMPLETED, scope=scope, caveats=caveats)
+        if not has_pro and r.params.get("default_rules") != "accept":
+            return RequirementResult(r.id, Verdict.INDETERMINATE, "nothing found, but there is no .kicad_pro beside the file, so only KiCad's default rules "
+                                     "were applied (default_rules: accept if that is intended)", self.name, Validity.INCOMPLETE, Status.COMPLETED,
+                                     scope=scope, caveats=caveats)
         if off:
             return RequirementResult(r.id, Verdict.INDETERMINATE, f"nothing found, but the project switches off: {', '.join(off)}",
                                      self.name, Validity.INCOMPLETE, Status.COMPLETED, scope=scope, caveats=caveats)
@@ -413,7 +399,11 @@ class KicadEngine(Engine):
         old = netlist_facts(decode_input(read_input(stored_path), stored_path, "netlist"))
         if not new:
             return not_verified([r], self.name, Status.MALFORMED, "the fresh netlist export is empty")[0]
-        diffs = [(f"{k} {n}", f"{'component' if k == 'comp' else 'net'} {n} {w}") for k, n, w in compare_facts(old, new)]
+        diffs = [(f"{k} {n}", f"{'component' if k == 'comp' else k} {n} {w}") for k, n, w in compare_facts(old, new)]
+        mine, theirs = (_tool_of(read_input(x)) for x in (out.path, stored_path))
+        if diffs and mine != theirs:
+            return RequirementResult(r.id, Verdict.INDETERMINATE, f"differs from a fresh export, but was written by {theirs or 'an unknown program'}, not {mine}; "
+                                     f"first difference: {diffs[0][1]}", self.name, Validity.NONE, Status.COMPLETED)
         return self._verdict(r, res, "netlist_stale", diffs, "the stored netlist equals a fresh export of the schematic")
 
     def _table(self, r, res, stored, fresh, kind, label):
@@ -485,6 +475,7 @@ class KicadEngine(Engine):
         for key, files in sorted(stored.items()):
             if key not in fresh:
                 if key.startswith("."):
+                    unknown += [f[0] for f in files[1:]]
                     unknown.append(files[0][0])
                 else:
                     diffs.append((key, f"{files[0][0]} ({key}) is not produced by a fresh export"))
@@ -495,17 +486,25 @@ class KicadEngine(Engine):
                     diffs.append((key, f"{name} ({key}) differs from a fresh export of the board"))
             if len(files) > len(fresh[key]):
                 diffs.append((key, f"{key} appears {len(files)} times, a fresh export has {len(fresh[key])}"))
+        for d_ in {p.artifact("gerbers"), drill or p.artifact("gerbers")}:
+            if d_ and os.path.isdir(d_):
+                unknown += [x + "/" for x in sorted(os.listdir(d_)) if not x.startswith(".") and os.path.isdir(os.path.join(d_, x))]
         ipc = p.artifact("ipc356")
         if ipc and os.path.exists(ipc):
             f = cli.ipc356(p.artifact("board"))
             bad = self._output(r, f)
             if bad:
                 return bad
+            if ipc_records(read_input(f.path))[-1:] != ["999"]:
+                return not_verified([r], self.name, Status.MALFORMED, "the fresh IPC-D-356 export is cut off")[0]
             compared += 1
             if ipc_records(read_input(ipc)) != ipc_records(read_input(f.path)):
                 diffs.append(("ipc356", f"{os.path.basename(ipc)} differs from a fresh export of the board"))
-        if compared == 0:
-            return not_verified([r], self.name, Status.UNSUPPORTED, "no stored fabrication file could be compared")[0]
+        if not any(k for k in stored if k != "job" and k in fresh):
+            return not_verified([r], self.name, Status.UNSUPPORTED, "no stored Gerber or drill file could be compared")[0]
+        if unknown and not diffs:
+            return RequirementResult(r.id, Verdict.INDETERMINATE, f"not everything could be compared with a fresh export: {', '.join(unknown[:5])}",
+                                     self.name, Validity.INCOMPLETE, Status.COMPLETED)
         if diffs and other:
             return RequirementResult(r.id, Verdict.INDETERMINATE, f"differs from a fresh export, but was made by {other[0]}, not KiCad {version}",
                                      self.name, Validity.NONE, Status.COMPLETED)
@@ -515,6 +514,4 @@ class KicadEngine(Engine):
         out = self._verdict(r, res, "fabrication_stale", diffs, f"{compared} fabrication file(s) equal a fresh export of the board")
         out.scope = {"inputs": ["gerbers", "board"] + (["drill"] if d is not None else []) + (["ipc356"] if ipc and os.path.exists(ipc) else []), "files_compared": compared}
         out.caveats.append("only the files present were compared; which files are required is a separate requirement (mfg.fab_files)")
-        if unknown:
-            out.caveats.append(f"not compared (unknown type): {', '.join(unknown[:5])}")
         return out

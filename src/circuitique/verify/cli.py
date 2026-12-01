@@ -6,7 +6,7 @@ import os
 
 from ..model import LoadError, decode_input, read_input
 from ..report import write_json
-from .evidence import assess, code_digest, recompute_id, snapshot
+from .evidence import assess, code_digest, recompute_id, report_digest, snapshot
 from .project import load_project
 from .quantity import show
 from .registry import all_engines
@@ -49,6 +49,8 @@ def report_text(rep: dict) -> str:
         lines += [f"    {f['engine']}: [{f['kind']}] {f['message']}" for f in rep["findings"][:40]]
         if len(rep["findings"]) > 40:
             lines.append(f"    ... {len(rep['findings']) - 40} more in the JSON report")
+    for n in rep.get("notes", []):
+        lines.append(f"  warning: {n}")
     for w in rep["lineage_warnings"]:
         lines.append(f"  warning: {w}")
     for role in rep["missing_artifacts"]:
@@ -64,6 +66,25 @@ def _guard_outputs(project, outputs) -> None:
     from ..cli import _refuse_output_over_input
     inputs = [p for p in [project.path, project.intent_path, *project.artifacts.values()] if p and os.path.exists(p)]
     _refuse_output_over_input([o for o in outputs if o], inputs)
+    for o in outputs:
+        if o and os.path.exists(o) and not previous_output(o):
+            raise LoadError(f"refusing to overwrite {o}: it exists and is not a report written by Circuitique")
+
+
+def previous_output(path: str) -> bool:
+    """Whether an existing file is (or is plainly) an earlier Circuitique report, so it may be written over."""
+    if not os.path.isfile(path):
+        return False
+    data = read_input(path)
+    if not data:
+        return True
+    if data[:64].lstrip().lower().startswith(b"<!doctype html"):
+        return b"Verification report" in data[:200000] and b"Circuitique" in data[:400000]
+    try:
+        d = json.loads(data)
+    except ValueError:
+        return False
+    return isinstance(d, dict) and d.get("tool") == "circuitique"
 
 
 def cmd_verify(args) -> int:
@@ -100,6 +121,8 @@ def load_report(path: str) -> dict:
         raise LoadError(f"report {path}: invalid JSON: {e}") from e
     if not isinstance(rep, dict) or rep.get("tool") != "circuitique" or "requirements" not in rep or "engines" not in rep:
         raise LoadError(f"report {path}: not a Circuitique verification report")
+    if report_digest(rep) != rep.get("digest"):
+        raise LoadError(f"report {path}: its contents do not match its digest; it was edited or damaged, so it proves nothing")
     return rep
 
 
@@ -111,10 +134,13 @@ def status_of(project, rep: dict) -> list:
         ev = e.get("evidence") or {}
         reqs = [r["id"] for r in rep["requirements"] if r.get("engine") == e["engine"]]
         cap = caps.get(e["engine"])
-        validity, why = assess(project, ev, cap.version if cap else None, snap, code)
+        validity, why = assess(project, ev, cap.version if cap else None, snap, code, cap)
         if recompute_id(ev) != ev.get("id"):
             validity, why = type(validity).STALE, ["the evidence record does not match its own identity", *why]
         out.append({"engine": e["engine"], "status": e["status"], "validity": validity.value, "reasons": why, "requirements": reqs})
+    nobody = [r["id"] for r in rep["requirements"] if not r.get("engine")]
+    if nobody:
+        out.append({"engine": "-", "status": "not_run", "validity": "none", "reasons": ["no engine evaluated it"], "requirements": nobody})
     known = {r["id"] for r in rep["requirements"]}
     new = [r.id for r in project.intent.requirements if r.id not in known]
     if new:

@@ -295,6 +295,11 @@ def test_run_process_outcomes():
 
 def test_cli_verify_and_status(proj, capsys):
     rep = proj / "r.json"
+    # the schematic is named and nothing shows that the netlist was exported from it: everything passes, the run does not
+    assert main(["verify", str(proj / "project.yaml")]) == 3
+    assert "nothing established" in capsys.readouterr().out
+    p = proj / "project.yaml"
+    p.write_text(p.read_text().replace(", schematic: opamp_buffer.kicad_sch", ""))
     assert main(["verify", str(proj / "project.yaml"), "--json", str(rep)]) == 0
     assert "Result: PASS" in capsys.readouterr().out
     assert main(["status", str(proj / "project.yaml"), str(rep)]) == 0
@@ -329,3 +334,110 @@ def test_status_lists_requirements_added_since(proj, capsys):
     (proj / "intent.yaml").write_text(INTENT + "  - {id: NEW, kind: structure.netlist}\n")
     assert main(["status", str(proj / "project.yaml"), str(rep)]) == 1
     assert "run again: NEW" in capsys.readouterr().out
+
+
+# ---- found by independent review
+
+def test_requirements_changed_after_loading_are_not_judged_with_old_limits(proj):
+    p = load_project(str(proj / "project.yaml"))
+    (proj / "intent.yaml").write_text(INTENT + "# changed\n")
+    with pytest.raises(LoadError, match="changed after it was read"):
+        run_project(p)
+
+
+@pytest.mark.parametrize("extra", ["compare_net_names: true", "scenario: s"])
+def test_structural_requirements_take_no_parameters(proj, extra):
+    (proj / "intent.yaml").write_text(f"circuitique_intent: 1\nscenarios: {{s: {{}}}}\nrequirements: [{{id: A, kind: structure.netlist, {extra}}}]\n")
+    assert only(run_project(load_project(str(proj / "project.yaml"))))["verdict"] == "not_verified"
+
+
+def test_not_fitted_part_is_a_difference_unless_declared(proj):
+    net = proj / "opamp_buffer.net"
+    s = net.read_text()
+    at = s.index('(ref "C4")')
+    end = s.index("\n", s.index('(value "100nF")', at))
+    net.write_text(s[:end] + '\n\t\t\t(property (name "dnp"))' + s[end:])
+    rep = run_project(load_project(str(proj / "project.yaml")))
+    assert only(rep, "S1")["verdict"] == "fail" and "C4" in only(rep, "S1")["reason"]
+    (proj / "intent.yaml").write_text(INTENT + "manufacturing: {parts: {'R1,C4': {populated: false, source: x}}}\n")
+    assert only(run_project(load_project(str(proj / "project.yaml"))), "S1")["verdict"] == "pass"
+
+
+def test_nothing_compared_is_not_a_pass(proj):
+    s = proj / "spec.yaml"
+    s.write_text(s.read_text() + "\noptions: {ignore_pins: ['*']}\n")
+    assert only(run_project(load_project(str(proj / "project.yaml"))), "S1")["verdict"] == "indeterminate"
+
+
+def test_structural_difference_without_a_requirement_prevents_a_pass(proj):
+    (proj / "intent.yaml").write_text("circuitique_intent: 1\nrequirements: [{id: A, kind: fake.x}]\n")
+    p = load_project(str(proj / "project.yaml"))
+    from circuitique.verify.engines.structural import StructuralEngine
+    assert run_project(p, engines=[StructuralEngine(), Fake([res()])])["outcome"] == "pass"
+    (proj / "opamp_buffer.net").write_text((proj / "opamp_buffer.net").read_text().replace('"10k"', '"100k"'))
+    rep = run_project(p, engines=[StructuralEngine(), Fake([res()])])
+    assert rep["outcome"] == "incomplete" and "R1 value" in rep["notes"][0]
+
+
+def test_not_applicable_needs_a_completed_job(proj):
+    rep = run_project(fake_project(proj), engines=[Fake([res(Verdict.NOT_APPLICABLE, status=Status.FAILED)])])
+    assert only(rep)["verdict"] == "not_verified"
+
+
+@pytest.mark.parametrize("bad", ["pass", None])
+def test_a_verdict_of_the_wrong_type_is_not_accepted(proj, bad):
+    r = res()
+    r.verdict = bad
+    assert only(run_project(fake_project(proj), engines=[Fake([r])]))["verdict"] == "not_verified"
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: d["requirements"][0].update(verdict="fail"), lambda d: d["engines"].clear(), lambda d: d.update(outcome="fail"),
+    lambda d: d["requirements"][0]["scope"].update(x=1), lambda d: d.pop("digest"),
+])
+def test_an_edited_report_is_refused(proj, capsys, change):
+    rep = proj / "r.json"
+    main(["verify", str(proj / "project.yaml"), "--json", str(rep)])
+    assert main(["status", str(proj / "project.yaml"), str(rep)]) == 0
+    d = json.loads(rep.read_text())
+    change(d)
+    rep.write_text(json.dumps(d))
+    assert main(["status", str(proj / "project.yaml"), str(rep)]) == 2
+    assert "digest" in capsys.readouterr().err
+
+
+def test_reports_do_not_overwrite_other_files(proj, capsys):
+    (proj / "m.lib").write_text(".model D D\n")
+    (proj / "notes.html").write_text("<!doctype html><p>mine")
+    for out in ("m.lib", "notes.html", "opamp_buffer.kicad_pcb"):
+        for opt in ("--json", "--html"):
+            assert main(["verify", str(proj / "project.yaml"), opt, str(proj / out)]) == 2
+    assert (proj / "m.lib").read_text() == ".model D D\n"
+    for _ in range(2):      # but a report may be written again
+        assert main(["verify", str(proj / "project.yaml"), "--json", str(proj / "r.json"), "--html", str(proj / "r.html")]) == 3
+
+
+def test_rule_files_and_libraries_beside_the_design_are_part_of_the_evidence(proj):
+    p = load_project(str(proj / "project.yaml"))
+    ev = run_project(p)["engines"][0]["evidence"]
+    for name in ("opamp_buffer.kicad_dru", "opamp_buffer.kicad_pro", "sym-lib-table", "fp-lib-table"):
+        assert assess(p, ev, ev["engine_version"])[0] is Validity.VALID
+        (proj / name).write_text("x")
+        v, why = assess(p, ev, ev["engine_version"])
+        assert v is Validity.STALE and any(name in w for w in why)
+        (proj / name).unlink()
+
+
+def test_a_swapped_program_makes_evidence_stale(proj):
+    exe = proj / "tool"
+    exe.write_text("1")
+
+    class External(Fake):
+        def probe(self, project=None):
+            return Capability("fake", True, "1", str(exe), "external", self.kinds)
+    e = External([res()])
+    p = fake_project(proj)
+    ev = run_project(p, engines=[e])["engines"][0]["evidence"]
+    assert assess(p, ev, "1", cap=e.probe())[0] is Validity.VALID
+    exe.write_text("2")
+    assert "program file changed" in assess(p, ev, "1", cap=e.probe())[1][0]
