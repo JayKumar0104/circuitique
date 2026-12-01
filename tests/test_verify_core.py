@@ -206,6 +206,18 @@ def test_lineage():
     assert lineage("spec") == ["spec"]
 
 
+def test_schematic_hash_covers_subsheets(tmp_path):
+    from circuitique.verify.project import hash_artifact
+    top, sub = tmp_path / "a.kicad_sch", tmp_path / "s" / "b.kicad_sch"
+    sub.parent.mkdir()
+    top.write_text('(kicad_sch (sheet (property "Sheetname" "x") (property "Sheetfile" "s/b.kicad_sch")))')
+    h0 = hash_artifact("schematic", str(top))
+    sub.write_text('(kicad_sch (sheet (property "Sheetfile" "../a.kicad_sch")))')      # a cycle must end
+    h1 = hash_artifact("schematic", str(top))
+    sub.write_text("(kicad_sch)")
+    assert len({h0, h1, hash_artifact("schematic", str(top))}) == 3
+
+
 # ---- project and intent loading
 
 @pytest.mark.parametrize("text, msg", [

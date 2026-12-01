@@ -112,10 +112,11 @@ def outcome(results) -> str:
 
 
 def run_project(project: Project, *, engines=None, only=None, timeout: float = 60.0, cancel: threading.Event | None = None,
-                progress=None) -> dict:
+                progress=None, workdir: str | None = None) -> dict:
     """Run every engine that has requirements (or that ``only`` names) and return the report as plain data.
 
-    ``only`` is a collection of engine names; requirements of engines left out are reported as not run, never dropped."""
+    ``only`` is a collection of engine names; requirements of engines left out are reported as not run, never dropped.
+    Scratch files go below ``workdir`` if given, else below the system's temporary directory."""
     engines = all_engines() if engines is None else engines
     table = engines_by_kind(engines)
     t0 = time.monotonic()
@@ -131,7 +132,7 @@ def run_project(project: Project, *, engines=None, only=None, timeout: float = 6
             all_results[req.id] = RequirementResult(req.id, Verdict.NOT_VERIFIED, f"no engine evaluates requirement kind {req.kind!r}")
         else:
             assigned.setdefault(e.name, []).append(req)
-    with tempfile.TemporaryDirectory(prefix="circuitique-") as work:
+    with tempfile.TemporaryDirectory(prefix="circuitique-", dir=workdir) as work:
         ctx = Context(project, workdir=work, timeout=timeout, cancel=cancel or threading.Event())
         _load_design(ctx)
         for e in engines:

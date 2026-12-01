@@ -204,6 +204,34 @@ def hash_path(path: str) -> str | None:
     return hashlib.sha256(read_input(path)).hexdigest()
 
 
+_SHEET = re.compile(r'\(property\s+"Sheet ?file"\s+"((?:[^"\\]|\\.)*)"')
+
+
+def sheet_files(path: str) -> list:
+    """The sub-sheet files of a schematic, recursively, as existing paths in a fixed order."""
+    out, todo, seen = [], [path], set()
+    while todo:
+        cur = todo.pop(0)
+        real = os.path.realpath(cur)
+        if real in seen or not os.path.isfile(cur):
+            continue
+        seen.add(real)
+        if cur != path:
+            out.append(cur)
+        for name in _SHEET.findall(read_input(cur).decode("utf-8", "replace")):
+            todo.append(os.path.join(os.path.dirname(cur), re.sub(r"\\(.)", r"\1", name)))
+    return out
+
+
+def hash_artifact(role: str, path: str) -> str | None:
+    """As ``hash_path``; a schematic's hash covers its sub-sheets too."""
+    h = hash_path(path)
+    subs = sheet_files(path) if role == "schematic" and h is not None and os.path.isfile(path) else []
+    if not subs:
+        return h
+    return hashlib.sha256("\n".join([h, *(f"{os.path.relpath(s, os.path.dirname(path))} {hash_path(s)}" for s in subs)]).encode()).hexdigest()
+
+
 def lineage(role: str) -> list:
     """The role and every artifact it is derived from."""
     out = []

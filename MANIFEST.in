@@ -4,3 +4,4 @@ graft tests
 graft examples
 graft tools
 global-exclude __pycache__ *.py[cod] *.kicad_prl
+recursive-include src/circuitique/verify/gui/static *

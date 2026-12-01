@@ -277,7 +277,7 @@ class KicadEngine(Engine):
             except (LoadError, ParseError) as e:
                 one, read = not_verified([r], self.name, Status.UNSUPPORTED, str(e))[0], []
             one.scope.setdefault("inputs", sorted(read))
-            inputs |= set(read)
+            inputs |= set(read) | set(one.scope["inputs"])
             res.results.append(one)
         # .kicad_pro carries the rules and is not always named as an artifact of its own
         for role in ("board", "schematic"):
@@ -417,6 +417,8 @@ class KicadEngine(Engine):
         return self._verdict(r, res, "netlist_stale", diffs, "the stored netlist equals a fresh export of the schematic")
 
     def _table(self, r, res, stored, fresh, kind, label):
+        if not read_input(fresh).endswith(b"\n"):
+            return not_verified([r], self.name, Status.MALFORMED, f"the fresh {label} export is cut off")[0]
         a, b = rows_of(stored), rows_of(fresh)
         if len(b) < 2:
             return not_verified([r], self.name, Status.MALFORMED, f"the fresh {label} export has no rows")[0]
@@ -474,6 +476,9 @@ class KicadEngine(Engine):
         for s in sources:
             for k, v in read_fab(s).items():
                 fresh.setdefault(k, []).extend(v)
+        cut = [f[0] for k, v in fresh.items() for f in v if k != "job" and (not f[2] or f[2][-1].strip() not in ("M02*", "M30"))]
+        if cut:
+            return not_verified([r], self.name, Status.MALFORMED, f"the fresh export is cut off: {', '.join(sorted(cut)[:3])}")[0]
         version = (kicad_cli.version(cli.exe) or "").split("-")[0]
         other = sorted({gen for v in stored.values() for _, gen, _ in v if gen and not _same_version(gen, version)})
         diffs, compared, unknown = [], 0, []

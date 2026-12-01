@@ -15,7 +15,7 @@ from .. import __version__
 from ..model import LoadError, read_input
 from ..provenance import utc_now
 from .model import Capability, EngineResult, Validity, plain
-from .project import Project, hash_path, lineage
+from .project import Project, hash_artifact, hash_path, lineage
 
 
 def code_digest() -> str:
@@ -34,7 +34,7 @@ def code_digest() -> str:
 def snapshot(project: Project) -> dict:
     """Hashes of every file the project names. A missing file is recorded as None."""
     return {
-        "artifacts": {role: hash_path(p) for role, p in sorted(project.artifacts.items())},
+        "artifacts": {role: hash_artifact(role, p) for role, p in sorted(project.artifacts.items())},
         "intent": hash_path(project.intent_path) if project.intent_path else None,
         "project": hash_path(project.path) if project.path else None,
     }

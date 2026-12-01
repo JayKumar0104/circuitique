@@ -178,6 +178,10 @@ def build_parser() -> argparse.ArgumentParser:
     h.set_defaults(func=cmd_hash)
     from .verify.cli import add_commands
     add_commands(sub)
+    from .verify.coverage import add_coverage_command
+    add_coverage_command(sub)
+    from .verify.gui.server import add_gui_command
+    add_gui_command(sub)
     return ap
 
 
