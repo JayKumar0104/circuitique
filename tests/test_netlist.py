@@ -2,8 +2,8 @@ import os
 
 import pytest
 
-from circuitverify.model import LoadError, norm_net
-from circuitverify.netlist import load_netlist, parse_netlist
+from circuitique.model import LoadError, norm_net
+from circuitique.netlist import load_netlist, parse_netlist
 from helpers import make_net
 
 EXAMPLE = os.path.join(os.path.dirname(__file__), "..", "examples", "opamp_buffer")
@@ -225,7 +225,7 @@ def test_review4_quoted_or_unknown_netlist_records_rejected(txt):
 
 def test_review4_quoted_node_record_exits_2_end_to_end(tmp_path, capsys):
     """Codex review 4: appending ("node" (ref "U1") (pin "2")) inside net A must exit 2, never PASS."""
-    from circuitverify.cli import main
+    from circuitique.cli import main
     s = tmp_path / "s.yaml"
     s.write_text("nets:\n  A: [U1.1]\n")
     n = tmp_path / "n.net"

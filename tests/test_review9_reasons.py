@@ -2,12 +2,12 @@
 report, the JSON report and the summary."""
 import json
 
-from circuitverify.cli import main
-from circuitverify.mutate import _ADD_PREFIXES, _ADD_SUFFIXES, run_mutation, summarise
-from circuitverify.netlist import parse_netlist
-from circuitverify.pcb import parse_pcb
-from circuitverify.report import mutate_report, mutate_text
-from circuitverify.spec import parse_spec
+from circuitique.cli import main
+from circuitique.mutate import _ADD_PREFIXES, _ADD_SUFFIXES, run_mutation, summarise
+from circuitique.netlist import parse_netlist
+from circuitique.pcb import parse_pcb
+from circuitique.report import mutate_report, mutate_text
+from circuitique.spec import parse_spec
 
 PCB_HEAD = '(kicad_pcb (version 20260206) (generator "pcbnew") '
 

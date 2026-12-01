@@ -21,5 +21,6 @@ jobs:
       - name: Quick start on the example
         run: |
           cd examples/opamp_buffer
-          circuitverify check spec.yaml opamp_buffer.net --pcb opamp_buffer.kicad_pcb
-          circuitverify mutate spec.yaml opamp_buffer.net --pcb opamp_buffer.kicad_pcb
+          circuitique check spec.yaml opamp_buffer.net --pcb opamp_buffer.kicad_pcb
+          circuitique mutate spec.yaml opamp_buffer.net --pcb opamp_buffer.kicad_pcb
+          circuitique hash spec.yaml opamp_buffer.net opamp_buffer.kicad_pcb

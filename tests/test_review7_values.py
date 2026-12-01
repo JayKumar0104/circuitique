@@ -1,12 +1,12 @@
 """Review 7 (A): non-quantity values are exact text; the quantity whitespace rule is explicit."""
 import pytest
 
-from circuitverify.check import check_design
-from circuitverify.cli import main
-from circuitverify.mutate import change_value
-from circuitverify.netlist import parse_netlist
-from circuitverify.spec import parse_spec
-from circuitverify.values import normalise_quantity, values_equal
+from circuitique.check import check_design
+from circuitique.cli import main
+from circuitique.mutate import change_value
+from circuitique.netlist import parse_netlist
+from circuitique.spec import parse_spec
+from circuitique.values import normalise_quantity, values_equal
 
 
 #---------------------------------------------------------------- A: exact-text values
@@ -86,7 +86,7 @@ def test_review7_a_reported_case_fails(tmp_path):
     assert main(["check", str(spec), str(net)]) == 1
     spec.write_text('parts: {U1: {value: "ACME-01"}}\nnets: {A: [U1.1]}\n', encoding="utf-8")
     assert main(["check", str(spec), str(net)]) == 0
-    # A plain YAML scalar is stripped by YAML itself (YAML decoding, before CircuitVerify sees it).
+    # A plain YAML scalar is stripped by YAML itself (YAML decoding, before Circuitique sees it).
     spec.write_text("parts: {U1: {value: ACME-01   }}\nnets: {A: [U1.1]}\n", encoding="utf-8")
     assert main(["check", str(spec), str(net)]) == 0
 

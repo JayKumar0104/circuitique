@@ -3,14 +3,14 @@ import copy
 
 import pytest
 
-from circuitverify.check import check_board, check_design
-from circuitverify.model import LibPart, LibPin, norm_net
-from circuitverify.values import values_equal
-from circuitverify.mutate import (BOARD_OPERATORS, NETLIST_OPERATORS, change_value, evaluate, generate, run_mutation,
+from circuitique.check import check_board, check_design
+from circuitique.model import LibPart, LibPin, norm_net
+from circuitique.values import values_equal
+from circuitique.mutate import (BOARD_OPERATORS, NETLIST_OPERATORS, change_value, evaluate, generate, run_mutation,
                                   summarise)
-from circuitverify.netlist import parse_netlist
-from circuitverify.pcb import parse_pcb
-from circuitverify.spec import parse_spec
+from circuitique.netlist import parse_netlist
+from circuitique.pcb import parse_pcb
+from circuitique.spec import parse_spec
 from helpers import make_net, make_pcb
 from test_check import FP, NETS, PARTS, SPEC
 
@@ -248,14 +248,14 @@ def test_an_empty_spec_check_would_miss_everything():
 
 @pytest.mark.parametrize("old", ["10k", "100nF", "4.7k", "1", "MCP6001R", "X", "0.5"])
 def test_change_value_always_differs(old):
-    from circuitverify.values import values_equal
+    from circuitique.values import values_equal
     assert not values_equal(change_value(old), old)
 
 
 # ---- Review A6: every operator produces exactly the fault it reports
 
-from circuitverify.mutate import board_skipped  # noqa: E402
-from circuitverify.values import parse_value  # noqa: E402
+from circuitique.mutate import board_skipped  # noqa: E402
+from circuitique.values import parse_value  # noqa: E402
 
 
 def _small(extra_nets=None, extra_parts=None):
@@ -394,7 +394,7 @@ def test_partition_preserving_swap_on_a_multi_pin_part_is_genuine():
 
 
 def test_unchanged_model_is_invalid():
-    from circuitverify.mutate import Mutant, classify_mutant
+    from circuitique.mutate import Mutant, classify_mutant
     assert classify_mutant(NL, BD, Mutant("x", "pin_swap", "no-op", design=NL.clone()))[0] == "invalid"
     assert classify_mutant(NL, BD, Mutant("x", "pad_swap", "no-op", board=BD.clone()))[0] == "invalid"
 
@@ -415,7 +415,7 @@ def test_meaningful_score_excludes_equivalent_and_lists_them_by_name():
     assert all(e["id"].startswith(("pin_swap", "pad_swap")) for e in s["equivalent"])
     assert len(s["trivially_detected"]) == s["per_operator"]["part_added"]["total"]
     assert {e["id"] for e in s["equivalent_flagged"]} | {e["id"] for e in s["equivalent_not_flagged"]} == {e["id"] for e in s["equivalent"]}
-    text = __import__("circuitverify.report", fromlist=["x"]).mutate_text(
+    text = __import__("circuitique.report", fromlist=["x"]).mutate_text(
         {"tool_version": "t", "identity": {"tool_version": "t", "created_utc": "u", "files": []}, "baseline": "PASS", "seed": 0,
          "cap_per_operator": 1000, "summary": s, "undetected": [],
          "scope": "scope"})
@@ -425,7 +425,7 @@ def test_meaningful_score_excludes_equivalent_and_lists_them_by_name():
 # ---- Review B3: sampling does not depend on the Python version
 
 def test_rng_known_answers_are_fixed_by_this_code():
-    from circuitverify.mutate import Rng
+    from circuitique.mutate import Rng
     r = Rng(0)
     assert [r.below(1000) for _ in range(6)] == [918, 412, 87, 593, 148, 861]
     assert Rng(1).sample(range(10), 4) == [3, 4, 7, 6]
@@ -433,7 +433,7 @@ def test_rng_known_answers_are_fixed_by_this_code():
 
 
 def test_rng_sample_is_distinct_and_uniform_enough():
-    from circuitverify.mutate import Rng
+    from circuitique.mutate import Rng
     r = Rng(3)
     for _ in range(50):
         s = r.sample(range(20), 7)
@@ -454,8 +454,8 @@ def test_example_mutant_list_is_identical_on_every_python(seed, cap, total, dige
     """Golden hash of the generated mutant ids and descriptions; any Python version must reproduce it."""
     import hashlib
     import os
-    from circuitverify.netlist import load_netlist
-    from circuitverify.pcb import load_pcb
+    from circuitique.netlist import load_netlist
+    from circuitique.pcb import load_pcb
     ex = os.path.join(os.path.dirname(__file__), "..", "examples", "opamp_buffer")
     ms = generate(load_netlist(os.path.join(ex, "opamp_buffer.net")), load_pcb(os.path.join(ex, "opamp_buffer.kicad_pcb")), seed, cap)
     assert len(ms) == total
@@ -540,7 +540,7 @@ def test_polarised_capacitor_swap_is_genuine():
 
 # ---- Class 4: mutation validity, unit preservation, zero/ceiling values, re-parsing every operator
 
-from circuitverify.values import normalise_quantity, parse_quantity  # noqa: E402
+from circuitique.values import normalise_quantity, parse_quantity  # noqa: E402
 from helpers import serialize_board, serialize_design  # noqa: E402
 
 
@@ -593,8 +593,8 @@ def test_every_operator_output_reparses_cleanly_to_identical_model(mutants):
 
 def test_example_mutants_all_reparse_cleanly():
     import os
-    from circuitverify.netlist import load_netlist
-    from circuitverify.pcb import load_pcb
+    from circuitique.netlist import load_netlist
+    from circuitique.pcb import load_pcb
     ex = os.path.join(os.path.dirname(__file__), "..", "examples", "opamp_buffer")
     d = load_netlist(os.path.join(ex, "opamp_buffer.net"))
     b = load_pcb(os.path.join(ex, "opamp_buffer.kicad_pcb"))
@@ -1041,7 +1041,7 @@ def test_review4_board_two_pad_shared_unconnected_divergent_mutants_marked_inval
 
 
 def test_review4_divergent_mutant_classified_invalid_and_excluded_from_score():
-    from circuitverify.mutate import Mutant, classify_mutant
+    from circuitique.mutate import Mutant, classify_mutant
     d = parse_netlist(make_net({"U1": ("IC", "")}, {"A": [("U1", "1"), ("U1", "2")], "B": [("U1", "3"), ("U1", "4")]}))
     # Construct a broken pin_open mutant that opens TWO pins instead of one
     bad = d.clone()
@@ -1196,7 +1196,7 @@ def test_review5_consistent_stock_device_entry_remains_equivalent():
 def test_review5_invalid_mutant_report_matches_json_for_shared_unconnected_case(tmp_path, capsys):
     """Codex review 5 defect 4: pad_net_cleared-001 on shared unconnected-x is applied & evaluated, never 'not applied'."""
     import json
-    from circuitverify.cli import main
+    from circuitique.cli import main
 
     s_path = tmp_path / "s.yaml"
     n_path = tmp_path / "n.net"
@@ -1231,8 +1231,8 @@ def test_review5_invalid_mutant_report_matches_json_for_shared_unconnected_case(
 
 
 def test_review5_report_text_matches_json_for_not_applied_applied_invalid_and_equivalent(monkeypatch):
-    from circuitverify import mutate as mod_mutate
-    from circuitverify.report import mutate_report, mutate_text
+    from circuitique import mutate as mod_mutate
+    from circuitique.report import mutate_report, mutate_text
 
     # 1) Not-applied invalid mutant (value_changed returns None) + equivalent (flagged) + equivalent (not flagged)
     d = parse_netlist(_full_two_pin_net(
@@ -1300,7 +1300,7 @@ def test_review5_report_text_matches_json_for_not_applied_applied_invalid_and_eq
     "0.001pF",                                    # exact 1e-15 floor with prefix & unit
 ])
 def test_review4_near_limit_quantity_mutations_stay_within_normaliser_limits(old):
-    from circuitverify.values import _MAX_TEXT_LEN, mutate_quantity
+    from circuitique.values import _MAX_TEXT_LEN, mutate_quantity
     q_old = normalise_quantity(old)
     assert q_old is not None, f"fixture {old!r} should parse as a valid quantity"
     new = mutate_quantity(old)
@@ -1313,7 +1313,7 @@ def test_review4_near_limit_quantity_mutations_stay_within_normaliser_limits(old
 
 
 def test_review4_64_char_rkm_value_changed_mutant_is_valid_quantity_end_to_end():
-    from circuitverify.values import _MAX_TEXT_LEN
+    from circuitique.values import _MAX_TEXT_LEN
     val64 = "4k" + "1" * 62
     assert len(val64) == _MAX_TEXT_LEN
     d = parse_netlist(make_net({"R1": (val64, "Resistor_SMD:R_0603_1608Metric")}, {"A": [("R1", "1")], "B": [("R1", "2")]}))
@@ -1327,7 +1327,7 @@ def test_review4_64_char_rkm_value_changed_mutant_is_valid_quantity_end_to_end()
 
 
 def test_review4_unmutable_quantity_is_marked_invalid(monkeypatch):
-    from circuitverify import mutate as mut_mod
+    from circuitique import mutate as mut_mod
     d = parse_netlist(make_net({"R1": ("10k", "")}, {"A": [("R1", "1")]}))
     monkeypatch.setattr(mut_mod, "mutate_quantity", lambda s: None)
     ms = [m for m in generate(d, None, seed=0, cap=100) if m.operator == "value_changed"]

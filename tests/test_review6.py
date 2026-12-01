@@ -3,13 +3,13 @@ import json
 
 import pytest
 
-from circuitverify.cli import main
-from circuitverify.model import LoadError
-from circuitverify.mutate import generate, run_mutation, summarise
-from circuitverify.netlist import parse_netlist
-from circuitverify.pcb import parse_pcb
-from circuitverify.report import mutate_report, mutate_text
-from circuitverify.spec import parse_spec
+from circuitique.cli import main
+from circuitique.model import LoadError
+from circuitique.mutate import generate, run_mutation, summarise
+from circuitique.netlist import parse_netlist
+from circuitique.pcb import parse_pcb
+from circuitique.report import mutate_report, mutate_text
+from circuitique.spec import parse_spec
 
 LIB_URI = "${KICAD10_SYMBOL_DIR}/Device.kicad_sym"
 

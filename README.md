@@ -1,12 +1,12 @@
-# CircuitVerify
+# Circuitique
 
-> **Read this first.** CircuitVerify provides **one form** of electrical design verification and **must not be your only verification source**. A passing result does **not** establish electrical functionality, component-rating adequacy, electrical safety, reliability or fabrication readiness. Its correctness depends on the accuracy and independence of the specification you give it. It complements, and does not replace, KiCad ERC / DRC, datasheet analysis, circuit simulation, independent engineering review and physical hardware validation. Mutation coverage applies only to the defined mutation suite and is not a universal defect-detection probability.
+> **Read this first.** Circuitique provides **one form** of electrical design verification and **must not be your only verification source**. A passing result does **not** establish electrical functionality, component-rating adequacy, electrical safety, reliability or fabrication readiness. Its correctness depends on the accuracy and independence of the specification you give it. It complements, and does not replace, KiCad ERC / DRC, datasheet analysis, circuit simulation, independent engineering review and physical hardware validation. Mutation coverage applies only to the defined mutation suite and is not a universal defect-detection probability.
 
-CircuitVerify is a small, pure-Python command-line tool for KiCad projects. It compares the connectivity of a design against a short specification that **you write independently of the design**, and it measures how good that comparison is by deliberately injecting faults into the design and counting how many are noticed.
+Circuitique is a small, pure-Python command-line tool for KiCad projects. It compares the connectivity of a design against a short specification that **you write independently of the design**, and it measures how good that comparison is by deliberately injecting faults into the design and counting how many are noticed.
 
 Status: **v0.1.0 — Experimental release.** Only the bundled example has been used with it.
 
-## What CircuitVerify does
+## What Circuitique does
 
 - **`check`**: compares an independently written YAML specification (parts with optional value and footprint; nets as lists of `REF.PIN`) with a KiCad netlist. It reports missing, extra and moved pins, merged and split nets, missing and extra parts, and value and footprint mismatches. Nets are compared as partitions of pins, so net names are optional (`--compare-net-names` makes them mandatory). With `--pcb` it also compares the net on every numbered pad of a `.kicad_pcb` with the netlist (schematic-to-board pad parity).
 - **`mutate`**: measures the checks themselves. It first confirms that the unmutated design passes, then injects deterministic single faults into an in-memory copy (nine netlist operators and, with `--pcb`, five board operators; see *Supported mutation types*), re-runs the same checks on each mutant and reports how many were detected and which were not. Each mutant is verified to make exactly the change its operator describes, then classified:
@@ -33,16 +33,16 @@ It does not simulate anything, check component ratings (voltage, current, power,
 - KiCad 8 and 9 netlists and boards are parsed the same way. The accepted record names at every level come from KiCad's own writers at 6.0.11, 7.0.11, 8.0.0, 8.0.9, 9.0.0, 9.0.9 and 10.0.8 ([docs/KICAD_RECORDS.md](docs/KICAD_RECORDS.md)); unknown records exit 2. Native KiCad 8 / 9 / 10 demo boards and QA netlists from the KiCad source tree were parsed locally for validation but are not committed, so the committed real-file tests are KiCad 10.0.8 only.
 - Specification: YAML, see [docs/METHODOLOGY.md](docs/METHODOLOGY.md).
 - Python 3.10 or newer; runtime dependency: PyYAML only (dev dependencies: pytest and Hypothesis). The final v0.1.0 suite was run locally on **Python 3.10.22, 3.11.18, and 3.13.9** (see [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)); Python 3.12 and 3.14 were not run on this pass, and the CI workflow has not been run on GitHub.
-- KiCad is needed only to export netlists. It is not needed to run CircuitVerify or the test suite, with one exception: an optional test, enabled with `CIRCUITVERIFY_TEST_KICAD=1`, re-exports the example netlist with `kicad-cli` (which must be on `PATH`) and checks that it matches the committed file. It is skipped otherwise, and it was skipped in the recorded runs.
+- KiCad is needed only to export netlists. It is not needed to run Circuitique or the test suite, with one exception: an optional test, enabled with `CIRCUITIQUE_TEST_KICAD=1`, re-exports the example netlist with `kicad-cli` (which must be on `PATH`) and checks that it matches the committed file. It is skipped otherwise, and it was skipped in the recorded runs.
 
 ## Installation and quick start
 
 ```sh
 pip install .            # from a clone of this repository; not published to PyPI
 cd examples/opamp_buffer
-circuitverify check  spec.yaml opamp_buffer.net --pcb opamp_buffer.kicad_pcb
-circuitverify mutate spec.yaml opamp_buffer.net --pcb opamp_buffer.kicad_pcb --seed 0
-circuitverify hash   spec.yaml opamp_buffer.net opamp_buffer.kicad_pcb -o identity.json
+circuitique check  spec.yaml opamp_buffer.net --pcb opamp_buffer.kicad_pcb
+circuitique mutate spec.yaml opamp_buffer.net --pcb opamp_buffer.kicad_pcb --seed 0
+circuitique hash   spec.yaml opamp_buffer.net opamp_buffer.kicad_pcb -o identity.json
 ```
 
 The first command should print `Result: PASS`. The second prints a table of mutants per operator, the score, and the mutants left out of it by name. On the bundled example no genuine mutant goes undetected; two value changes on connectors are listed as **ignored** because the specification deliberately states no connector values (see [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)). That is the tool working as intended: a fault the specification does not describe cannot be detected, and it is reported as out of scope rather than counted.
@@ -63,7 +63,7 @@ Mutants are generated deterministically from a seed (a version-independent SHA-2
 
 `examples/opamp_buffer/` is a new, tiny KiCad 10 project (about 11 parts: input connector, RC input filter, bias divider, op-amp buffer with decoupling, output connector). It contains the schematic, a placed (unrouted) board, the exported netlist, a written circuit description ([DESCRIPTION.md](examples/opamp_buffer/DESCRIPTION.md)) and a hand-written `spec.yaml`. `regenerate.sh` re-exports the netlist with `kicad-cli`; a test checks the committed files against `manifest.json` so CI does not need KiCad. **It is an example only: it was not simulated, built or validated as hardware.**
 
-**Example score and its limits.** On this example `circuitverify mutate` reports 233 / 233 genuine mutants detected (100 %), with 16 equivalent mutants (swapped pins / pads of two-terminal resistors and capacitors; all 16 are reported by the pin-specific comparison as moved pins, which is a correct pin-level difference but not an electrical fault, so they are not counted as detections) listed separately, and two **ignored** (out-of-scope) value changes on connectors whose values the specification does not state; those two were counted as undetected genuine mutants (233 / 235) before Review 7. The score is over in-scope mutants only, so read the ignored list beside it: it shows what the specification leaves unchecked. **Independence disclosure:** the description, the specification, the schematic and the board of this example were all produced in one AI-assisted session by the same author, so the specification is *not* independent of the design in the sense this tool requires; the score shows that the mechanics work, not that an independent specification would score this well. Parts of the score are by construction: `part_added` mutants are detected by the new reference alone, and the targets are a seeded sample.
+**Example score and its limits.** On this example `circuitique mutate` reports 233 / 233 genuine mutants detected (100 %), with 16 equivalent mutants (swapped pins / pads of two-terminal resistors and capacitors; all 16 are reported by the pin-specific comparison as moved pins, which is a correct pin-level difference but not an electrical fault, so they are not counted as detections) listed separately, and two **ignored** (out-of-scope) value changes on connectors whose values the specification does not state; those two were counted as undetected genuine mutants (233 / 235) before Review 7. The score is over in-scope mutants only, so read the ignored list beside it: it shows what the specification leaves unchecked. **Independence disclosure:** the description, the specification, the schematic and the board of this example were all produced in one AI-assisted session by the same author, so the specification is *not* independent of the design in the sense this tool requires; the score shows that the mechanics work, not that an independent specification would score this well. Parts of the score are by construction: `part_added` mutants are detected by the new reference alone, and the targets are a seeded sample.
 
 ## Demonstrated test coverage
 
@@ -77,7 +77,7 @@ See [docs/LIMITATIONS.md](docs/LIMITATIONS.md). In brief:
 - Component ratings are not checked. In the earlier project this tool grew out of, the three faults its netlist verifier missed were all capacitor voltage-rating changes ([docs/HISTORY.md](docs/HISTORY.md)).
 - Hierarchical sheets, buses and net-name conventions need care: only the leading `/` of a net name is normalised.
 - Only KiCad 10.0.8 files are in the committed tests; native KiCad 8 / 9 / 10 demo files were parsed locally only. Boards with duplicate footprint references (such as `REF**` logos) are rejected.
-- **Known polarity-classification limitation.** Whether a pin or pad swap is "equivalent" is decided from the polarity evidence in the metadata records CircuitVerify collects. Some accepted KiCad records are not consulted (for example netlist component classes, a polarity property with an empty value, board text boxes, or a library pin list that contradicts a two-pin part), so a polarised part marked only there can be classified equivalent. Its swaps are then left out of the score, which reads higher than it should; the checks still flag those swaps, so this does not turn a real connectivity difference into a pass. Review the printed equivalent list; setting `polarized: true` (or `symmetric: false`) for that part in the specification makes its swaps genuine. Details are in [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
+- **Known polarity-classification limitation.** Whether a pin or pad swap is "equivalent" is decided from the polarity evidence in the metadata records Circuitique collects. Some accepted KiCad records are not consulted (for example netlist component classes, a polarity property with an empty value, board text boxes, or a library pin list that contradicts a two-pin part), so a polarised part marked only there can be classified equivalent. Its swaps are then left out of the score, which reads higher than it should; the checks still flag those swaps, so this does not turn a real connectivity difference into a pass. Review the printed equivalent list; setting `polarized: true` (or `symmetric: false`) for that part in the specification makes its swaps genuine. Details are in [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 - The mutation score measures these checks against these synthetic operators on the specification supplied. It is not a measure of electrical fault coverage in general.
 
 ## Appropriate use alongside other methods
@@ -86,7 +86,7 @@ Use it as one inexpensive check that the design you are about to review, simulat
 
 ## Possible future directions (not implemented)
 
-None of these exist in CircuitVerify today; they are ideas for later versions, with no schedule:
+None of these exist in Circuitique today; they are ideas for later versions, with no schedule:
 
 - **Rating checks:** compare each part's stated ratings with stresses stated in the specification, with the source of every limit recorded.
 - **Board-to-fabrication checks:** compare board pads with BOM and placement files, including part orientation.
@@ -96,7 +96,7 @@ None of these exist in CircuitVerify today; they are ideas for later versions, w
 
 ## AI-assisted development attribution
 
-CircuitVerify is directed and maintained by Jay Kumar (GitHub: JayKumar0104), who set its scope and requirements, directed its development and reviews, and decides what is released. It was developed with substantial AI assistance: most code and documentation were written by AI coding agents, and the code went through a series of independent AI-assisted reviews (Codex is credited as co-author on commits that implement review findings). The maintainer did not personally review every line of code; the evidence for its behaviour is the automated test suite, the mutation self-test and those reviews, within the limitations stated in this repository. Provided as is, without warranty. See [NOTICE](NOTICE).
+Circuitique is directed and maintained by Jay Kumar (GitHub: JayKumar0104), who set its scope and requirements, directed its development and reviews, and decides what is released. It was developed with substantial AI assistance: most code and documentation were written by AI coding agents, and the code went through a series of independent AI-assisted reviews (Codex is credited as co-author on commits that implement review findings). The maintainer did not personally review every line of code; the evidence for its behaviour is the automated test suite, the mutation self-test and those reviews, within the limitations stated in this repository. Provided as is, without warranty. See [NOTICE](NOTICE).
 
 ## License
 

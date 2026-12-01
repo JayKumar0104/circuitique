@@ -1,12 +1,12 @@
 (kicad_sch
 	(version 20260306)
-	(generator "circuitverify_example_script")
+	(generator "circuitique_example_script")
 	(generator_version "1")
 	(uuid "8c316127-03fb-56cd-8995-863341aad534")
 	(paper "A4")
 	(title_block
 		(title "Op-amp buffer example")
-		(comment 1 "CircuitVerify example only - not validated hardware")
+		(comment 1 "Circuitique example only - not validated hardware")
 	)
 	(lib_symbols
 		(symbol "Connector_Generic:Conn_01x03"

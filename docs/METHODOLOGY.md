@@ -1,6 +1,6 @@
 # Methodology
 
-CircuitVerify applies three ideas. None of them is new; the tool packages them so they are cheap to use.
+Circuitique applies three ideas. None of them is new; the tool packages them so they are cheap to use.
 
 ## 1. An independent specification
 
@@ -50,7 +50,7 @@ With `--pcb`, the board is compared with the netlist: every numbered pad's net a
 
 ## 3. Design identity
 
-`circuitverify hash` records the SHA-256 and size of each input, the tool version, the Python version, the `kicad-cli` version when available, and the UTC time (`SOURCE_DATE_EPOCH` is honoured). Every report embeds this manifest, computed from the exact single-read byte snapshot that was parsed. A result is therefore a statement about particular files; if a file changes, its hash changes and the old result no longer applies. CircuitVerify does not sign or store results; keep the JSON with the design.
+`circuitique hash` records the SHA-256 and size of each input, the tool version, the Python version, the `kicad-cli` version when available, and the UTC time (`SOURCE_DATE_EPOCH` is honoured). Every report embeds this manifest, computed from the exact single-read byte snapshot that was parsed. A result is therefore a statement about particular files; if a file changes, its hash changes and the old result no longer applies. Circuitique does not sign or store results; keep the JSON with the design.
 
 ## 4. Mutation testing: measuring the checks
 

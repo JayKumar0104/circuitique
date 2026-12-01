@@ -1,10 +1,10 @@
 """Review 7 (B): equivalence needs positive structured evidence; free text can only defeat it."""
 import pytest
 
-from circuitverify.mutate import generate
-from circuitverify.netlist import parse_netlist
-from circuitverify.pcb import parse_pcb
-from circuitverify.spec import parse_spec
+from circuitique.mutate import generate
+from circuitique.netlist import parse_netlist
+from circuitique.pcb import parse_pcb
+from circuitique.spec import parse_spec
 
 LIB_URI = "${KICAD10_SYMBOL_DIR}/Device.kicad_sym"
 

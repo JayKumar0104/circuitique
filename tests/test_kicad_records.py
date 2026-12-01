@@ -4,11 +4,11 @@ import re
 
 import pytest
 
-from circuitverify import netlist as nl
-from circuitverify import pcb
-from circuitverify.model import LoadError
-from circuitverify.netlist import parse_netlist
-from circuitverify.pcb import parse_pcb
+from circuitique import netlist as nl
+from circuitique import pcb
+from circuitique.model import LoadError
+from circuitique.netlist import parse_netlist
+from circuitique.pcb import parse_pcb
 
 DOC = pathlib.Path(__file__).resolve().parents[1] / "docs" / "KICAD_RECORDS.md"
 

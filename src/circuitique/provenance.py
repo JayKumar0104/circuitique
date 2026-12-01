@@ -71,7 +71,7 @@ def make_manifest(paths, roles=None, contents=None) -> dict:
             entry["role"] = roles[p]
         files.append(entry)
     return {
-        "tool": "circuitverify",
+        "tool": "circuitique",
         "tool_version": __version__,
         "python_version": platform.python_version(),
         "kicad_cli_version": kicad_cli_version(),

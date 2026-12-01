@@ -7,8 +7,8 @@ import subprocess
 
 import pytest
 
-from circuitverify.cli import main
-from circuitverify.provenance import sha256_file
+from circuitique.cli import main
+from circuitique.provenance import sha256_file
 
 EX = os.path.join(os.path.dirname(__file__), "..", "examples", "opamp_buffer")
 P = lambda f: os.path.join(EX, f)
@@ -46,10 +46,10 @@ def test_example_spec_and_description_are_present_and_the_spec_says_it_was_hand_
 
 def _example_summary(with_board=True, blank=False):
     import copy
-    from circuitverify.mutate import run_mutation, summarise
-    from circuitverify.netlist import load_netlist
-    from circuitverify.pcb import load_pcb
-    from circuitverify.spec import load_spec
+    from circuitique.mutate import run_mutation, summarise
+    from circuitique.netlist import load_netlist
+    from circuitique.pcb import load_pcb
+    from circuitique.spec import load_spec
     spec = load_spec(P("spec.yaml"))
     if blank:
         spec = copy.deepcopy(spec)
@@ -81,7 +81,7 @@ def test_example_mutation_score_netlist_only_and_with_a_value_free_spec():
     assert s["per_operator"]["value_changed"]["ignored"] == 11 and s["per_operator"]["footprint_changed"]["ignored"] == 11
 
 
-@pytest.mark.skipif(not os.environ.get("CIRCUITVERIFY_TEST_KICAD"), reason="set CIRCUITVERIFY_TEST_KICAD=1 (needs kicad-cli on PATH)")
+@pytest.mark.skipif(not os.environ.get("CIRCUITIQUE_TEST_KICAD"), reason="set CIRCUITIQUE_TEST_KICAD=1 (needs kicad-cli on PATH)")
 def test_regenerate_netlist_reproduces_committed_file(tmp_path):
     work = tmp_path / "ex"
     shutil.copytree(EX, work)

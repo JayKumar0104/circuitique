@@ -3,11 +3,11 @@ import json
 
 import pytest
 
-from circuitverify.mutate import netlist_mutants, run_mutation, summarise
-from circuitverify.netlist import parse_netlist
-from circuitverify.pcb import parse_pcb
-from circuitverify.report import MUTATION_SCOPE, mutate_report, mutate_text
-from circuitverify.spec import parse_spec
+from circuitique.mutate import netlist_mutants, run_mutation, summarise
+from circuitique.netlist import parse_netlist
+from circuitique.pcb import parse_pcb
+from circuitique.report import MUTATION_SCOPE, mutate_report, mutate_text
+from circuitique.spec import parse_spec
 
 LIB_URI = "${KICAD10_SYMBOL_DIR}/Device.kicad_sym"
 
@@ -119,7 +119,7 @@ def test_board_footprint_removed_on_exempt_part_is_out_of_scope():
 
 
 def test_out_of_scope_mutant_that_is_flagged_is_kept_genuine(monkeypatch, tmp_path):
-    import circuitverify.mutate as mu
+    import circuitique.mutate as mu
     sp, d = _singleton(tmp_path)
     monkeypatch.setattr(mu, "_out_of_scope_reason", lambda *a, **k: "forced")
     r = run_mutation(sp, d, None, seed=0, cap=60)

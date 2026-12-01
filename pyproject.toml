@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "circuitverify"
+name = "circuitique"
 version = "0.1.0"
 description = "Check a KiCad netlist (and board pads) against an independently written connectivity specification, and measure the checks by mutation testing."
 readme = "README.md"
@@ -15,7 +15,7 @@ dependencies = ["PyYAML>=5.4"]
 dev = ["pytest>=7", "hypothesis>=6"]
 
 [project.scripts]
-circuitverify = "circuitverify.cli:main"
+circuitique = "circuitique.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

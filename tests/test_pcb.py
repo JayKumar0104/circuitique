@@ -2,8 +2,8 @@ import os
 
 import pytest
 
-from circuitverify.model import LoadError
-from circuitverify.pcb import load_pcb, parse_pcb
+from circuitique.model import LoadError
+from circuitique.pcb import load_pcb, parse_pcb
 from helpers import make_pcb
 
 EXAMPLE = os.path.join(os.path.dirname(__file__), "..", "examples", "opamp_buffer", "opamp_buffer.kicad_pcb")
@@ -126,7 +126,7 @@ def test_duplicate_net_table_entries_are_rejected():
 
 def test_end_to_end_disagreeing_legacy_board_is_exit_2(tmp_path, capsys):
     """The reviewer's reproduction: table (net 1 "B"), pad (net 1 "A"), schematic net A used to PASS."""
-    from circuitverify.cli import main
+    from circuitique.cli import main
     spec = tmp_path / "s.yaml"; spec.write_text("nets:\n  A: [R1.1, R2.1]\n")
     from helpers import make_net
     net = tmp_path / "n.net"; net.write_text(make_net({"R1": ("1k", ""), "R2": ("1k", "")}, {"A": [("R1", "1"), ("R2", "1")]}))
@@ -162,7 +162,7 @@ def test_legacy_pad_net_zero_empty_name_without_a_table_means_no_net():
 
 
 def test_end_to_end_legacy_pad_without_table_is_exit_2(tmp_path):
-    from circuitverify.cli import main
+    from circuitique.cli import main
     from helpers import make_net
     spec = tmp_path / "s.yaml"; spec.write_text("nets:\n  A: [R1.1, R2.1]\n")
     net = tmp_path / "n.net"; net.write_text(make_net({"R1": ("1k", ""), "R2": ("1k", "")}, {"A": [("R1", "1"), ("R2", "1")]}))
@@ -188,7 +188,7 @@ def test_oversize_net_table_number_is_a_loaderror():
 
 
 def test_oversize_net_number_is_exit_2(tmp_path):
-    from circuitverify.cli import main
+    from circuitique.cli import main
     from helpers import make_net
     spec = tmp_path / "s.yaml"; spec.write_text("nets:\n  A: [R1.1, R2.1]\n")
     net = tmp_path / "n.net"; net.write_text(make_net({"R1": ("1k", ""), "R2": ("1k", "")}, {"A": [("R1", "1"), ("R2", "1")]}))
@@ -213,7 +213,7 @@ def test_board_net_names_a_and_slash_a_are_rejected_on_pads_without_a_table():
 
 
 def test_end_to_end_board_with_a_and_slash_a_is_exit_2(tmp_path):
-    from circuitverify.cli import main
+    from circuitique.cli import main
     from helpers import make_net
     spec = tmp_path / "s.yaml"; spec.write_text("nets:\n  A: [R1.1, R2.1]\n")
     net = tmp_path / "n.net"; net.write_text(make_net({"R1": ("1k", ""), "R2": ("1k", "")}, {"A": [("R1", "1"), ("R2", "1")]}))
@@ -240,7 +240,7 @@ def test_legacy_net_table_declaring_a_and_slash_a_rejected_even_if_unused():
 
 
 def test_legacy_net_table_declaring_a_and_slash_a_exits_2_end_to_end(tmp_path):
-    from circuitverify.cli import main
+    from circuitique.cli import main
     from helpers import make_net
     spec = tmp_path / "s.yaml"; spec.write_text("nets:\n  A: [R1.1, R2.1]\n")
     net = tmp_path / "n.net"; net.write_text(make_net({"R1": ("1k", ""), "R2": ("1k", "")}, {"A": [("R1", "1"), ("R2", "1")]}))
@@ -298,7 +298,7 @@ def test_quoted_and_malformed_fp_text_or_property_records_rejected(txt):
 
 def test_quoted_fp_text_reference_conflict_exits_2_end_to_end(tmp_path):
     """Reported case: matching board with extra (fp_text "reference" "BAD") beside valid Reference."""
-    from circuitverify.cli import main
+    from circuitique.cli import main
     from helpers import make_net
     spec = tmp_path / "s.yaml"; spec.write_text("nets:\n  A: [R1.1]\n")
     net = tmp_path / "n.net"; net.write_text(make_net({"R1": ("1k", "L:F")}, {"A": [("R1", "1")]}))
@@ -332,7 +332,7 @@ def test_incomplete_or_malformed_pad_records_rejected(pad_expr):
 
 def test_incomplete_pad_exits_2_end_to_end(tmp_path, capsys):
     """Codex review 3: adding (pad "2") with pin 2 unspecified must exit 2, never PASS."""
-    from circuitverify.cli import main
+    from circuitique.cli import main
     from helpers import make_net
     spec = tmp_path / "s.yaml"; spec.write_text("nets:\n  A: [R1.1]\n")
     net = tmp_path / "n.net"; net.write_text(make_net({"R1": ("1k", "L:F")}, {"A": [("R1", "1")]}))
@@ -404,7 +404,7 @@ def test_review4_quoted_or_unknown_board_records_rejected(txt):
 
 
 def test_review4_quoted_pad_in_board_exits_2_end_to_end(tmp_path, capsys):
-    from circuitverify.cli import main
+    from circuitique.cli import main
     from helpers import make_net
     s = tmp_path / "s.yaml"; s.write_text("nets:\n  A: [R1.1]\n")
     n = tmp_path / "n.net"; n.write_text(make_net({"R1": ("1k", "L:F")}, {"A": [("R1", "1")]}))
@@ -433,7 +433,7 @@ def test_review5_unknown_or_case_variant_board_root_records_rejected(bad_rec, ex
 
 def test_review5_capitalized_footprint_in_bundled_board_exits_2(tmp_path, capsys):
     """Codex review 5 defect 1: appending (Footprint ...) inside the bundled board root must exit 2, never PASS."""
-    from circuitverify.cli import main
+    from circuitique.cli import main
     ex_dir = os.path.dirname(EXAMPLE)
     spec = os.path.join(ex_dir, "spec.yaml")
     net = os.path.join(ex_dir, "opamp_buffer.net")

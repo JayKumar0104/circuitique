@@ -1,6 +1,6 @@
 # Example circuit: single-supply op-amp buffer with an RC input filter
 
-**Example only. This is a teaching example for CircuitVerify. It has not been
+**Example only. This is a teaching example for Circuitique. It has not been
 simulated, built, measured or reviewed as a real design, and its component
 values are not claimed to be suitable for any purpose.**
 
@@ -59,4 +59,4 @@ Header J2's output is the op-amp output directly (no series resistor).
 
 - ERC: no errors; one `lib_symbol_mismatch` warning for U1, because the symbol copy embedded in the schematic has the stock library's datasheet link removed on purpose (so no third-party URLs are committed).
 - DRC with schematic parity: 0 violations and 0 parity issues. The board is only placed, not routed, so DRC lists the 19 unconnected (unrouted) connections.
-- The files were produced by the helper scripts in `tools/` (not needed to use CircuitVerify) and checked with `kicad-cli`; they were not drawn by hand in the KiCad GUI.
+- The files were produced by the helper scripts in `tools/` (not needed to use Circuitique) and checked with `kicad-cli`; they were not drawn by hand in the KiCad GUI.

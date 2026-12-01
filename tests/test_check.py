@@ -3,10 +3,10 @@ import copy
 
 import pytest
 
-from circuitverify.check import check_board, check_design, run_checks
-from circuitverify.netlist import parse_netlist
-from circuitverify.pcb import parse_pcb
-from circuitverify.spec import parse_spec
+from circuitique.check import check_board, check_design, run_checks
+from circuitique.netlist import parse_netlist
+from circuitique.pcb import parse_pcb
+from circuitique.spec import parse_spec
 from helpers import make_net, make_pcb
 
 R, C = "Resistor_SMD:R_0603_1608Metric", "Capacitor_SMD:C_0603_1608Metric"
@@ -234,14 +234,14 @@ def _spec(nets, **opt):
 
 def test_distinct_nets_a_and_slash_a_are_rejected_not_merged_by_normalisation():
     """Spec A: [U1.1, U2.1] used to PASS against two different net records named A and /A."""
-    from circuitverify.model import LoadError
+    from circuitique.model import LoadError
     parts = {"U1": ("x", ""), "U2": ("x", "")}
     with pytest.raises(LoadError, match="ambiguous"):
         parse_netlist(make_net(parts, {"A": [("U1", "1")], "/A": [("U2", "1")]}))
 
 
 def test_two_net_records_with_one_name_or_one_code_are_rejected():
-    from circuitverify.model import LoadError
+    from circuitique.model import LoadError
     parts = {"U1": ("x", ""), "U2": ("x", "")}
     txt = make_net(parts, {"A": [("U1", "1")], "B": [("U2", "1")]})
     with pytest.raises(LoadError, match="more than one"):
@@ -260,7 +260,7 @@ def test_spec_names_are_normalised_like_netlist_names():
 
 
 def test_spec_names_that_collide_after_normalisation_are_rejected():
-    from circuitverify.model import LoadError
+    from circuitique.model import LoadError
     with pytest.raises(LoadError):
         _spec({"A": ["R1.1"], "/A": ["R2.1"]})
     with pytest.raises(LoadError):

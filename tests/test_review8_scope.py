@@ -4,12 +4,12 @@ import json
 
 import pytest
 
-from circuitverify.cli import main
-from circuitverify.mutate import run_mutation, summarise
-from circuitverify.netlist import parse_netlist
-from circuitverify.pcb import parse_pcb
-from circuitverify.report import mutate_report, mutate_text
-from circuitverify.spec import parse_spec
+from circuitique.cli import main
+from circuitique.mutate import run_mutation, summarise
+from circuitique.netlist import parse_netlist
+from circuitique.pcb import parse_pcb
+from circuitique.report import mutate_report, mutate_text
+from circuitique.spec import parse_spec
 
 LIB_URI = "${KICAD10_SYMBOL_DIR}/Device.kicad_sym"
 
@@ -133,7 +133,7 @@ def test_replay_all_ignored_stderr_text_json_and_summary_agree(tmp_path, capsys)
 
 def test_no_score_message_with_no_mutants_at_all():
     """A spec needs a non-empty net, so the CLI always generates part_removed mutants; the zero case is a summary."""
-    from circuitverify.report import no_score_message
+    from circuitique.report import no_score_message
     s = summarise({"mutants": []})
     assert s["score"] is None and no_score_message(s) == "no mutants were generated"
 

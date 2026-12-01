@@ -153,9 +153,9 @@ def _add_inputs(p):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="circuitverify", description="Check a KiCad netlist (and board pads) against an independently written specification.",
+    ap = argparse.ArgumentParser(prog="circuitique", description="Check a KiCad netlist (and board pads) against an independently written specification.",
                                  epilog="Exit codes: 0 pass, 1 differences found, 2 usage or input error. A pass is not proof of a working or safe design.")
-    ap.add_argument("--version", action="version", version=f"circuitverify {__version__}")
+    ap.add_argument("--version", action="version", version=f"circuitique {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check", help="compare spec, netlist and (optionally) board pads")
     _add_inputs(c)

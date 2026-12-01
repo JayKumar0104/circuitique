@@ -1,6 +1,6 @@
 import pytest
 
-from circuitverify.values import parse_value, values_equal
+from circuitique.values import parse_value, values_equal
 
 
 @pytest.mark.parametrize("a,b", [
@@ -61,7 +61,7 @@ def test_infix_codes_still_equal_compatible_notation(a, b):
 
 # ---- Class 3: unified normaliser, capacitor infix (n/u/p), exact Decimal, absurd/underflow rejection
 
-from circuitverify.values import normalise_quantity, parse_quantity  # noqa: E402
+from circuitique.values import normalise_quantity, parse_quantity  # noqa: E402
 
 
 @pytest.mark.parametrize("text,want_unit", [
@@ -111,7 +111,7 @@ def test_exact_decimal_distinguishes_close_large_integers():
 
 def test_high_precision_decimal_beyond_default_28_digits():
     from decimal import Decimal, localcontext
-    from circuitverify.values import format_decimal
+    from circuitique.values import format_decimal
     s30 = "1.00000000000000000000000000001"
     s62 = "1." + "0" * 60 + "1"
     assert not values_equal(s30, "1")

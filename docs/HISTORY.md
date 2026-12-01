@@ -1,6 +1,6 @@
-# History: where CircuitVerify comes from
+# History: where Circuitique comes from
 
-CircuitVerify is a small, generic re-authoring of one part of the verification tooling of an earlier private hardware project.
+Circuitique is a small, generic re-authoring of one part of the verification tooling of an earlier private hardware project.
 
 **No board from that project was ever fabricated, assembled or physically qualified, and nothing in it is validated hardware. Nothing below is evidence that a board works.**
 
@@ -15,9 +15,9 @@ mutations: 127   detected: 124   undetected: 3   not_applied_or_error: 0   basel
 blind_spots: D6N_4_C150_cap_wrong_voltage, D6D_8_C209_6V3, AT11_C115_6V3_consistent
 ```
 
-**This result was produced by the earlier project's own verifier, not by CircuitVerify, and the original artifact was not available for independent verification when this repository was reviewed.** All three misses were capacitor voltage-rating mutations: a netlist-level comparison that does not model ratings cannot see them. That is why CircuitVerify documents "ratings are not checked" as a limitation. CircuitVerify's own mutation score on its own example is recorded separately in [TEST_RESULTS.md](TEST_RESULTS.md).
+**This result was produced by the earlier project's own verifier, not by Circuitique, and the original artifact was not available for independent verification when this repository was reviewed.** All three misses were capacitor voltage-rating mutations: a netlist-level comparison that does not model ratings cannot see them. That is why Circuitique documents "ratings are not checked" as a limitation. Circuitique's own mutation score on its own example is recorded separately in [TEST_RESULTS.md](TEST_RESULTS.md).
 
-## What CircuitVerify takes from this
+## What Circuitique takes from this
 
 1. Keep the part that is generic (identity checks, mutation sensitivity of the checker, provenance stamps).
 2. Make the specification-independence requirement explicit.

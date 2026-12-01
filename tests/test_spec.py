@@ -2,7 +2,7 @@ import os
 
 import pytest
 
-from circuitverify.spec import SpecError, load_spec, parse_spec
+from circuitique.spec import SpecError, load_spec, parse_spec
 
 EXAMPLE = os.path.join(os.path.dirname(__file__), "..", "examples", "opamp_buffer", "spec.yaml")
 
@@ -46,7 +46,7 @@ def test_invalid_yaml_and_missing_file(tmp_path):
 
 
 def test_yaml_boolean_net_name_is_rejected_while_on_is_text(tmp_path):
-    from circuitverify.spec import load_spec
+    from circuitique.spec import load_spec
     p = tmp_path / "s.yaml"
     p.write_text("nets:\n  true: [R1.1, R2.1]\n")
     with pytest.raises(SpecError, match="quotes"):
@@ -58,7 +58,7 @@ def test_yaml_boolean_net_name_is_rejected_while_on_is_text(tmp_path):
 
 
 def test_binary_file_is_an_error_not_a_traceback(tmp_path):
-    from circuitverify.spec import load_spec
+    from circuitique.spec import load_spec
     p = tmp_path / "b.yaml"
     p.write_bytes(b"\xff\xfe\x00\x80")
     with pytest.raises(SpecError):
@@ -68,7 +68,7 @@ def test_binary_file_is_an_error_not_a_traceback(tmp_path):
 # ---- Review A5: duplicate keys, key collisions and option types
 
 def _load(tmp_path, text):
-    from circuitverify.spec import load_spec
+    from circuitique.spec import load_spec
     p = tmp_path / "s.yaml"
     p.write_text(text)
     return load_spec(str(p))
@@ -140,7 +140,7 @@ def test_any_merge_key_is_rejected(tmp_path):
 
 
 def test_merge_key_is_exit_2(tmp_path):
-    from circuitverify.cli import main
+    from circuitique.cli import main
     from helpers import make_net
     s = tmp_path / "s.yaml"
     s.write_text("nets:\n  A: [R1.1, R1.2]\nparts:\n  <<: {R1: {value: 99k}, R1: {}}\n")
@@ -193,7 +193,7 @@ def test_oversized_python_int_in_parse_spec_is_specerror():
 
 
 def test_reported_malformed_specs_exit_2_without_traceback(tmp_path, capsys):
-    from circuitverify.cli import main
+    from circuitique.cli import main
     from helpers import make_net
     n = tmp_path / "n.net"; n.write_text(make_net({"R1": ("1k", "")}, {"A": [("R1", "1")]}))
     for body in (
@@ -230,7 +230,7 @@ def test_yaml_bare_floats_preserve_exact_decimal_precision(tmp_path):
 
 
 def test_yaml_valid_engineering_floats_accepted(tmp_path):
-    from circuitverify.values import values_equal
+    from circuitique.values import values_equal
     sp = _load(tmp_path, "nets:\n  A: [R1.1, C1.1, R2.1]\nparts:\n  R1: {value: 4.7e+3}\n  C1: {value: 1.0e-6}\n  R2: {value: 0.0}\n")
     assert sp.parts["R1"]["value"] == "4.7e+3"
     assert sp.parts["C1"]["value"] == "1.0e-6"
@@ -254,9 +254,9 @@ def test_yaml_out_of_range_scientific_floats_rejected(tmp_path, raw_val):
 
 
 def test_review3_unequal_values_fail_check_end_to_end(tmp_path):
-    from circuitverify.check import check_design
-    from circuitverify.cli import main
-    from circuitverify.netlist import parse_netlist
+    from circuitique.check import check_design
+    from circuitique.cli import main
+    from circuitique.netlist import parse_netlist
     from helpers import make_net
 
     nl_1 = parse_netlist(make_net({"R1": ("1", "")}, {"A": [("R1", "1")]}))
@@ -292,7 +292,7 @@ def test_review3_unequal_values_fail_check_end_to_end(tmp_path):
     "nets:\n  A: [R1.1]\nparts:\n  R1: {value: !!python/object:os.system ls}\n",
 ])
 def test_explicit_yaml_tags_exit_2_without_traceback(tmp_path, capsys, body):
-    from circuitverify.cli import main
+    from circuitique.cli import main
     from helpers import make_net
     with pytest.raises(SpecError):
         _load(tmp_path, body)
@@ -332,8 +332,8 @@ def test_review4_yaml_component_values_keep_written_meaning(tmp_path, raw, expec
 
 def test_review4_turns_ratio_1_to_10_fails_against_70_and_passes_against_1_to_10(tmp_path):
     """Codex review 4: bare parts: {T1: {value: 1:10}} must fail against netlist '70' and pass against '1:10'."""
-    from circuitverify.check import check_design
-    from circuitverify.netlist import parse_netlist
+    from circuitique.check import check_design
+    from circuitique.netlist import parse_netlist
     from helpers import make_net
 
     sp = _load(tmp_path, "nets:\n  A: [T1.1]\nparts:\n  T1: {value: 1:10}\n")
@@ -344,8 +344,8 @@ def test_review4_turns_ratio_1_to_10_fails_against_70_and_passes_against_1_to_10
 
 
 def test_review4_leading_zero_and_hex_and_yes_no_on_compare_as_exact_text(tmp_path):
-    from circuitverify.check import check_design
-    from circuitverify.netlist import parse_netlist
+    from circuitique.check import check_design
+    from circuitique.netlist import parse_netlist
     from helpers import make_net
 
     sp = _load(
@@ -427,7 +427,7 @@ def _alias_chain_yaml(n: int, indent: str = "    ") -> str:
 
 def test_review5_alias_chain_1050_exits_2_without_recursion_error(tmp_path, capsys):
     """Codex review 5 defect 2: 1,050-deep alias chain in options.compare_net_names must exit 2 on 3.10, 3.11, 3.13."""
-    from circuitverify.cli import main
+    from circuitique.cli import main
     from helpers import make_net
     body = "nets:\n  A: [U1.1]\noptions:\n  compare_net_names:\n" + _alias_chain_yaml(1050)
     with pytest.raises(SpecError, match="depth"):
@@ -524,7 +524,7 @@ def test_review5_parse_spec_deep_and_cyclic_python_objects_and_error_formatting(
 
 
 def test_review5_cli_recursion_error_safety_net(tmp_path, monkeypatch, capsys):
-    from circuitverify import cli
+    from circuitique import cli
     from helpers import make_net
     s = tmp_path / "s.yaml"; s.write_text("nets:\n  A: [U1.1]\n")
     n = tmp_path / "n.net"; n.write_text(make_net({"U1": ("IC", "")}, {"A": [("U1", "1")]}))

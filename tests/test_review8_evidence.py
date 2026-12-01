@@ -5,10 +5,10 @@ import os
 import pytest
 import yaml
 
-from circuitverify.mutate import generate
-from circuitverify.netlist import parse_netlist
-from circuitverify.pcb import parse_pcb
-from circuitverify.spec import parse_spec
+from circuitique.mutate import generate
+from circuitique.netlist import parse_netlist
+from circuitique.pcb import parse_pcb
+from circuitique.spec import parse_spec
 
 EX = os.path.join(os.path.dirname(__file__), "..", "examples", "opamp_buffer")
 
@@ -213,7 +213,7 @@ def test_symmetric_true_does_not_require_stock_copy_agreement():
 
 
 def test_repeated_direct_comp_description_is_rejected():
-    from circuitverify.model import LoadError
+    from circuitique.model import LoadError
     net = NET.replace('(ref "C1")', '(ref "C1")\n\t\t\t(description "a")\n\t\t\t(description "b")', 1)
     with pytest.raises(LoadError):
         parse_netlist(net)

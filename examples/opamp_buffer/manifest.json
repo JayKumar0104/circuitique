@@ -1,13 +1,13 @@
 {
-  "tool": "circuitverify",
+  "tool": "circuitique",
   "tool_version": "0.1.0",
   "kicad_cli_version": "10.0.8",
   "created_utc": "2026-11-29T05:06:46Z",
   "files": [
     {
       "path": "DESCRIPTION.md",
-      "sha256": "25b3f2e5722410b695c342a9e4f64f5a23e36da9f26b0bc6a236a5d9eb2eee75",
-      "bytes": 3483
+      "sha256": "fec4d5579d9ec914048f0d03ac513e03d5709bb394d72e98518d5bdda5839c92",
+      "bytes": 3479
     },
     {
       "path": "spec.yaml",
@@ -16,8 +16,8 @@
     },
     {
       "path": "opamp_buffer.kicad_sch",
-      "sha256": "b4175bb0ce31ef098f8ebb6e889ccc3247f4519a2796e7174b76d46373a2821f",
-      "bytes": 46252
+      "sha256": "bb8cff3fb87245e8e120055261c5a21fd15b324ec7d3e8e585bdc359c6e1a613",
+      "bytes": 46248
     },
     {
       "path": "opamp_buffer.kicad_pro",
@@ -26,8 +26,8 @@
     },
     {
       "path": "opamp_buffer.net",
-      "sha256": "b8b6ec766f2dbeb4881fa6df7311f5cc99928e5e793e45766384eb0c396671d9",
-      "bytes": 17308
+      "sha256": "3b7bad360e937cb1036682458721934e7f918a1059a01592f3321cf2d3c45d86",
+      "bytes": 17306
     },
     {
       "path": "opamp_buffer.kicad_pcb",

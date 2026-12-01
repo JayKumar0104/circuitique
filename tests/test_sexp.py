@@ -1,5 +1,5 @@
 import pytest
-from circuitverify import sexp
+from circuitique import sexp
 
 
 def test_simple_nesting():

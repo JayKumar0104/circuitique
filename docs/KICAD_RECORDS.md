@@ -1,7 +1,7 @@
 # KiCad record allow-lists
 
 The board and netlist readers validate the record keyword of every direct child at each level they parse against an
-exact, case-sensitive allow-list (`src/circuitverify/pcb.py`, `src/circuitverify/netlist.py`). An unknown keyword, a
+exact, case-sensitive allow-list (`src/circuitique/pcb.py`, `src/circuitique/netlist.py`). An unknown keyword, a
 quoted keyword (`("footprint" ...)`), a case variant (`Footprint`), an empty `()` or an unexpected bare token fails
 closed (exit 2). Every accepted name below was taken from KiCad's own writers, read as source at these tags of
 https://github.com/KiCad/kicad-source-mirror (Review 6, 2026-11-29):

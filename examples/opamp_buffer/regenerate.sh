@@ -1,6 +1,6 @@
 #!/bin/sh
 # Re-export the netlist from the committed schematic with KiCad's command-line tool.
-# Needs KiCad 10 (kicad-cli). Not needed to run CircuitVerify or its tests.
+# Needs KiCad 10 (kicad-cli). Not needed to run Circuitique or its tests.
 #
 # Two header fields of the export are machine- and time-specific (the absolute
 # schematic path and the export date); they are replaced with fixed text so the

@@ -5,7 +5,7 @@ Run with KiCad's bundled Python (it needs the `pcbnew` module):
   <KiCad python> make_board.py KICAD_FOOTPRINT_DIR opamp_buffer.net opamp_buffer.kicad_pcb
 Places the footprints on a coarse grid and assigns every pad's net from the
 netlist, as KiCad's "Update PCB from Schematic" would. The board is placed but
-not routed. Not needed to USE CircuitVerify.
+not routed. Not needed to USE Circuitique.
 """
 import re
 import sys

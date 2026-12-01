@@ -10,12 +10,12 @@ from decimal import Decimal
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from circuitverify import sexp
-from circuitverify.model import LoadError, norm_net
-from circuitverify.mutate import EQUIVALENT, INVALID, change_value, generate
-from circuitverify.netlist import parse_netlist
-from circuitverify.pcb import parse_pcb
-from circuitverify.values import format_quantity, normalise_quantity, values_equal
+from circuitique import sexp
+from circuitique.model import LoadError, norm_net
+from circuitique.mutate import EQUIVALENT, INVALID, change_value, generate
+from circuitique.netlist import parse_netlist
+from circuitique.pcb import parse_pcb
+from circuitique.values import format_quantity, normalise_quantity, values_equal
 from helpers import make_net, make_pcb, serialize_board, serialize_design
 
 BOUNDED = settings(max_examples=60, derandomize=True, database=None, deadline=None)
@@ -315,7 +315,7 @@ def test_board_serializer_preserves_value_description_descr_and_tags_across_muta
     digit=st.sampled_from(["1", "5", "9"]),
 )
 def test_near_limit_64_char_rkm_quantities_always_mutate_within_limits(whole, code, frac_len, digit):
-    from circuitverify.values import _MAX_TEXT_LEN
+    from circuitique.values import _MAX_TEXT_LEN
     raw = f"{whole}{code}" + digit * frac_len
     assert len(raw) <= _MAX_TEXT_LEN
     q = normalise_quantity(raw)

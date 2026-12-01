@@ -30,14 +30,14 @@ def check_report(findings, identity, stats, compare_net_names, with_board) -> di
 
 def identity_lines(identity) -> list:
     py = f"   python: {identity['python_version']}" if identity.get("python_version") else ""
-    out = [f"  tool: circuitverify {identity['tool_version']}{py}   kicad-cli: {identity.get('kicad_cli_version') or 'not found'}   time: {identity['created_utc']}"]
+    out = [f"  tool: circuitique {identity['tool_version']}{py}   kicad-cli: {identity.get('kicad_cli_version') or 'not found'}   time: {identity['created_utc']}"]
     for f in identity["files"]:
         out.append(f"  {f.get('role', 'file'):8s} {f['path']}  sha256 {f['sha256']}")
     return out
 
 
 def check_text(rep: dict) -> str:
-    lines = [f"CircuitVerify {rep['tool_version']}: check", "Identity:"] + identity_lines(rep["identity"])
+    lines = [f"Circuitique {rep['tool_version']}: check", "Identity:"] + identity_lines(rep["identity"])
     st = rep["stats"]
     lines.append(f"Compared: {st['spec_parts']} spec parts / {st['spec_nets']} spec nets / {st['spec_pins']} spec pins against "
                  f"{st['netlist_parts']} netlist parts / {st['netlist_nets']} nets" + (f"; {st['board_pads']} board pads" if st.get("board_pads") is not None else ""))
@@ -113,7 +113,7 @@ def mutate_report(result, summary, identity, stats, compare_net_names, with_boar
 
 
 def mutate_text(rep: dict) -> str:
-    lines = [f"CircuitVerify {rep['tool_version']}: mutate", "Identity:"] + identity_lines(rep["identity"])
+    lines = [f"Circuitique {rep['tool_version']}: mutate", "Identity:"] + identity_lines(rep["identity"])
     if rep["baseline"] != "PASS":
         lines.append(f"Baseline: FAIL ({len(rep['baseline_findings'])} finding(s)). The unmutated design does not pass, so no mutants were run; fix this first.")
         for f in rep["baseline_findings"]:

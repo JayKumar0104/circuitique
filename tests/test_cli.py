@@ -5,7 +5,7 @@ import stat
 
 import pytest
 
-from circuitverify.cli import main
+from circuitique.cli import main
 
 EX = os.path.join(os.path.dirname(__file__), "..", "examples", "opamp_buffer")
 SPEC, NET, PCB = (os.path.join(EX, f) for f in ("spec.yaml", "opamp_buffer.net", "opamp_buffer.kicad_pcb"))
@@ -241,13 +241,13 @@ def test_invalid_mutate_arguments_exit_2(extra, capsys):
 
 
 def test_gate_with_no_score_is_an_error_not_a_pass():
-    from circuitverify.cli import score_gate
+    from circuitique.cli import score_gate
     assert score_gate(0, 0, None) == "ok"                 # no gate requested: nothing to fail
     assert score_gate(0, 0, __import__("fractions").Fraction(100)) == "no_score"
 
 
 def test_no_score_with_fail_under_exits_2(monkeypatch, capsys):
-    from circuitverify import cli
+    from circuitique import cli
     monkeypatch.setattr(cli, "run_mutation", lambda *a, **k: {"baseline_clean": True, "baseline_findings": [], "seed": 0,
                                                               "cap_per_operator": 1, "mutants": [], "skipped_pads": []})
     assert main(["mutate", SPEC, NET, "--fail-under", "100"]) == 2
@@ -257,7 +257,7 @@ def test_no_score_with_fail_under_exits_2(monkeypatch, capsys):
 
 def test_threshold_comparison_is_exact():
     from fractions import Fraction
-    from circuitverify.cli import score_gate
+    from circuitique.cli import score_gate
     assert score_gate(29, 50, Fraction("58")) == "ok"          # exactly 58 %: 100 * (29 / 50) is 57.99999... in floating point
     assert score_gate(29, 50, Fraction("58.01")) == "below"
     assert score_gate(1, 3, Fraction("33.3")) == "ok" and score_gate(1, 3, Fraction("33.4")) == "below"
@@ -291,7 +291,7 @@ def test_source_date_epoch_empty_is_ignored_and_valid_is_used(monkeypatch, capsy
 
 def test_parsed_bytes_are_the_hashed_bytes(tmp_path, monkeypatch, capsys):
     import hashlib
-    from circuitverify import cli
+    from circuitique import cli
     net = tmp_path / "n.net"
     net.write_bytes(open(NET, "rb").read())
     original = net.read_bytes()
@@ -352,7 +352,7 @@ def test_hash_output_may_not_overwrite_an_input(tmp_path, capsys):
 
 def test_mutate_reads_each_input_once_and_hashes_parsed_bytes(tmp_path, monkeypatch, capsys):
     import hashlib
-    from circuitverify import cli
+    from circuitique import cli
     spec = tmp_path / "s.yaml"; shutil.copy(SPEC, spec)
     net = tmp_path / "n.net"; shutil.copy(NET, net)
     pcb = tmp_path / "b.kicad_pcb"; shutil.copy(PCB, pcb)
@@ -410,7 +410,7 @@ def test_review4_yaml_surrogate_exits_2_without_unicode_traceback_subprocess(tmp
     n = tmp_path / "n.net"
     n.write_text(make_net({"U1": ("IC", "")}, {"A": [("U1", "1")]}), encoding="utf-8")
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
-    r = subprocess.run([sys.executable, "-m", "circuitverify", "check", str(s), str(n)],
+    r = subprocess.run([sys.executable, "-m", "circuitique", "check", str(s), str(n)],
                        capture_output=True, text=True, env=env)
     assert r.returncode == 2
     assert "error:" in r.stderr
@@ -428,7 +428,7 @@ def test_review4_ascii_stdout_never_raises_encoding_traceback_subprocess(tmp_pat
     n = tmp_path / "n.net"
     n.write_text(make_net({"R1": ("22kΩ", "")}, {"Ω_net": [("R1", "1")]}), encoding="utf-8")
     env = dict(os.environ, PYTHONIOENCODING="ascii")
-    r = subprocess.run([sys.executable, "-m", "circuitverify", "check", str(s), str(n)],
+    r = subprocess.run([sys.executable, "-m", "circuitique", "check", str(s), str(n)],
                        capture_output=True, text=True, env=env)
     assert r.returncode == 1
     assert "Traceback" not in r.stderr and "UnicodeEncodeError" not in r.stderr
@@ -439,7 +439,7 @@ def test_review4_ascii_stdout_never_raises_encoding_traceback_subprocess(tmp_pat
     s2.write_text('nets:\n  A: [R1.1]\n  B: [R1.2]\nparts:\n  R1: {value: 4k7}\n', encoding="utf-8")
     n2 = tmp_path / "n2.net"
     n2.write_text(make_net({"R1": ("4k7", "")}, {"A": [("R1", "1")], "B": [("R1", "2")]}), encoding="utf-8")
-    r2 = subprocess.run([sys.executable, "-m", "circuitverify", "mutate", str(s2), str(n2), "--max-per-operator", "2"],
+    r2 = subprocess.run([sys.executable, "-m", "circuitique", "mutate", str(s2), str(n2), "--max-per-operator", "2"],
                         capture_output=True, text=True, env=env)
     assert r2.returncode == 0
     assert "Traceback" not in r2.stderr and "UnicodeEncodeError" not in r2.stderr

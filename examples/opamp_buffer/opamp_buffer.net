@@ -16,7 +16,7 @@
 				(source "opamp_buffer.kicad_sch")
 				(comment
 					(number "1")
-					(value "CircuitVerify example only - not validated hardware")
+					(value "Circuitique example only - not validated hardware")
 				)
 				(comment
 					(number "2")

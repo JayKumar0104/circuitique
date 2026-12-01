@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One-off helper that wrote opamp_buffer.kicad_sch (KiCad 10 format).
 
-Not needed to USE CircuitVerify or to regenerate the netlist. It reads the stock
+Not needed to USE Circuitique or to regenerate the netlist. It reads the stock
 KiCad symbol libraries from a local KiCad installation (nothing is copied into
 this repository except what KiCad itself embeds in a schematic file) and places
 the parts with net labels / power symbols at their pin ends.
@@ -14,7 +14,7 @@ import sys
 import uuid
 
 sys.path.insert(0, __file__.rsplit("/examples/", 1)[0] + "/src")
-from circuitverify import sexp  # noqa: E402
+from circuitique import sexp  # noqa: E402
 
 NS = uuid.UUID("6d1f3a52-0a6e-4c0e-9d52-7a0d2a3e91aa")
 def uid(*parts):
@@ -150,9 +150,9 @@ power("+5V", fe["1"])
 fe = place("#FLG02", "power", "PWR_FLAG", 55.88, 76.2, 0, "PWR_FLAG", "", power=True)
 power("GND", fe["1"])
 
-top = ["kicad_sch", ["version", "20260306"], ["generator", '"circuitverify_example_script"'], ["generator_version", '"1"'],
+top = ["kicad_sch", ["version", "20260306"], ["generator", '"circuitique_example_script"'], ["generator_version", '"1"'],
        ["uuid", f'"{ROOT}"'], ["paper", '"A4"'], ["title_block", ["title", '"Op-amp buffer example"'],
-       ["comment", "1", '"CircuitVerify example only - not validated hardware"']],
+       ["comment", "1", '"Circuitique example only - not validated hardware"']],
        ["lib_symbols"] + list(used_libs.values())] + body + [["sheet_instances", ["path", '"/"', ["page", '"1"']]]]
 txt = dump(top)
 open(OUT, "w").write(txt + "\n")

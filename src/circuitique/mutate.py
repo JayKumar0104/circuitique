@@ -55,6 +55,7 @@ class Rng:
     def below(self, n: int) -> int:
         limit = (1 << 256) - ((1 << 256) % n)
         while True:
+            # "circuitverify" is the tool's former name. It stays here: changing it would change every seeded mutant.
             w = int.from_bytes(hashlib.sha256(f"circuitverify:{self.seed}:{self.counter}".encode()).digest(), "big")
             self.counter += 1
             if w < limit:
