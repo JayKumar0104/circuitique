@@ -54,12 +54,19 @@ def test_gerber_inches_escapes_and_comment_attributes():
     assert g.size(10) == pytest.approx((2.54, 2.54))
 
 
+MACROS = ("%AMRoundRect*\n0 corners*\n4,1,4,$2,$3,$4,$5,$6,$7,$8,$9,$2,$3,0*\n" + "".join(f"1,1,$1+$1,${k},${k + 1}*\n" for k in (2, 4, 6, 8)) +
+          "20,1,$1+$1,$2,$3,$4,$5,0*20,1,$1+$1,$4,$5,$6,$7,0*20,1,$1+$1,$6,$7,$8,$9,0*20,1,$1+$1,$8,$9,$2,$3,0*%\n"
+          "%AMRotRect*\n21,1,$1,$2,0,0,$3*%\n%AMThermal*\n7,0,0,$1,0.5,0.1,0*%\n%AMTurned*\n4,1,3,0,0,2,0,\n0,1,0,0,90*%\n"
+          "%AMCalc*\n$2=($1+1)x2-1/2*\n1,1,$2,0,0*%\n")
+
+
 @pytest.mark.parametrize("ap,size", [
+    ("Turned", (1, 2)), ("Calc,0.25", (2, 2)), ("Thermal,1", None),
     ("C,0.5", (0.5, 0.5)), ("R,2X1", (2, 1)), ("O,1X3", (1, 3)), ("RoundRect,0.25X-0.65X0.325X-0.65X-0.325X0.65X-0.325X0.65X0.325X0", (1.8, 1.15)),
-    ("RotRect,2X2X45", (2 * math.sqrt(2), 2 * math.sqrt(2))), ("FreePoly0,0", None), ("C,0.5X0.2", None), ("P,1X6", None),
+    ("RotRect,2X2X45", (2 * math.sqrt(2), 2 * math.sqrt(2))), ("C,0.5X0.2", None), ("P,1X6", (1, math.sqrt(3) / 2)), ("P,1X6X90", (math.sqrt(3) / 2, 1)),
 ])
 def test_aperture_sizes(ap, size):
-    g = rd(flash(0, 0), f"%ADD10{ap}*%\n")
+    g = rd(flash(0, 0), MACROS + f"%ADD10{ap}*%\n")
     assert g.size(10) == (None if size is None else pytest.approx(size))
 
 
@@ -98,7 +105,8 @@ def test_damaged_and_unknown_gerbers_are_refused(old, new, error):
 
 
 DRL = ("M48\n; #@! TF.CreationDate,2026-01-01T00:00:00+00:00\n; #@! TF.GenerationSoftware,Kicad,Pcbnew,10.0\n"
-       "; #@! TF.FileFunction,Plated,1,2,PTH\nFMAT,2\nMETRIC\n; #@! TA.AperFunction,Plated,PTH,ViaDrill\nT1C0.300\nT2C1.000\n%\nG90\nG05\nT1\n"
+       "; #@! TF.FileFunction,Plated,1,2,PTH\nFMAT,2\nMETRIC\n; #@! TA.AperFunction,Plated,PTH,ViaDrill\nT1C0.300\n"
+       "; #@! TA.AperFunction,Plated,PTH,ComponentDrill\nT2C1.000\n%\nG90\nG05\nT1\n"
        "X10.0Y20.0\nX-1.5Y.25\nT2\nX0.0Y1.0G85X2.0Y1.0\nG05\nM30\n")
 
 

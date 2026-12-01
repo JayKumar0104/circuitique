@@ -7,7 +7,7 @@ from ...model import LoadError
 from ...values import values_equal
 from ..project import ProjectError
 from .common import Check, Unreadable, choice, flag, keys, ref_list, ref_map, text, texts
-from .table import Table, read_table, table_options
+from .table import Table, other_columns, population, read_table, table_options
 
 ALIASES = {
     "reference": ("reference", "references", "reference(s)", "ref", "refs", "designator", "designators", "refdes"),
@@ -18,8 +18,9 @@ ALIASES = {
     "mpn": ("mpn", "manufacturer part number", "mfr part number", "manufacturer_part_number"),
     "manufacturer": ("manufacturer", "mfr", "manufacturer_name"),
 }
-NOT_FITTED = ("dnp", "dnf", "dni", "dnm", "x", "yes", "true", "1", "do not populate", "do not fit", "not fitted", "no fit", "excluded")
-FITTED = ("", "no", "false", "0", "fitted", "populate", "-")
+NOT_FITTED = ("dnp", "dnf", "dni", "dnm", "x", "yes", "true", "1", "do not populate", "do not fit", "not fitted", "no fit", "excluded",
+              "y", "nm", "no stuff", "nostuff", "do not place", "do not mount", "do not install", "not populated", "not mounted", "unpopulated")
+FITTED = ("", "no", "false", "0", "n", "fitted", "populate", "populated", "mount", "mounted", "-")
 COMPARE = ("value", "footprint", "quantity", "mpn", "manufacturer")
 
 
@@ -83,7 +84,7 @@ def read_bom(data: bytes, cfg: BomConfig, known) -> tuple:
     """(Table, rows). Raises Unreadable for anything that cannot be read unambiguously."""
     t = read_table(data, "BOM", ALIASES, cfg.columns, cfg.delimiter, ("reference",))
     rows = []
-    inverted = "dnp" in t.cols and t.header[t.cols["dnp"]].strip().lower() == "fitted"
+    inverted = "dnp" in t.cols and population(t.header[t.cols["dnp"]]) == "positive"
     for line, cells in t.rows:
         row = (line, cells)
         refs = ref_list(t.cell(row, "reference"), known)
@@ -94,7 +95,8 @@ def read_bom(data: bytes, cfg: BomConfig, known) -> tuple:
 def _dnp(t: Table, row, inverted: bool) -> bool | None:
     s = t.cell(row, "dnp").lower()
     if inverted:
-        return False if s in ("yes", "true", "1", "fitted", "x") else True if s in ("no", "false", "0", "not fitted") else None
+        return (False if s in ("yes", "true", "1", "y", "fitted", "x", "populate", "populated", "mount", "mounted", "placed", "installed") else
+                True if s in ("no", "false", "0", "n") or s in NOT_FITTED and s not in ("x", "yes", "true", "1", "y") else None)
     return True if s in NOT_FITTED else False if s in FITTED else None
 
 
@@ -124,6 +126,7 @@ def check_consistency(c: Check, params: dict, cfg: BomConfig, data: bytes, parts
     compare = texts(params["compare"], "compare", COMPARE) if params.get("compare") is not None else list(COMPARE)
     t, rows = read_bom(data, cfg, parts)
     where = _note_rows(c, rows)
+    other_columns(c, t, "bom", "bom")
     for col in ("value", "footprint", "quantity"):
         if col in compare and col not in t.cols:
             c.need(f"the BOM has no {col} column that could be recognised; name it under manufacturing.bom.columns, or leave "
@@ -171,6 +174,12 @@ def check_consistency(c: Check, params: dict, cfg: BomConfig, data: bytes, parts
                    dnp=sorted(r for r, p in parts.items() if p.dnp), excluded=sorted(r for r, p in parts.items() if p.not_in_bom))
     c.config["bom"] = {"delimiter": t.delimiter, "columns": {k: t.header[i] for k, i in t.cols.items()}, "footprint": cfg.footprint,
                        "dnp_parts": cfg.dnp_parts, "compare": compare}
+    for col in ("mpn", "manufacturer"):
+        if c.scope.get(f"{col}_only_in_bom"):
+            c.caveat(f"the schematic gives no {col} for {', '.join(c.scope[f'{col}_only_in_bom'])}; what the BOM gives for them was not compared")
+    used = [x for x in compare if x in t.cols] + ["reference", "dnp"]
+    if [x for x in t.cols if x not in used]:
+        c.caveat(f"columns left out of 'compare': {', '.join(x for x in t.cols if x not in used)}")
     c.caveat("says that the BOM agrees with the schematic, not that the parts are suitable or can be bought")
 
 
@@ -190,6 +199,7 @@ def _compare_row(c: Check, cfg, t: Table, compare, ref, p, r: Row) -> None:
             c.fail(f"bom.{col}", f"{ref}: BOM {col} {r.cells[col]!r}, schematic field {name} {want!r}", ref)
         elif not want and r.cells[col]:
             c.info(f"bom.{col}_only_in_bom", f"{ref}: the BOM gives {col} {r.cells[col]!r}; the schematic gives none", ref)
+            c.scope.setdefault(f"{col}_only_in_bom", []).append(ref)
         elif not want:
             c.scope.setdefault(f"without_{col}", []).append(ref)
 
@@ -210,6 +220,10 @@ def check_intent(c: Check, params: dict, cfg: BomConfig, stated: dict, data: byt
         return
     t, rows = read_bom(data, cfg, known | set(stated))
     where = _note_rows(c, rows)
+    other_columns(c, t, "bom", "bom_intent")
+    unused = sorted(k for k in t.cols if k != "reference" and k not in ("quantity", "dnp") and not any(getattr(s, k) for s in stated.values()))
+    if unused or "quantity" in t.cols:
+        c.caveat(f"columns the intent states nothing about, not compared here: {', '.join(unused + (['quantity'] if 'quantity' in t.cols else []))}")
     for ref, s in stated.items():
         listed = where.get(ref, [])
         fitted = [r for r in listed if r.dnp is False]
@@ -224,6 +238,9 @@ def check_intent(c: Check, params: dict, cfg: BomConfig, stated: dict, data: byt
             continue
         elif not fitted and any(r.dnp for r in listed) and s.populated is not None:
             c.fail("bom_intent.not_populated", f"{ref} must be populated, but the BOM marks it do-not-populate", ref)
+        elif s.populated is None and any(r.dnp for r in listed):
+            c.unsure("bom_intent.not_fitted", f"the BOM marks {ref} do-not-populate, and whether it must be fitted is not stated "
+                     "(manufacturing.parts: populated)", ref)
         for r in listed:
             for col, want in (("mpn", s.mpn), ("manufacturer", s.manufacturer)):
                 if want and col not in t.cols:

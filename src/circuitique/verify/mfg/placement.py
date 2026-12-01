@@ -8,11 +8,12 @@ import re
 import statistics
 
 from ...model import LoadError
+from ...values import values_equal
 from ..project import ProjectError
 from .board_geometry import BoardGeometry, Footprint
 from .common import EPS, Check, Incomplete, angle, choice, flag, keys, length, lengths, ref_map, text, texts
 from .geometry import rotate
-from .table import read_table, table_options
+from .table import Table, other_columns, read_table, table_options
 
 ALIASES = {
     "reference": ("ref", "refs", "reference", "designator", "refdes"),
@@ -20,6 +21,8 @@ ALIASES = {
     "y": ("posy", "mid y", "y", "center-y(mm)", "center-y", "pos y", "y (mm)"),
     "rotation": ("rot", "rotation", "angle", "orientation"),
     "side": ("side", "layer", "tb"),
+    "value": ("val", "value", "comment"),
+    "package": ("package", "footprint", "pattern"),
 }
 SIDES = {"top": "top", "t": "top", "front": "top", "f.cu": "top", "f": "top", "toplayer": "top", "bottom": "bottom", "b": "bottom",
          "bot": "bottom", "back": "bottom", "b.cu": "bottom", "bottomlayer": "bottom"}
@@ -238,9 +241,29 @@ def check_rows(c: Check, params: dict, cfg: PlacementConfig, data: bytes, geo: B
                 c.unsure("placement.side_unreadable", f"{ref}: the side {r.raw.get('side')!r} is not understood", ref)
             elif r.side != fp.side:
                 c.fail("placement.side", f"{ref} is listed on the {r.side}, and is on the {fp.side} of the board", ref)
+    _labels(c, t, seen, geo, parts)
     c.scope.update(rows=len(rows), expected=sorted(want), include=dict(cfg.include),
                    dnp=sorted(r for r, f in geo.footprints.items() if f.dnp))
     c.config["placement_rows"] = {"include": cfg.include, "columns": {k: t.header[i] for k, i in t.cols.items()}}
+
+
+def _labels(c: Check, t: Table, seen: dict, geo: BoardGeometry, parts: dict | None) -> None:
+    """Value and package of the rows against the board; other columns are named."""
+    def plain(s):
+        return re.sub(r"[\s_]+", "_", s.strip())
+
+    for ref, rs in seen.items():
+        fp = geo.footprints.get(ref)
+        if fp is None:
+            continue
+        for r in rs:
+            v = r.raw.get("value")
+            if v is not None and plain(v) != plain(fp.value) and not values_equal(v, fp.value):
+                c.fail("placement.value", f"{ref}: the row gives the value {v!r}, the board {fp.value!r}", ref)
+            p = r.raw.get("package")
+            if p is not None and plain(p) not in (plain(fp.name), plain(fp.name.rsplit(":", 1)[-1])):
+                c.fail("placement.package", f"{ref}: the row gives the package {p!r}, the board {fp.name!r}", ref)
+    other_columns(c, t, "placement", "placement", False)
 
 
 # ---- positions
@@ -310,6 +333,8 @@ def check_position(c: Check, params: dict, cfg: PlacementConfig, data: bytes, ge
         c.caveat(f"only {', '.join(only)} were compared")
     scale = 25.4 if cfg.units == "inch" else 1.0
     c.limits = {"tolerance_mm": cfg.tolerance, "rotation_tolerance_deg": cfg.rotation_tolerance}
+    c.caveat(f"columns of the file not compared here: {', '.join(h for i, h in enumerate(t.header) if i not in [t.cols[k] for k in ('reference', 'x', 'y', 'rotation')])}"
+             if len(t.header) > 4 else "no other columns in the file")
     done: list = []                       # (row, fp, expected xy, actual xy mm, expected rot)
     for r in rows:
         fp = geo.footprints.get(r.ref)

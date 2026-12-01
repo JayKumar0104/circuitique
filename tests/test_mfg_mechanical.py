@@ -416,3 +416,27 @@ def test_turned_slots_equal_what_kicad_drills(px, py, drill, want):
     g = load_geometry(board(fp("X2", 118, 118, 30, pads=[pad("2", px, py, 3, 3.5, kind="thru_hole", drill=drill, angle=30)])).encode(), "b")
     pts, d = g.footprints["X2"].pads[0].hole()
     assert d == 1 and sorted((x - 100, 132 - y) for x, y in pts) == [pytest.approx(w, abs=6e-4) for w in want]
+
+
+# ---- parts without a stated body (review finding 17)
+
+def test_edge_with_one_stated_body_does_not_vouch_for_the_others(tmp_path):
+    two = [pad("1", -1, 0), pad("2", 1, 0)]
+    parts = lambda x: [fp("J1", 110, 115, pads=two), fp("U2", x, 115, pads=two)]          # noqa: E731
+    b = {"J1": rect(-2, -1, 4, 1)}
+    r, _, _ = edge(tmp_path, parts(130), b)
+    assert r["verdict"] == "pass" and any("U2" in c and "only their pads" in c for c in r["caveats"])
+    r, found, _ = edge(tmp_path, parts(165), b)                     # 15 mm past the right edge
+    assert r["verdict"] == "fail" and ("edge.off_board", ("U2",)) in found
+    assert edge(tmp_path, parts(150), b)[0]["verdict"] == "fail"    # one pad at 151
+    assert edge(tmp_path, parts(149), b)[0]["verdict"] == "pass"    # the outer pad's centre is on the edge: castellated
+    r, _, _ = edge(tmp_path, parts(165), b, {"parts": ["J1"]})
+    assert r["verdict"] == "pass" and any("only J1" in c for c in r["caveats"])
+
+
+def test_keepout_names_what_it_does_not_look_at(tmp_path):
+    rule = '(zone (layers "F.Cu") (keepout (tracks not_allowed)) (polygon (pts (xy 101 101) (xy 102 101) (xy 102 102))))'
+    r, _, _ = one(tmp_path, "mfg.keepout", {"keepouts": {"k": {"edge": "left", "width": 2}}, "bodies": {"J1": rect(-2, -1, 4, 1)}}, {},
+                  board=board(fp("J1", 130, 115), fp("U2", 140, 115), rule))
+    text = " ".join(r["caveats"])
+    assert r["verdict"] == "pass" and "via copper" in text and "filled areas" in text and "U2" in text and "rule area" in text
