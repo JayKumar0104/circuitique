@@ -1,85 +1,102 @@
 """Which checks notice which defects: run the verification on mutants of the project and analyse the answers.
 
-Columns are checks, not engines. A cell says what one check did about one mutant:
+Columns are checks, not engines. Whether a check is in scope of a mutant is decided before its answer is looked at: it is iff
+its declared aspects and the mutation's have one in common and one of its passing requirements reads a file that the mutation
+changed. The denominator of a check is the number of mutants in scope, whatever it answered. A cell says what it did:
 
-- ``detected``       a requirement of the check went from pass to fail;
-- ``noted``          no verdict changed, but there are new findings;
-- ``withheld``       a pass became not verified / indeterminate: the check refuses to vouch but diagnoses nothing. Never
-                     counted as detected;
-- ``missed``         the check examines this kind of defect, read a file the mutation changed, and still passes;
-- ``out_of_scope``   the check does not examine this kind of defect;
-- ``blind``          none of the files the check reads was changed;
-- ``not_evaluated``  the project states no requirement for the check, or none that passes on the unmutated project;
-- ``unavailable``    the tool is missing; ``error``: the run itself failed.
+- ``detected``       in scope, and a requirement of the check went from pass to fail;
+- ``noted``          in scope; no verdict changed, but there are new findings;
+- ``withheld``       in scope; a pass became not verified / indeterminate: the check refuses to vouch but diagnoses nothing.
+                     Never counted as detected;
+- ``missed``         in scope, and it still passes;
+- ``error``          the run itself failed or ran out of time (in scope or not);
+- ``detected_outside``  a requirement failed although the check was not in scope; shown and counted apart, never in a ratio;
+- ``out_of_scope``   the declared aspects have none in common with the mutation's; ``blind``: they do, but no file the check
+                     reads was changed;
+- ``not_evaluated``  the project states no requirement for the check, none passes on the unmutated project, or all of them read
+                     files that are left out of this mutant (a board that would have to be laid out again);
+- ``unavailable``    the tool is missing.
 
-On controls a failing requirement is a ``false_alarm`` and an unchanged verdict is ``quiet``. Everything is a count over the
-mutants that were executed; nothing is extrapolated to defects that were not.
+On controls a failing requirement is a ``false_alarm`` and an unchanged verdict is ``quiet``. If a requirement that a derived
+file is current (``artifact.*``) fails on a mutant whose derived files were all exported again, the mutant is invalid. Everything
+is a count over the mutants that were executed; nothing is extrapolated to defects that were not.
+
+Exit code of the command: 0 when every stated requirement passes on the unmutated project (or does not apply to it), so all of
+them were evaluated; 3 when some do not, when nothing passes, when no mutant could be executed, or when the campaign was
+cancelled; 1 when files of the project changed meanwhile; 2 when the campaign could not be started.
 """
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import copy as _copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
+import pickle
 import re
+import signal
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 
 from ..model import LoadError
-from . import mutators
-from .engines.base import Engine, find_executable
-from .evidence import assess, code_digest
-from .model import EngineResult, Status, Verdict
-from .mutators import CATEGORIES, Bench, Copy, Interrupted, Invalid, Mutation, Unavailable, tree_hashes
-from .project import ROLES, Project, hash_path
+from . import kicad_cli, mutators
+from .engines.base import Context, Engine, find_executable
+from .evidence import assess
+from .model import Capability, EngineResult, Status
+from .mutators import BOARD_ROLES, CATEGORIES, Bench, Copy, Interrupted, Invalid, Mutation, Unavailable, tree_hashes
+from .project import ROLES, Project, hash_artifact, hash_path, load_project
 from .registry import all_engines, engines_by_kind
-from .runner import run_project
+from .runner import _load_design, run_project
 
-FORMAT = 1
-OUTCOMES = ("detected", "noted", "withheld", "missed", "out_of_scope", "blind", "not_evaluated", "unavailable", "error")
+FORMAT = 2
+OUTCOMES = ("detected", "noted", "withheld", "missed", "error", "detected_outside", "out_of_scope", "blind", "not_evaluated", "unavailable")
 DEFECTS = ("design", "inconsistency")
 
 
 @dataclass(frozen=True)
 class Column:
-    """A check. ``aspects`` and ``categories`` say what it is meant to examine, ``roles`` what it reads (used when a result
-    does not say itself), ``tools`` which external program it rests on."""
+    """A check. ``aspects`` says what it examines, ``roles`` what it reads (used when a result does not say itself), ``tools``
+    which external program it rests on."""
 
     key: str
     title: str
     kinds: tuple          # requirement kinds; a trailing "*" matches any ending
     aspects: tuple
     roles: tuple
-    categories: tuple = DEFECTS
     tools: tuple = ()
     findings: tuple = ()  # prefixes of the finding kinds that belong to it, when they differ from its requirement kinds
 
 
-# A check that only compares artifacts with each other is not meant to notice a defect that is in all of them, so its
-# categories are limited to "inconsistency". If it fails on a design defect anyway, that counts as detected.
-_INCONSISTENCY = ("inconsistency",)
+# The aspects are what the check looks at in the files it reads, also where it can only notice a disagreement between them:
+# such a check is in scope of a defect that is the same in every file, and is expected to miss it.
 COLUMNS = (
-    Column("structural_netlist", "structural netlist", ("structure.netlist",), ("value", "connectivity", "footprint"), ("spec", "netlist")),
-    Column("structural_board", "structural board", ("structure.board",), ("connectivity", "footprint"), ("spec", "netlist", "board"), _INCONSISTENCY),
-    Column("erc", "ERC", ("erc.*",), ("connectivity",), ("schematic",), tools=("kicad-cli",)),
-    Column("drc", "DRC", ("drc.*",), ("connectivity", "geometry", "footprint"), ("board", "schematic"), tools=("kicad-cli",),
-           findings=("drc.*", "unconnected.*", "parity.*")),
-    Column("currency", "export currency", ("artifact.*",), ("freshness",), tuple(ROLES), _INCONSISTENCY, ("kicad-cli",),
+    Column("structural_netlist", "structural netlist", ("structure.netlist",), ("value", "connectivity", "footprint", "population"),
+           ("spec", "netlist")),
+    Column("structural_board", "structural board", ("structure.board",), ("connectivity", "footprint"), ("spec", "netlist", "board")),
+    Column("erc", "ERC", ("erc.*",), ("connectivity", "footprint"), ("schematic",), ("kicad-cli",)),
+    # parity compares values, fields, footprints, nets and the do-not-populate mark; the rules look at copper and courtyards
+    Column("drc", "DRC", ("drc.*",), ("connectivity", "geometry", "footprint", "layout", "value", "population", "position", "orientation", "rating"),
+           ("board", "schematic"), ("kicad-cli",), ("drc.*", "unconnected.*", "parity.*")),
+    Column("currency", "export currency", ("artifact.*",), ("freshness",), tuple(ROLES), ("kicad-cli",),
            ("netlist_stale", "bom_stale", "placement_stale", "fabrication_stale")),
-    Column("deck", "deck cross-check", ("sim.deck_matches_kicad",), ("connectivity", "value"), ("schematic", "netlist"), _INCONSISTENCY, ("kicad-cli",)),
-    Column("simulation", "simulation", ("sim.*",), ("value", "connectivity", "population"), ("netlist",), tools=("ngspice",)),
-    Column("ratings", "ratings", ("rating.*",), ("rating",), ("netlist",), tools=("ngspice",)),
-    Column("statistics", "statistics", ("stat.*", "fault.*"), ("value",), ("netlist",), tools=("ngspice",)),
-    Column("bom", "BOM consistency", ("mfg.bom_consistency",), ("value", "footprint", "population"), ("bom", "netlist"), _INCONSISTENCY),
-    Column("bom_intent", "BOM intent", ("mfg.bom_intent",), ("value", "footprint", "population", "rating"), ("bom",)),
-    Column("placement", "placement", ("mfg.placement*",), ("position", "orientation", "population"), ("placement", "board"), _INCONSISTENCY),
+    Column("deck", "deck cross-check", ("sim.deck_matches_kicad",), ("connectivity", "value", "population"), ("schematic", "netlist"), ("kicad-cli",)),
+    Column("simulation", "simulation", ("sim.*",), ("value", "connectivity", "population", "orientation"), ("netlist",), ("ngspice",)),
+    # a stress is computed from the circuit: values, connections and fitted parts count as much as the rating itself
+    Column("ratings", "ratings", ("rating.*",), ("rating", "value", "connectivity", "population", "orientation"), ("netlist",), ("ngspice",)),
+    Column("statistics", "statistics", ("stat.*", "fault.*"), ("value", "connectivity", "population", "orientation"), ("netlist",), ("ngspice",)),
+    Column("bom", "BOM consistency", ("mfg.bom_consistency",), ("value", "footprint", "population"), ("bom", "netlist")),
+    Column("bom_intent", "BOM intent", ("mfg.bom_intent",), ("value", "footprint", "population"), ("bom",)),
+    Column("placement", "placement", ("mfg.placement*",), ("position", "orientation", "population", "value", "footprint"), ("placement", "board")),
     Column("mechanical", "mechanical", ("mfg.orientation", "mfg.edge", "mfg.board_size", "mfg.keepout"), ("position", "orientation", "geometry"), ("board",)),
-    Column("fabrication", "fabrication files", ("mfg.fab*",), ("files", "geometry"), ("gerbers", "drill", "board", "ipc356"), _INCONSISTENCY),
+    # net and pad attributes and the IPC-D-356 records carry nets; flashes carry pad positions and sizes
+    Column("fabrication", "fabrication files", ("mfg.fab*",), ("files", "geometry", "connectivity", "position", "orientation", "footprint"),
+           ("gerbers", "drill", "board", "ipc356", "netlist")),
 )
-GUARD = Column("evidence_guard", "evidence guard", (), ("intent", "evidence"), (), ("infrastructure",))
+GUARD = Column("evidence_guard", "evidence guard", (), ("intent", "evidence"), ())
 # what each currency requirement compares (its result may say so itself)
 KIND_ROLES = {"artifact.netlist_current": ("schematic", "netlist"), "artifact.bom_current": ("schematic", "bom"),
               "artifact.placement_current": ("board", "placement"), "artifact.fabrication_current": ("board", "gerbers", "drill")}
@@ -129,7 +146,7 @@ def input_key(project: Project, res: EngineResult) -> str | None:
     items, dirs = [], set()
     for role in sorted(roles_read(res)):
         p = project.artifact(role)
-        items.append((role, hash_path(p) if p else None))
+        items.append((role, hash_artifact(role, p) if p else None))      # with the sub-sheets
         if p and role in ("schematic", "board", "project"):
             dirs.add(os.path.dirname(p))
     for d in sorted(dirs):
@@ -181,6 +198,79 @@ class Replay(Engine):
         return res
 
 
+class Remote(Engine):
+    """A registered engine run in a process of its own, so that a substituted tool and another temporary directory never show
+    in this process (which may be a server, or may be running other mutants)."""
+
+    def __init__(self, engine: Engine, env: dict, owned: str, timeout: float, cancel):
+        self.engine, self.env, self.owned, self.timeout, self.cancel = engine, env, owned, timeout, cancel
+        self.name, self.kinds, self.origin = engine.name, engine.kinds, engine.origin
+        self.runs_without_requirements = getattr(engine, "runs_without_requirements", False)
+        self.answer = None
+
+    def _child(self, project: Project):
+        if self.answer is None:
+            out = os.path.join(self.owned, f"answer-{self.name}.pickle")
+            args = json.dumps({"path": [os.path.abspath(x) for x in sys.path if x], "engine": self.name, "project": project.path, "timeout": self.timeout, "work": self.owned, "out": out})
+            code = "import json, sys; a = json.loads(sys.stdin.read()); sys.path[:] = a['path']; from circuitique.verify.coverage import _serve; _serve(a)"
+            try:
+                p = subprocess.Popen([sys.executable, "-I", "-B", "-c", code], cwd=self.owned, env={**os.environ, **self.env, "TMPDIR": self.owned},
+                                     stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=os.name == "posix")
+                p.stdin.write(args.encode())
+                p.stdin.close()
+            except OSError as e:
+                raise Interrupted(f"the engine could not be started in a process of its own: {e}") from e
+            while p.poll() is None:
+                try:
+                    p.wait(0.05)
+                except subprocess.TimeoutExpired:
+                    if self.cancel.is_set():
+                        p.terminate()      # it cancels its engine, which ends its own programs
+                        try:
+                            p.wait(10)
+                        except subprocess.TimeoutExpired:
+                            p.kill()
+                            p.wait()
+            try:
+                with open(out, "rb") as fh:      # written by our own process into a directory made for it
+                    self.answer = pickle.load(fh)
+            except (OSError, EOFError, pickle.UnpicklingError) as e:
+                raise Interrupted(f"the engine {self.name} in a process of its own gave no answer (exit code {p.returncode})") from e
+        return self.answer
+
+    def probe(self, project=None) -> Capability:
+        return self._child(project)[0]
+
+    def validate(self, project):
+        return self.engine.validate(project)
+
+    def run(self, ctx, requirements):
+        _cap, res, problem = self._child(ctx.project)
+        if problem:
+            raise LoadError(problem)
+        return res
+
+
+def _serve(a: dict) -> None:
+    """The other end of ``Remote``: run one engine on one project and write (capability, result, problem)."""
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    e = next(x for x in all_engines() if x.name == a["engine"])
+    project = load_project(a["project"])
+    cap, res, problem = e.probe(project), None, None
+    reqs = [r for r in project.intent.requirements if r.kind in e.kinds]
+    if cap.available:
+        ctx = Context(project, workdir=tempfile.mkdtemp(prefix="engine-", dir=a["work"]), timeout=a["timeout"], cancel=stop)
+        _load_design(ctx)
+        try:
+            res = e.run(ctx, reqs)
+        except LoadError as err:
+            problem = str(err)
+    with open(a["out"] + ".part", "xb") as fh:
+        pickle.dump((cap, res, problem), fh)
+    os.replace(a["out"] + ".part", a["out"])
+
+
 @dataclass
 class Baseline:
     report: dict
@@ -206,9 +296,10 @@ def _finding_columns(f: dict, base: Baseline) -> list:
     return by_kind or (own if len(own) == 1 else [])
 
 
-def read_roles(col: Column, rid: str, result: dict, base: Baseline) -> set:
-    """What one requirement rests on: stated by its result, else by the kind or the column, as far as the engine read it."""
-    stated = {r for x in (base.reqs[rid], result) for r in (x.get("scope") or {}).get("inputs") or ()}
+def read_roles(col: Column, rid: str, base: Baseline) -> set:
+    """What one requirement rests on, according to its result on the unmutated project, else by its kind or the column, as far
+    as the engine read it."""
+    stated = set((base.reqs[rid].get("scope") or {}).get("inputs") or ())
     if stated:
         return stated
     kind = base.reqs[rid]["kind"]
@@ -217,60 +308,79 @@ def read_roles(col: Column, rid: str, result: dict, base: Baseline) -> set:
     return roles & set(eng.result.inputs) if eng is not None and eng.result is not None and eng.result.inputs else roles
 
 
-def judge(m: Mutation, col: Column, base: Baseline, rep: dict, changed, engines: dict, *, timed_out: bool = False) -> dict:
-    """One cell of the matrix."""
-    control = m.category.startswith("control")
+def scope_of(m: Mutation, col: Column, base: Baseline, changed, left_out: str = "") -> tuple:
+    """(state, requirements, detail), decided from declarations and from the unmutated project alone. The state is ``in``, or the
+    outcome of a cell that is not in scope."""
     rids = [r for r, c in base.by_req.items() if c.key == col.key]
     if not rids:
-        return {"outcome": "not_evaluated", "detail": "the project states no requirement for this check"}
+        return "not_evaluated", [], "the project states no requirement for this check"
     passing = base.passing(col)
     if not passing:
-        st = {base.reqs[r]["status"] for r in rids}
-        if st == {"unavailable"}:
-            return {"outcome": "unavailable", "detail": "the tool is not available"}
-        return {"outcome": "not_evaluated", "detail": "no requirement of this check passes on the unmutated project"}
+        if {base.reqs[r]["status"] for r in rids} == {"unavailable"}:
+            return "unavailable", [], "the tool is not available"
+        return "not_evaluated", [], "no requirement of this check passes on the unmutated project"
+    read = {r: read_roles(col, r, base) for r in passing}
+    if left_out:
+        passing = [r for r in passing if not read[r] & set(BOARD_ROLES)]
+        if not passing:
+            return "not_evaluated", [], left_out
+    if m.category.startswith("control"):
+        return "control", passing, ""
+    if m.tool is not None:
+        return ("in" if m.tool in col.tools else "out_of_scope"), passing, ""
+    if not set(m.aspects) & set(col.aspects):
+        return "out_of_scope", passing, ""
+    roles = set().union(*(read[r] for r in passing))
+    if not roles & set(changed):
+        return "blind", passing, f"reads {', '.join(sorted(roles)) or 'nothing declared'}"
+    return "in", passing, ""
+
+
+def judge(m: Mutation, col: Column, base: Baseline, rep: dict, changed, engines: dict, *, timed_out: bool = False, left_out: str = "") -> dict:
+    """One cell of the matrix: the scope first, then the answer."""
+    scope, passing, detail = scope_of(m, col, base, changed, left_out)
+    if not passing:
+        return {"outcome": scope, "in_scope": False, "detail": detail}
+    inside = scope == "in"
+    out = {"in_scope": inside}
     now = {r["id"]: r for r in rep["requirements"]}
     failed = [r for r in passing if r in now and now[r]["verdict"] == "fail"]
     if failed:
-        return {"outcome": "false_alarm" if control else "detected", "requirements": failed, "detail": now[failed[0]]["reason"][:200]}
+        o = "false_alarm" if scope == "control" else "detected" if inside else "detected_outside"
+        return {**out, "outcome": o, "requirements": failed, "detail": now[failed[0]]["reason"][:200]}
     present = [r for r in passing if r in now]
     other = [r for r in present if now[r]["verdict"] != "pass"]
     if other:
         r0 = now[other[0]]
         reason = r0["reason"][:200]
-        status = r0["status"]
         if timed_out or any(now[r]["status"] in ("timeout", "cancelled") for r in other) or "internal error" in reason:
-            out = "error"
-        elif status == "unavailable" and m.tool is None:
-            out = "unavailable"
+            o = "error"
+        elif r0["status"] == "unavailable" and m.tool is None:
+            o = "unavailable"
         else:
-            out = "withheld"
-        return {"outcome": out, "requirements": other, "detail": reason}
+            o = "withheld" if inside or scope == "control" else scope
+        return {**out, "outcome": o, "requirements": other, "detail": reason if o != scope else f"a pass was withheld: {reason}"}
     if not present:
-        return {"outcome": "not_evaluated", "detail": "its requirement is not in the mutated intent file"}
+        return {"outcome": "not_evaluated", "in_scope": False, "detail": "its requirement is not in the mutated intent file"}
     old = {finding_key(f) for f in base.report["findings"]}
     failing_engines = {base.engine_of.get(r) for r, x in now.items() if x["verdict"] == "fail"}
     # an error that made another requirement of the same engine fail says nothing about this check
     new = [f for f in rep["findings"] if finding_key(f) not in old and col.key in _finding_columns(f, base)
            and (f["severity"] != "error" or f["engine"] not in failing_engines)]
-    if new:
-        return {"outcome": "noted", "detail": f"{len(new)} new finding(s), first: {new[0]['message'][:150]}", "findings": len(new)}
-    if control:
-        return {"outcome": "quiet"}
+    if new and (inside or scope == "control"):
+        return {**out, "outcome": "noted", "detail": f"{len(new)} new finding(s), first: {new[0]['message'][:150]}", "findings": len(new)}
+    if scope == "control":
+        return {**out, "outcome": "quiet"}
+    if not inside:
+        return {**out, "outcome": scope, **({"detail": detail} if detail else {})}
+    used = [engines[base.engine_of[r]] for r in present if base.engine_of.get(r) in engines]
     if m.tool is not None:
-        if m.tool not in col.tools:
-            return {"outcome": "out_of_scope"}
-        calls = sum(e.calls for r in present for e in [engines.get(base.engine_of[r])] if e)
-        if not calls and "missing" not in m.notes:
-            return {"outcome": "blind", "detail": "the check did not start the tool"}
-        return {"outcome": "missed", "requirements": present, "detail": "passes although the tool did not work"}
-    scoped = m.based_on.category if m.based_on is not None else m.category
-    if scoped not in col.categories or not set(m.aspects) & set(col.aspects):
-        return {"outcome": "out_of_scope"}
-    read = set().union(*(read_roles(col, r, now[r], base) for r in present))
-    if not read & set(changed) or all(engines[base.engine_of[r]].replayed for r in present if base.engine_of[r] in engines):
-        return {"outcome": "blind", "detail": f"reads {', '.join(sorted(read)) or 'nothing declared'}"}
-    return {"outcome": "missed", "requirements": present}
+        if not sum(e.calls for e in used) and "missing" not in m.notes:
+            return {"outcome": "blind", "in_scope": False, "detail": "the check did not start the tool"}
+        return {**out, "outcome": "missed", "requirements": present, "detail": "passes although the tool did not work"}
+    if used and all(e.replayed for e in used):     # cannot be: an input changed, so the answer may not be the old one
+        return {**out, "outcome": "error", "detail": "the earlier answer was reused although an input changed"}
+    return {**out, "outcome": "missed", "requirements": present}
 
 
 class Campaign:
@@ -296,6 +406,8 @@ class Campaign:
         by_req = {r["id"]: column_of(r["kind"], self.columns) for r in rep["requirements"]}
         used = {c.key: c for c in by_req.values()}
         cols = [c for c in self.columns if c.key in used] + [used[k] for k in sorted(used) if k.startswith("other:")]
+        if self.cancel.is_set():
+            raise LoadError("cancelled before the first mutant")
         slow = [r["id"] for r in rep["requirements"] if r["status"] == "timeout"]
         if slow:
             raise LoadError(f"the unmutated project did not finish within the time limit ({', '.join(slow[:5])}); raise --timeout")
@@ -308,10 +420,12 @@ class Campaign:
             n = self.n
         return self.bench.copy(os.path.join(self.bench.workdir, f"m{n}"))
 
-    def verify(self, project: Project, *, force=(), log=None, fresh=False, only=None):
+    def verify(self, project: Project, *, force=(), log=None, fresh=False, only=None, remote=None):
         dl = Deadline(self.limit, self.cancel)
-        eng = {e.name: Replay(e, self.base.engines[e.name], force=force is True or e.name in (force or ()), log=log, fresh_probe=fresh)
-               for e in self.engines}
+        # remote: the forced engines run in a process of their own, the others answer with their result on the unmutated project
+        far = {e.name: Remote(e, remote[0], remote[1], self.timeout, dl) for e in self.engines if e.name in force} if remote else {}
+        eng = {e.name: Replay(far.get(e.name, e), self.base.engines[e.name], force=force is True or e.name in (force or ()), log=log,
+                              fresh_probe=e.name in far or fresh and not remote) for e in self.engines}
         rep = run_project(project, engines=list(eng.values()), timeout=self.timeout, cancel=dl, only=only)
         return rep, eng, dl
 
@@ -328,13 +442,13 @@ class Campaign:
                 w = mutators.Witness("unavailable", str(e))
             except (Invalid, LoadError, ValueError, OSError) as e:
                 w = mutators.Witness("invalid", f"{e}"[:300])
-            rec["reason"], rec["observed"] = w.reason, copy.observed[:6]
+            rec["reason"], rec["observed"], rec["left_out"] = w.reason, copy.observed[:6], copy.left_out
             rec["parts"] = list(m.parts or copy.touched)
             if w.state != "valid":
                 rec["state"] = w.state
                 return rec
             if m.status_only:
-                rec["cells"] = {c.key: {"outcome": "out_of_scope"} for c in self.base.columns}
+                rec["cells"] = {c.key: {"outcome": "out_of_scope", "in_scope": False} for c in self.base.columns}
                 rec["cells"][GUARD.key] = self._guard(m, copy, rec)
                 return rec
             self._evaluate(m, copy, rec)
@@ -347,41 +461,51 @@ class Campaign:
             rec["runtime_s"] = round(time.monotonic() - t0, 3)
         return rec
 
-    def _evaluate(self, m: Mutation, copy: Copy, rec: dict) -> None:
-        saved: dict = {}
-        log = before = None
-        refused = False
-        force: object = ()
-        if m.env is not None:
-            d = copy.root + "-tool"
-            owned = mutators.owned_directory(self.bench.workdir)
-            env = m.env(d, owned)
-            log = os.path.join(d, "calls.log")
-            force = {self.base.engine_of[r] for r, c in self.base.by_req.items() if m.tool in c.tools and r in self.base.engine_of}
-            saved = {k: os.environ.get(k) for k in env}
-            # only while no other mutant runs: these mutants are executed one at a time. The runner's scratch directory goes
-            # into the owned directory, because that is the only place where a stand-in may change a file.
-            os.environ.update(env)
-            before, tempfile.tempdir = tempfile.tempdir, owned
-        elif m.operator == "control_none" or {"intent", "project file"} & set(rec["changed"]):
-            force = True
+    def _substitute(self, m: Mutation, copy: Copy) -> tuple:
+        """Run with a tool replaced. Registered engines run in a process of their own. Others cannot, so for them the environment
+        of this process is changed and restored while no other mutant runs (see ``alone``)."""
+        d = copy.root + "-tool"
+        owned = mutators.owned_directory(self.bench.workdir)
+        env = m.env(d, owned)
+        log = os.path.join(d, "calls.log")
+        force = {self.base.engine_of[r] for r, c in self.base.by_req.items() if m.tool in c.tools and r in self.base.engine_of}
         try:
-            rep, eng, dl = self.verify(copy.project, force=force, log=log, fresh=m.env is not None)
-        finally:
-            for k, v in saved.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
-            if m.env is not None:
+            if not alone(m, self.engines):
+                return (*self.verify(copy.project, force=force, log=log, remote=(env, owned)), os.path.exists(os.path.join(d, "refused.log")))
+            saved, before, versions = {k: os.environ.get(k) for k in env}, tempfile.tempdir, dict(kicad_cli._versions)
+            # the runner's scratch directory goes into the owned directory, the only place where a stand-in may change a file
+            os.environ.update(env)
+            tempfile.tempdir = owned
+            try:
+                return (*self.verify(copy.project, force=force, log=log, fresh=True), os.path.exists(os.path.join(d, "refused.log")))
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
                 tempfile.tempdir = before
-                refused = os.path.exists(os.path.join(d, "refused.log"))
-                self.bench.discard(d)
-                self.bench.discard(owned)
+                kicad_cli._versions.clear()
+                kicad_cli._versions.update(versions)
+        finally:
+            self.bench.discard(d)
+            self.bench.discard(owned)
+
+    def _evaluate(self, m: Mutation, copy: Copy, rec: dict) -> None:
+        refused = False
+        if m.env is not None:
+            rep, eng, dl, refused = self._substitute(m, copy)
+        else:
+            project = copy.project
+            if copy.left_out:     # what would have to be laid out again is no part of the mutant
+                project = replace(project, artifacts={r: p for r, p in project.artifacts.items() if r not in BOARD_ROLES})
+            force = m.operator == "control_none" or bool({"intent", "project file"} & set(rec["changed"]))
+            rep, eng, dl = self.verify(project, force=force or ())
         if self.cancel.is_set():
             rec["state"], rec["reason"] = "cancelled", "the campaign was cancelled"
             return
-        rec["verdicts"] = {r["id"]: r["verdict"] for r in rep["requirements"]}
+        rec["verdicts"] = {r["id"]: r["verdict"] for r in rep["requirements"] if not copy.left_out or r["id"] not in self.base.reqs
+                           or not read_roles(self.base.by_req[r["id"]], r["id"], self.base) & set(BOARD_ROLES)}
         rec["engines"] = {n: {"replayed": e.replayed, "status": next((x["status"] for x in rep["engines"] if x["engine"] == n), "not_run"),
                               "runtime_s": next((x["runtime_s"] for x in rep["engines"] if x["engine"] == n), 0.0)} for n, e in eng.items()}
         if refused:
@@ -390,8 +514,14 @@ class Campaign:
         if dl.expired:
             rec["state"], rec["reason"] = "error", f"not finished within {self.limit:g} s"
             return
+        # every derived file was exported again, so a stale one is a mistake of the mutation, whoever notices it
+        stale = [r for r in failing(rec, self.base) if self.base.reqs[r]["kind"].startswith("artifact.")] if m.current else []
+        if stale:
+            why = next(x["reason"] for x in rep["requirements"] if x["id"] == stale[0])
+            rec["state"], rec["reason"], rec["verdicts"] = "invalid", f"propagation error, not a detection: {stale[0]}: {why}"[:300], {}
+            return
         for c in self.base.columns:
-            rec["cells"][c.key] = judge(m, c, self.base, rep, rec["changed"], eng)
+            rec["cells"][c.key] = judge(m, c, self.base, rep, rec["changed"], eng, left_out=copy.left_out)
         if not m.category.startswith("control"):
             rec["cells"][GUARD.key] = self._guard(m, copy, rec)
         if m.category == "infrastructure":
@@ -400,7 +530,7 @@ class Campaign:
     def _guard(self, m: Mutation, copy: Copy, rec: dict) -> dict:
         """What the status command would say about the unmutated project's report next to the mutated files."""
         if m.category != "infrastructure" or m.tool is not None:
-            return {"outcome": "out_of_scope"}
+            return {"in_scope": False, "outcome": "out_of_scope"}
         hit, total, why = 0, 0, []
         for e in self.base.report["engines"]:
             if not e["requirements"] or e["status"] != "completed":
@@ -417,16 +547,16 @@ class Campaign:
                 hit += 1
                 why += [r for r in reasons if r not in why]
         if not total:
-            return {"outcome": "blind", "detail": "no evidence rests on this file"}
+            return {"in_scope": False, "outcome": "blind", "detail": "no evidence rests on this file"}
         if hit < total:
-            return {"outcome": "missed", "detail": f"{total - hit} of {total} engine report(s) still count as valid"}
+            return {"in_scope": True, "outcome": "missed", "detail": f"{total - hit} of {total} engine report(s) still count as valid"}
         # a changed intent or specification is reported, but nothing says that the change is wrong
-        return {"outcome": "detected" if m.status_only else "noted", "detail": "; ".join(why)[:200]}
+        return {"in_scope": True, "outcome": "detected" if m.status_only else "noted", "detail": "; ".join(why)[:200]}
 
     def _infra(self, m: Mutation, rec: dict) -> str:
         """failing | withheld | reported | silent: what a user would see of a defect in the verification itself."""
         cells = [c["outcome"] for k, c in rec["cells"].items() if k != GUARD.key]
-        if "detected" in cells:
+        if "detected" in cells or "detected_outside" in cells:
             return "failing"
         if m.tool is not None:
             return "silent" if "missed" in cells else "withheld" if "withheld" in cells else "no check rests on it"
@@ -476,7 +606,10 @@ class Campaign:
         try:
             d.apply(copy)
             m.edit(copy)
-            rep, _eng, dl = self.verify(copy.reload(), force=True, only={self.base.engine_of[r] for r in hurt})
+            project = copy.reload()
+            if copy.left_out:
+                project = replace(project, artifacts={r: p for r, p in project.artifacts.items() if r not in BOARD_ROLES})
+            rep, _eng, dl = self.verify(project, force=True, only={self.base.engine_of[r] for r in hurt})
             if dl.is_set() or any(r["status"] in ("timeout", "cancelled") for r in rep["requirements"] if r["id"] in hurt):
                 return None
             return {r["id"]: r["verdict"] for r in rep["requirements"] if r["id"] in hurt}
@@ -484,6 +617,13 @@ class Campaign:
             return None
         finally:
             copy.cleanup()
+
+
+def alone(m: Mutation, engines) -> bool:
+    """Whether a mutant changes this process and so must run with nothing beside it: a substituted tool and an engine that is
+    not one of the registered ones, which a process of its own could not make."""
+    known = {type(e) for e in all_engines()}
+    return m.env is not None and any(type(e) not in known for e in engines)
 
 
 def failing(rec: dict, base: Baseline) -> list:
@@ -537,46 +677,70 @@ def _ids(recs) -> list:
     return [r["id"] for r in recs]
 
 
-# what to add, by the artifact that is wrong and by aspect
+# what to add, by the artifact that is wrong and by aspect: (requirement kinds, what one of them would have to do)
 SUGGEST = {
     "design": {
-        "value": "state the value in the specification, or add a requirement that depends on it",
-        "connectivity": "state the pins in the specification, or add a requirement that depends on them",
-        "footprint": "state the footprint in the specification",
-        "population": "add a requirement that states whether the part is fitted",
-        "rating": "add a rating requirement",
-        "position": "add a board geometry requirement (drc.*) that covers it",
-        "geometry": "add a board geometry requirement (drc.*) that covers it",
-        "orientation": "state the pins in the specification, or add a requirement that depends on them",
+        "value": [("structure.netlist", "states the value"), ("sim.*", "depends on the value")],
+        "connectivity": [("structure.netlist", "states the pins"), ("sim.*", "depends on the connection")],
+        "footprint": [("structure.netlist", "states the footprint"), ("mfg.bom_intent", "states the footprint")],
+        "population": [("mfg.bom_intent", "states whether the part is fitted")],
+        "rating": [("rating.*", "covers the part")],
+        "position": [("mfg.edge", "covers the part"), ("drc.*", "covers it")],
+        "geometry": [("drc.*", "covers it"), ("mfg.edge", "covers it")],
+        "orientation": [("structure.netlist", "states the pins"), ("mfg.orientation", "covers the part")],
     },
-    "schematic": {"": "add artifact.netlist_current, which compares the netlist with the schematic"},
-    "bom": {"": "add a BOM requirement (mfg.bom) or artifact.bom_current"},
-    "placement": {"": "add a placement requirement (mfg.placement.*) or artifact.placement_current"},
-    "board": {"connectivity": "add structure.board or a board rule check (drc.*)",
-              "": "add requirements that the files made from the board are current (artifact.placement_current, artifact.fabrication_current)"},
-    "gerbers": {"": "add a fabrication file requirement (mfg.fab.*) or artifact.fabrication_current"},
-    "drill": {"": "add a fabrication file requirement (mfg.fab.*) or artifact.fabrication_current"},
+    "schematic": {"": [("artifact.netlist_current", "compares the netlist with the schematic")]},
+    "bom": {"": [("mfg.bom_consistency", "compares the BOM with the netlist"), ("artifact.bom_current", "compares the BOM with the schematic"),
+                 ("mfg.bom_intent", "states what the BOM must say")]},
+    "placement": {"": [("mfg.placement_rows", "compares the rows with the board"), ("mfg.placement_position", "compares the positions with the board"),
+                       ("artifact.placement_current", "compares the file with an export of the board")]},
+    "board": {"connectivity": [("structure.board", "compares the pads with the netlist"), ("drc.*", "checks the board")],
+              "layout": [("drc.*", "checks the copper against the pads")],
+              "": [("artifact.placement_current", "compares the placement file with the board"),
+                   ("artifact.fabrication_current", "compares the fabrication files with the board"), ("drc.*", "checks the board")]},
+    "gerbers": {"": [("mfg.fab_files", "compares the files with the board"), ("artifact.fabrication_current", "compares the files with an export")]},
 }
+SUGGEST["drill"] = SUGGEST["gerbers"]
 
 
-def suggestion(where: str, aspect: str) -> str:
+def suggestion(where: str, aspect: str, stated: dict | None = None) -> str:
+    """What could be added. ``stated`` maps the project's requirement kinds to their verdicts on the unmutated project: what is
+    stated already is never proposed as new, but named with what keeps it from noticing."""
     d = SUGGEST.get(where, {})
-    return d.get(aspect) or d.get("") or "add a requirement that depends on it"
+    options = d.get(aspect) or d.get("") or []
+    stated = stated or {}
+    have = {p: [v for k, vs in stated.items() if _matches(k, (p,)) for v in vs] for p, _ in options}
+    new = [(p, text) for p, text in options if not have[p]]
+    failing_ones = [p for p, _ in options if have[p] and "pass" not in have[p]]
+    passing = [p for p, _ in options if "pass" in have[p]]
+    out = []
+    if failing_ones:
+        out.append(f"{', '.join(failing_ones)} is stated but does not pass on the unmutated project, so it could not be evaluated: resolve that first")
+    if new:
+        out.append("a requirement that could be added: " + " or ".join(f"{p} that {text}" for p, text in new[:2]))
+    if passing:
+        out.append(f"{', '.join(passing)} is stated and passes; it did not notice this, so see whether what it states covers it")
+    return "; ".join(out) or "no kind of requirement that examines this is known here"
 
 
-def analyse(records: list, columns: list, base_reqs: dict, by_req: dict, facts_parts: dict, with_pins=()) -> dict:
+def analyse(records: list, columns: list, base_reqs: dict, by_req: dict, facts_parts: dict, with_pins=(), stated: dict | None = None) -> dict:
     """Counts and lists only. ``columns`` are column keys in reporting order."""
     defects = [r for r in records if r["category"] in DEFECTS and r["state"] == "executed"]
     controls = [r for r in records if r["category"].startswith("control") and r["state"] == "executed"]
     cell = lambda r, c: r["cells"].get(c, {}).get("outcome", "not_evaluated")  # noqa: E731
+    inside = lambda r, c: bool(r["cells"].get(c, {}).get("in_scope"))  # noqa: E731
     hits = {c: {r["id"] for r in defects if cell(r, c) == "detected"} for c in columns}
     everything = set().union(*hits.values()) if hits else set()
+    outside = {c: {r["id"] for r in defects if cell(r, c) == "detected_outside"} for c in columns}
+    only_outside = (set().union(*outside.values()) if outside else set()) - everything
 
     per = {}
     for c in columns:
         n = {o: sum(1 for r in defects if cell(r, c) == o) for o in OUTCOMES}
-        examined = n["detected"] + n["noted"] + n["withheld"] + n["missed"]
-        per[c] = {"detected": n["detected"], "in_scope": examined, "counts": n,
+        split = {cat: {"detected": sum(1 for r in defects if r["category"] == cat and cell(r, c) == "detected"),
+                       "in_scope": sum(1 for r in defects if r["category"] == cat and inside(r, c))} for cat in DEFECTS}
+        per[c] = {"detected": n["detected"], "in_scope": sum(1 for r in defects if inside(r, c)), "counts": n, "by_category": split,
+                  "detected_outside": _ids(r for r in defects if r["id"] in outside[c]),
                   "false_alarms": _ids(r for r in controls if cell(r, c) == "false_alarm"),
                   "withheld_on_controls": _ids(r for r in controls if cell(r, c) == "withheld"),
                   "noted_on_controls": _ids(r for r in controls if cell(r, c) == "noted"),
@@ -603,15 +767,16 @@ def analyse(records: list, columns: list, base_reqs: dict, by_req: dict, facts_p
                 "error" if "error" in o else "nothing in scope")
     residual = [{"id": r["id"], "defect_class": r["defect_class"], "description": r["description"], "kind": residual_kind(r),
                  "missed_by": [c for c in columns if cell(r, c) == "missed"], "withheld_by": [c for c in columns if cell(r, c) == "withheld"]}
-                for r in defects if r["id"] not in everything]
+                for r in defects if r["id"] not in everything and r["id"] not in only_outside]
     classes: dict = {}
     for r in defects:
-        d = classes.setdefault((r["category"], r["defect_class"]), {"mutants": 0, "detected": 0, "withheld_only": 0, "scope": set()})
+        d = classes.setdefault((r["category"], r["defect_class"]), {"mutants": 0, "detected": 0, "detected_outside": 0, "withheld_only": 0, "scope": set()})
         d["mutants"] += 1
         d["detected"] += r["id"] in everything
-        d["withheld_only"] += r["id"] not in everything and any(cell(r, c) == "withheld" for c in columns)
-        d["scope"] |= {c for c in columns if cell(r, c) in ("detected", "noted", "withheld", "missed")}
-    class_rows = [{"category": k[0], "defect_class": k[1], "mutants": d["mutants"], "detected": d["detected"], "withheld_only": d["withheld_only"],
+        d["detected_outside"] += r["id"] in only_outside
+        d["withheld_only"] += r["id"] not in everything | only_outside and any(cell(r, c) == "withheld" for c in columns)
+        d["scope"] |= {c for c in columns if inside(r, c)}
+    class_rows = [{"category": k[0], "defect_class": k[1], "mutants": d["mutants"], "detected": d["detected"], "detected_outside": d["detected_outside"], "withheld_only": d["withheld_only"],
                    "checks_in_scope": [c for c in columns if c in d["scope"]]} for k, d in sorted(classes.items())]
 
     reqs = []
@@ -621,7 +786,7 @@ def analyse(records: list, columns: list, base_reqs: dict, by_req: dict, facts_p
             continue
         fails = _ids(r for r in defects if r["verdicts"].get(rid) == "fail")
         c = by_req[rid]
-        scoped = sum(1 for r in defects if cell(r, c) in ("detected", "noted", "withheld", "missed"))
+        scoped = sum(1 for r in defects if inside(r, c))
         reqs.append({"id": rid, "check": c, "baseline": "pass", "failed_on": fails, "in_scope_mutants_of_its_check": scoped,
                      "state": "sensitive" if fails else "never failed on an executed mutant"})
     twins = []
@@ -636,30 +801,32 @@ def analyse(records: list, columns: list, base_reqs: dict, by_req: dict, facts_p
     return {
         "defects_executed": len(defects), "defects_detected": len(everything),
         "withheld_only": sum(1 for x in residual if x["kind"] == "withheld"),
+        "detected_only_outside": _ids(r for r in defects if r["id"] in only_outside),
         "controls_executed": len(controls),
         "controls_with_false_alarm": _ids(r for r in controls if any(cell(r, c) == "false_alarm" for c in columns)),
         "checks": per, "overlap": overlap, "fixed_order": order, "greedy_cover": greedy, "residual": residual,
         "defect_classes": class_rows,
         "classes_without_a_check": [f"{x['category']}: {x['defect_class']}" for x in class_rows if not x["checks_in_scope"]],
         "requirements": reqs, "same_detections": twins, "covered_by_another_check": covered_by,
-        "parts": part_table(defects, columns, facts_parts, with_pins),
+        "parts": part_table(defects, columns, facts_parts, with_pins, stated),
     }
 
 
-def gap_text(parts: list, aspect: str, where: str, d: dict) -> str:
+def gap_text(parts: list, aspect: str, where: str, d: dict, stated: dict | None = None) -> str:
     """Factual wording: what was tried, that nothing failed, and what could be added."""
     place = " (consistent in every artifact)" if where == "design" else f" in the {where} only"
     n = len(d["unnoticed"])
     held = f"; in {len(d['withheld'])} of them a pass was withheld without a diagnosis" if d["withheld"] else ""
     some = f"{n} of {n + len(d['noticed'])} executed changes" if d["noticed"] else f"none of the {n} executed change(s)" if n > 1 else "the executed change"
     verb = "were noticed by no check" if d["noticed"] else "was noticed by any check" if n > 1 else "was noticed by no check"
-    return f"{', '.join(parts)}: {some} of {aspect}{place} {verb}{held}; {suggestion(where, aspect)}"
+    return f"{', '.join(parts)}: {some} of {aspect}{place} {verb}{held}; {suggestion(where, aspect, stated)}"
 
 
-def part_table(defects: list, columns: list, facts_parts: dict, with_pins=()) -> dict:
+def part_table(defects: list, columns: list, facts_parts: dict, with_pins=(), stated: dict | None = None) -> dict:
     """Per part and aspect: which checks demonstrably noticed a change to it, and which facts nothing noticed.
 
-    Only mutants of a single part (or of one BOM row, which stands for all parts in it) are evidence about a part."""
+    Only mutants of a single part (or of one BOM row, which stands for all parts in it) are evidence about a part. Here a
+    detection counts whether or not the check was in scope: the point is whether anything would have noticed."""
     rows: dict = {}
     for r in defects:
         if len(r["parts"]) != 1 and r["where"] != "bom":
@@ -667,7 +834,7 @@ def part_table(defects: list, columns: list, facts_parts: dict, with_pins=()) ->
         aspects = [a for a in r["aspects"] if a != "freshness"] or list(r["aspects"])
         for p in r["parts"]:
             d = rows.setdefault((p, aspects[0], r["where"]), {"noticed": {}, "unnoticed": [], "withheld": []})
-            by = [c for c in columns if r["cells"].get(c, {}).get("outcome") == "detected"]
+            by = [c for c in columns if r["cells"].get(c, {}).get("outcome") in ("detected", "detected_outside")]
             if by:
                 d["noticed"][r["id"]] = by
             else:
@@ -681,7 +848,7 @@ def part_table(defects: list, columns: list, facts_parts: dict, with_pins=()) ->
                       "mutants": sorted([*d["noticed"], *d["unnoticed"]]), "unnoticed": sorted(d["unnoticed"])})
         if d["unnoticed"]:
             gaps.append({"part": p, "aspect": a, "where": where, "mutants": sorted(d["unnoticed"]), "noticed": sorted(d["noticed"]),
-                         "withheld": len(d["withheld"]), "suggest": suggestion(where, a), "text": gap_text([p], a, where, d)})
+                         "withheld": len(d["withheld"]), "suggest": suggestion(where, a, stated), "text": gap_text([p], a, where, d, stated)})
     untested = []
     for p, f in sorted(facts_parts.items()):
         want = (["connectivity"] if p in with_pins else []) + ["footprint"] + ([] if "property:exclude_from_bom" in f else ["population"]) + (["value"] if re.match(r"[RCL]\d", p) else []) + (
@@ -705,21 +872,39 @@ def _tools(engines) -> dict:
     return out
 
 
+def _own_file(path: str, project: Project) -> bool:
+    """Whether ``path`` can be left out as a file of the campaign: it is new, or an earlier checkpoint or coverage report."""
+    if not os.path.exists(path):
+        return True
+    if os.path.abspath(path) in {os.path.abspath(p) for p in (project.path, project.intent_path, *project.artifacts.values()) if p}:
+        return False
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(4096)
+    except OSError:
+        return False
+    return head[:8] in (b"", b'{"key": ') or b'"kind": "coverage"' in head
+
+
 def run_coverage(project: Project, *, seed: int = 0, cap: int = 4, workers: int = 4, engines=None, categories=None, operators=None,
                  timeout: float = 60.0, mutant_limit: float = 900.0, progress=None, cancel: threading.Event | None = None,
-                 checkpoint: str | None = None, columns=COLUMNS, sensitivity_cap: int = 3) -> dict:
+                 checkpoint: str | None = None, columns=COLUMNS, sensitivity_cap: int = 3, outputs=()) -> dict:
     """Mutate ``project`` and report, as plain data, what each check noticed. The project's own files are only read.
 
     ``cap`` limits the targets per operator (0: all). ``checkpoint`` names a JSON-lines file that results are appended to and
-    reused from when nothing they rest on has changed. ``progress`` is called as progress(done=, total=, id=, state=)."""
+    reused from when nothing they rest on has changed. ``outputs`` are files this campaign writes; like the checkpoint they are no
+    part of the project, wherever they lie. ``progress`` is called as progress(done=, total=, id=, state=)."""
     engines = all_engines() if engines is None else engines
     say = progress or (lambda **k: None)
     t0 = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="circuitique-coverage-") as work:
         plan = mutators.generate(project, workdir=work, seed=seed, cap=cap, categories=categories, operators=operators, tools=_tools(engines),
-                                 timeout=max(timeout, 120.0))
+                                 timeout=max(timeout, 120.0), skip=[p for p in (checkpoint, *outputs) if p and _own_file(p, project)], cancel=cancel)
         camp = Campaign(plan.bench, engines, timeout=timeout, limit=mutant_limit, cancel=cancel, columns=columns)
         camp.by_id = {m.id: m for m in plan.mutations}
+        stated: dict = {}
+        for r in camp.base.reqs.values():
+            stated.setdefault(r["kind"], []).append(r["verdict"])
         store = Checkpoint(checkpoint, camp.identity)
         done = [0]
         total = len(plan.mutations)
@@ -739,17 +924,19 @@ def run_coverage(project: Project, *, seed: int = 0, cap: int = 4, workers: int 
                 say(done=done[0], total=total, id=m.id, state=rec["state"])
             return rec
 
-        together = [m for m in plan.mutations if m.env is None]
+        together = [m for m in plan.mutations if not alone(m, engines)]
         with ThreadPoolExecutor(max(1, workers)) as pool:
             got = dict(zip([m.id for m in together], pool.map(one, together)))
-        for m in plan.mutations:     # tool substitutions change the process environment: one at a time, nothing beside them
-            if m.env is not None:
+        for m in plan.mutations:     # one at a time, nothing beside them
+            if alone(m, engines):
                 got[m.id] = one(m)
         records = [got[m.id] for m in plan.mutations]
         weak = [m for m in plan.mutations if m.category == "infrastructure" and m.where == "intent" and got[m.id]["state"] == "executed"]
 
         def loss(m: Mutation) -> dict:
-            key = f"loss:{m.id}:{hashlib.sha256(json.dumps(sorted(got)).encode()).hexdigest()[:16]}:{sensitivity_cap}"
+            # what the other mutants answered decides what there is to lose, so it is part of the key
+            seen = json.dumps(sorted([i, r["state"], sorted(r["verdicts"].items())] for i, r in got.items()))
+            key = f"loss:{m.id}:{hashlib.sha256(seen.encode()).hexdigest()[:16]}:{sensitivity_cap}"
             rec = store.get(key)
             if rec is None:
                 rec = camp.weakened(m, records, sensitivity_cap)
@@ -764,7 +951,7 @@ def run_coverage(project: Project, *, seed: int = 0, cap: int = 4, workers: int 
         pinned = {r for r, _ in plan.bench.facts.pin_net()} if known else set()
         base = camp.base
         keys = [c.key for c in base.columns]
-        analysis = analyse(records, keys, base.reqs, {r: c.key for r, c in base.by_req.items()}, facts, pinned)
+        analysis = analyse(records, keys, base.reqs, {r: c.key for r, c in base.by_req.items()}, facts, pinned, stated)
         states = {s: sum(1 for r in records if r["state"] == s) for s in ("executed", "equivalent", "invalid", "unavailable", "error", "cancelled")}
         runtime = {}
         for n in base.engines:
@@ -774,19 +961,23 @@ def run_coverage(project: Project, *, seed: int = 0, cap: int = 4, workers: int 
         return {
             "format": FORMAT, "tool": "circuitique", "kind": "coverage", "project": project.name, "seed": seed, "cap": cap,
             "identity": camp.identity, "kicad_cli": plan.bench.kicad_version, "cancelled": camp.cancel.is_set(),
-            "originals_unchanged": tree_hashes(plan.bench.root) == plan.bench.hashes,
-            "columns": [{"key": c.key, "title": c.title, "aspects": list(c.aspects), "categories": list(c.categories), "roles": list(c.roles),
-                         "tools": list(c.tools), "requirements": [r for r, x in base.by_req.items() if x.key == c.key], "passing": base.passing(c)}
+            "originals_unchanged": tree_hashes(plan.bench.root, plan.bench.skip) == plan.bench.hashes,
+            "columns": [{"key": c.key, "title": c.title, "aspects": list(c.aspects), "roles": list(c.roles),
+                         "tools": list(c.tools), "requirements": [r for r, x in base.by_req.items() if x.key == c.key], "passing": base.passing(c),
+                         "reads": {r: sorted(read_roles(c, r, base)) for r, x in base.by_req.items() if x.key == c.key}}
                         for c in [*base.columns, GUARD]],
             "baseline": {"outcome": base.report["outcome"], "counts": base.report["counts"], "engines": [
-                {k: e[k] for k in ("engine", "status", "version", "message")} for e in base.report["engines"]]},
+                {k: e[k] for k in ("engine", "status", "version", "message")} for e in base.report["engines"]],
+                "not_passing": [{"id": r, "kind": x["kind"], "check": base.by_req[r].key, "verdict": x["verdict"], "reason": x["reason"]}
+                                for r, x in base.reqs.items() if x["verdict"] not in ("pass", "not_applicable")],
+                "checks_without_a_pass": [c.key for c in base.columns if not base.passing(c)], "stated": stated},
             "planned": total, "states": states, "inapplicable": plan.inapplicable, "unavailable": plan.unavailable, "sampled": plan.sampled,
             "recipes": plan.recipes, "mutants": records, "analysis": analysis,
             "runtime": {"total_s": round(time.monotonic() - t0, 1), "engines": runtime},
         }
 
 
-_SYM = {"detected": "D", "noted": "n", "withheld": "w", "missed": "M", "out_of_scope": ".", "blind": "b", "not_evaluated": "-",
+_SYM = {"detected": "D", "noted": "n", "withheld": "w", "missed": "M", "detected_outside": "o", "out_of_scope": ".", "blind": "b", "not_evaluated": "-",
         "unavailable": "u", "error": "E", "false_alarm": "!", "quiet": "q"}
 
 
@@ -811,54 +1002,81 @@ def _matrix(records: list, cols: list) -> list:
     return ["  " + "  ".join(x.ljust(w) for x, w in zip(r, width)).rstrip() for r in rows]
 
 
+def baseline_text(rep: dict, limit: int = 25) -> list:
+    """What does not pass before anything was changed, and what that takes away from everything below."""
+    b, title = rep["baseline"], {c["key"]: c["title"] for c in rep["columns"]}
+    n = sum(b["counts"].values())
+    bad = b["not_passing"]
+    out = ["", "  1. Before any mutation"]
+    if not n:
+        return [*out, "    the project states no requirement, so there is nothing to evaluate"]
+    if not bad:
+        return [*out, f"    every requirement passes or does not apply ({b['counts']['pass']} of {n} pass)"]
+    out += [f"    NOT PASSING: {len(bad)} of {n} requirements do not pass on the unmutated project. A mutant cannot make them fail, so they were",
+            "    not evaluated: they get no credit and no miss below, and what only they could notice is listed as noticed by nothing."]
+    out += [f"      {x['id']} ({x['kind']}): {x['verdict'].replace('_', ' ')}: {x['reason'][:140]}" for x in bad[:limit]]
+    if len(bad) > limit:
+        out.append(f"      ... {len(bad) - limit} more in the JSON report")
+    if b["checks_without_a_pass"]:
+        out.append(f"    checks with no passing requirement at all: {', '.join(title[c] for c in b['checks_without_a_pass'])}")
+    return out
+
+
 def render_text(rep: dict, *, limit: int = 25) -> str:
     a = rep["analysis"]
     st = rep["states"]
     title = {c["key"]: c["title"] for c in rep["columns"]}
-    out = [f"Circuitique coverage: {rep['project']}", "",
-           f"  mutants: {rep['planned']} made, {st['executed']} executed, {st['equivalent']} equivalent, {st['invalid']} invalid, "
-           f"{st['unavailable']} unavailable, {st['error']} error, {st['cancelled']} cancelled (seed {rep['seed']}, at most "
-           f"{rep['cap'] or 'all'} per operator)",
-           f"  operators without a target: {len(rep['inapplicable'])}; operators that need a missing tool: {len(rep['unavailable'])}",
-           f"  design and consistency defects: {a['defects_detected']} of {a['defects_executed']} executed mutants made a requirement fail; "
-           f"{a['withheld_only']} more only had passes withheld",
-           f"  controls: {len(a['controls_with_false_alarm'])} of {a['controls_executed']} raised a false alarm"]
+    out = [f"Circuitique coverage: {rep['project']}", ""]
     if rep["cancelled"]:
         out.append("  CANCELLED before all mutants were run; the numbers cover the executed ones only")
     if not rep["originals_unchanged"]:
         out.append("  WARNING: files of the project changed while the campaign ran")
-    out += ["", "  D detected, n noted, w withheld, M missed in scope, . out of scope, b blind (no input changed), - not evaluated,",
-            "  u unavailable, E error, ! false alarm, q quiet; numbers count mutants", ""]
-    out += _matrix(rep["mutants"], rep["columns"])
-    out += ["", "  check                 detected  in scope  blind  only this check  false alarms  withheld on controls"]
-    for c, d in a["checks"].items():
-        out.append(f"  {title[c]:<20}  {d['detected']:>8}  {d['in_scope']:>8}  {d['counts']['blind']:>5}  {len(d['unique']):>15}  "
-                   f"{len(d['false_alarms']):>12}  {len(d['withheld_on_controls']):>20}")
-    if a["greedy_cover"]:
-        out += ["", "  greedy set cover: " + ", ".join(f"{title[g['check']]} (+{g['adds']} = {g['total']})" for g in a["greedy_cover"])]
-    for o in a["overlap"]:
-        if o["both"] + o["only_a"] + o["only_b"]:
-            out.append(f"  {title[o['a']]} / {title[o['b']]}: both {o['both']}, only the first {o['only_a']}, only the second {o['only_b']}")
+    out += [f"  design and consistency defects: {a['defects_detected']} of {a['defects_executed']} executed mutants made a requirement in scope fail; "
+            f"{len(a['detected_only_outside'])} more only one outside its declared scope, {a['withheld_only']} more only had passes withheld",
+            f"  controls: {len(a['controls_with_false_alarm'])} of {a['controls_executed']} raised a false alarm",
+            f"  mutants: {rep['planned']} made, {st['executed']} executed, {st['equivalent']} equivalent, {st['invalid']} invalid, "
+            f"{st['unavailable']} unavailable, {st['error']} error, {st['cancelled']} cancelled (seed {rep['seed']}, at most "
+            f"{rep['cap'] or 'all'} per operator)",
+            f"  operators without a target: {len(rep['inapplicable'])}; operators that need a missing tool: {len(rep['unavailable'])}",
+            "  All numbers count the operators and targets chosen for each artifact; they are not probabilities."]
+    out += baseline_text(rep, limit)
 
-    def section(head, items, fmt):
-        if items:
-            out.extend(["", f"  {head} ({len(items)}):", *(f"    {fmt(x)}" for x in items[:limit])])
+    def section(name, items, fmt, always=""):
+        if items or always:
+            out.extend(["", f"  {name} ({len(items)}):", *(f"    {fmt(x)}" for x in items[:limit])])
+            if not items:
+                out.append(f"    {always}")
             if len(items) > limit:
                 out.append(f"    ... {len(items) - limit} more in the JSON report")
-    section("not detected by any check", a["residual"], lambda x: f"{x['id']}: {x['description']} [{x['kind']}]")
+    executed = a["defects_executed"]
+    section("2. Defects that no check detected", a["residual"], lambda x: f"{x['id']}: {x['description']} [{x['kind']}]",
+            "none" if executed else "no defect was executed, so this says nothing")
+    section("detected only by a check outside its declared scope", a["detected_only_outside"], lambda i: f"{i}: " + ", ".join(
+        title[c] for c, d in a["checks"].items() if i in d["detected_outside"]))
     section("defect classes no check examines", a["classes_without_a_check"], str)
-    section("false alarms", a["controls_with_false_alarm"], str)
-    section("requirements that never failed on an executed mutant (possibly vacuous, possibly not exercised)",
+    section("3. Requirements that never failed on an executed mutant (possibly vacuous, possibly not exercised)",
             [r for r in a["requirements"] if r["state"].startswith("never")],
-            lambda r: f"{r['id']} ({title[r['check']]}; {r['in_scope_mutants_of_its_check']} mutants in scope of this check)")
-    section("requirements with identical detections", a["same_detections"], lambda x: f"{x['a']} and {x['b']} ({x['mutants']} mutants)")
+            lambda r: f"{r['id']} ({title[r['check']]}; {r['in_scope_mutants_of_its_check']} mutants in scope of this check)", "none")
     groups: dict = {}
     for g in a["parts"]["gaps"]:
         groups.setdefault((g["where"], g["aspect"]), []).append(g)
-    section("verification gaps", sorted(groups.items()), lambda kv: gap_text(sorted({g["part"] for g in kv[1]}), kv[0][1], kv[0][0], {
+    section("4. Facts that nothing noticed", sorted(groups.items()), lambda kv: gap_text(sorted({g["part"] for g in kv[1]}), kv[0][1], kv[0][0], {
         "unnoticed": sorted({m for g in kv[1] for m in g["mutants"]}), "noticed": sorted({m for g in kv[1] for m in g["noticed"]}),
-        "withheld": range(sum(g["withheld"] for g in kv[1]))}))
+        "withheld": range(sum(g["withheld"] for g in kv[1]))}, rep["baseline"]["stated"]), "none" if a["parts"]["table"] else "no mutant of a single part was executed, so this says nothing")
     section("parts with facts no executed mutant changed", a["parts"]["untested"], lambda x: f"{x['part']}: {', '.join(x['aspects'])}")
+    section("false alarms", a["controls_with_false_alarm"], str)
+    out += ["", "  5. Checks and mutants", "    D detected, n noted, w withheld, M missed in scope, o detected outside declared scope, . out of scope,",
+            "    b blind (no input changed), - not evaluated, u unavailable, E error, ! false alarm, q quiet; numbers count mutants", ""]
+    out += _matrix(rep["mutants"], rep["columns"])
+    # the scope was fixed before the answers; a check that only compares files is in scope of a defect that is in all of them
+    out += ["", "  detected / in scope   design defects  one file differs  outside scope  withheld  error  only this check  false alarms  withheld on controls"]
+    for c, d in a["checks"].items():
+        x, y = d["by_category"]["design"], d["by_category"]["inconsistency"]
+        out.append(f"  {title[c]:<20}  {x['detected']:>6} / {x['in_scope']:<5}  {y['detected']:>7} / {y['in_scope']:<6}  {len(d['detected_outside']):>13}  "
+                   f"{d['counts']['withheld']:>8}  {d['counts']['error']:>5}  {len(d['unique']):>15}  {len(d['false_alarms']):>12}  {len(d['withheld_on_controls']):>20}")
+    if a["greedy_cover"]:
+        out += ["", "  greedy set cover: " + ", ".join(f"{title[g['check']]} (+{g['adds']} = {g['total']})" for g in a["greedy_cover"])]
+    section("requirements with identical detections", a["same_detections"], lambda x: f"{x['a']} and {x['b']} ({x['mutants']} mutants)")
     infra = [r for r in rep["mutants"] if r["category"] == "infrastructure" and r["state"] == "executed"]
 
     def infra_text(r):
@@ -868,6 +1086,7 @@ def render_text(rep: dict, *, limit: int = 25) -> str:
         seen = r.get("infrastructure") or r["cells"].get(GUARD.key, {}).get("outcome", "?")
         return f"{r['id']}: {seen}{extra}"
     section("damage to the verification itself", infra, infra_text)
+    section("executed without the board", [r for r in rep["mutants"] if r["state"] == "executed" and r.get("left_out")], lambda r: f"{r['id']}: {r['left_out']}")
     section("how derived files are made again for consistent mutants", sorted(rep["recipes"].items()), lambda x: f"{x[0]}: {x[1]}")
     section("not executed", [r for r in rep["mutants"] if r["state"] not in ("executed", "equivalent")], lambda r: f"{r['id']}: {r['state']}: {r['reason']}")
     section("equivalent", [r for r in rep["mutants"] if r["state"] == "equivalent"], lambda r: f"{r['id']}: {r['reason']}")
@@ -881,26 +1100,58 @@ def render_text(rep: dict, *, limit: int = 25) -> str:
 
 # ---- command line
 
+def exit_code(rep: dict) -> int:
+    """0 everything stated was evaluated, 3 not everything could be, 1 the project changed meanwhile (see the module text)."""
+    from .cli import EXIT_FAIL, EXIT_INCOMPLETE, EXIT_OK
+    if not rep["originals_unchanged"]:
+        return EXIT_FAIL
+    whole = not rep["baseline"]["not_passing"] and any(c["passing"] for c in rep["columns"]) and rep["states"]["executed"] and not rep["cancelled"]
+    return EXIT_OK if whole else EXIT_INCOMPLETE
+
+
+class _Signals:
+    """While open, a termination signal cancels the campaign instead of ending the process: the programs it started are stopped
+    and its temporary files removed. A second one has the usual effect."""
+
+    def __init__(self, cancel: threading.Event):
+        self.cancel, self.old = cancel, {}
+
+    def __enter__(self):
+        for name in ("SIGTERM", "SIGHUP", "SIGINT"):
+            s = getattr(signal, name, None)
+            if s is not None and threading.current_thread() is threading.main_thread() and signal.getsignal(s) is not signal.SIG_IGN:
+                self.old[s] = signal.signal(s, self._stop)
+        return self
+
+    def _stop(self, s, _frame):
+        self.cancel.set()
+        signal.signal(s, self.old[s])
+
+    def __exit__(self, *_):
+        for s, h in self.old.items():
+            signal.signal(s, h)
+
+
 def cmd_coverage(args) -> int:
-    from ..cli import _write_line
+    from ..cli import _refuse_output_over_input, _write_line
     from ..report import write_json
-    from .cli import EXIT_FAIL, EXIT_INCOMPLETE, EXIT_OK, _guard_outputs
-    from .project import load_project
-    import sys
+    from .cli import _guard_outputs
     project = load_project(args.project)
-    _guard_outputs(project, [args.json, args.checkpoint])
+    _guard_outputs(project, [args.json])
+    if args.checkpoint:      # appended to, if it is one (see Checkpoint), so it may exist
+        _refuse_output_over_input([args.checkpoint], [p for p in (project.path, project.intent_path, *project.artifacts.values()) if p and os.path.exists(p)])
+    cancel = threading.Event()
 
     def progress(done, total, id, state):
         if sys.stderr.isatty():
             print(f"\r{done}/{total} {id[:50]:<50}", end="" if done < total else "\n", file=sys.stderr, flush=True)
-    rep = run_coverage(project, seed=args.seed, cap=args.max_per_operator, workers=args.workers, categories=args.category,
-                       timeout=args.timeout, progress=progress, checkpoint=args.checkpoint)
+    with _Signals(cancel):
+        rep = run_coverage(project, seed=args.seed, cap=args.max_per_operator, workers=args.workers, categories=args.category, cancel=cancel,
+                           timeout=args.timeout, progress=progress, checkpoint=args.checkpoint, outputs=[args.json])
     _write_line(render_text(rep))
     if args.json:
         write_json(args.json, rep)
-    if not any(c["passing"] for c in rep["columns"]):
-        return EXIT_INCOMPLETE
-    return EXIT_FAIL if not rep["originals_unchanged"] else EXIT_OK
+    return exit_code(rep)
 
 
 def add_coverage_command(sub) -> None:
@@ -916,7 +1167,9 @@ def add_coverage_command(sub) -> None:
         if not text.isdecimal() or not 1 <= int(text) <= 32:
             raise argparse.ArgumentTypeError(f"{text!r} is not a number between 1 and 32")
         return int(text)
-    c = sub.add_parser("coverage", help="mutate copies of the project and report which checks notice which defects")
+    c = sub.add_parser("coverage", help="mutate copies of the project and report which checks notice which defects",
+                       epilog="Exit code: 0 every stated requirement passes on the unmutated project and was evaluated; 3 some do not (or nothing could be "
+                              "executed, or it was cancelled), so the report is incomplete; 1 files of the project changed meanwhile; 2 not started.")
     c.add_argument("project", help="project YAML")
     c.add_argument("--seed", type=count, default=0, help="chooses the targets when an operator has more than the limit (default 0)")
     c.add_argument("--max-per-operator", type=count, default=4, metavar="N", help="targets per operator (default 4; 0 = all)")

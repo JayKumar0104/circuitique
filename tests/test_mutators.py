@@ -66,6 +66,10 @@ def get(plan, mid):
     return next(m for m in plan.mutations if m.id == mid)
 
 
+def safe(mid):
+    return re.sub(r"[^A-Za-z0-9]", "_", mid)
+
+
 def fresh(plan, name="x"):
     return plan.bench.copy(os.path.join(plan.bench.workdir, name))
 
@@ -130,6 +134,43 @@ def test_table_rewrites_only_the_changed_line():
         Table(b'Ref,Val\n"R1","two\nlines"\n')
 
 
+@pytest.mark.parametrize("text, want", [("R1-R3", ["R1", "R2", "R3"]), ("R1-3", ["R1", "R2", "R3"]), ("R1, R3 - R4; C2", ["R1", "R3", "R4", "C2"]),
+                                        ("R9", ["R9"]), ("R3-R1", ["R3-R1"]), ("R1-C3", ["R1-C3"]), ("", []), ("R1-R999999", ["R1-R999999"])])
+def test_reference_ranges(text, want):
+    assert mutators.split_refs(text) == want
+
+
+def test_a_range_is_found_as_a_row():
+    t = Table(b"Ref,Val\nR1-R3,10k\nR5,1k\n")
+    assert t.row_of("R2") == 1 and t.refs(1) == ["R1", "R2", "R3"] and t.row_of("R4") is None
+
+
+def test_parts_with_the_same_value_in_another_spelling_are_not_exchanged(monkeypatch):
+    values = {"C1": "0.1uF", "C2": "100nF", "C3": "10nF", "R1": "4k7", "R2": "4.7k", "R3": "100nF"}
+    monkeypatch.setattr(mutators, "rlc", lambda b: sorted(values))
+    bench = type("B", (), {"facts": Facts({r: {"value": v} for r, v in values.items()}, {})})
+    # by hand: C1 and C2 are equal, R1 and R2 are equal, R3 is (wrongly) a capacitance; only the same letter is exchanged
+    assert mutators._swap_targets(bench) == [("C1", "C3"), ("C2", "C3"), ("R1", "R3"), ("R2", "R3")]
+
+
+BOARD = b"""(kicad_pcb (net 0 "") (net 1 "/A") (net 2 "/B")
+ (footprint "L:R" (at 1 2) (property "Reference" "R1" (at 0 0)) (property "Value" "10k" (at 0 1)) (attr smd)
+  (pad "1" smd rect (at -1 0) (net 1 "/A")) (pad "2" smd rect (at 1 0) (net 2 "/B")))
+ (segment (start 0 0) (end 1 1) (net 1)) (via (at 1 1) (net 1)) (zone (net 2) (net_name "/B")) (zone (net 0) (net_name "") (keepout)))"""
+
+
+def test_copper_and_board_facts():
+    from circuitique.verify.sexp_edit import Doc
+    assert mutators.copper_nets(Doc(BOARD)) == {"/A": 2, "/B": 1}
+    assert mutators.copper_nets(Doc(b'(kicad_pcb (segment (start 0 0) (end 1 1) (net "/A")))')) == {"/A": 1}
+    a, b = mutators.board_facts(BOARD), mutators.board_facts(BOARD.replace(b'"10k"', b'"1k"'))
+    assert list((a - b).elements()) == ['/footprint[R1]/property[Value] "Value" "10k"'] and list((b - a).elements()) == [
+        '/footprint[R1]/property[Value] "Value" "1k"']
+    c = mutators.board_facts(BOARD.replace(b'(at 1 0) (net 2 "/B")', b'(at 1 0) (net 1 "/A")'))
+    assert list((c - a).elements()) == ['/footprint[R1]/pad[2]/net 1 "/A"']
+    assert mutators.board_facts(BOARD.replace(b"(via", b"(via (free yes)")) != a
+
+
 # ---- copies
 
 def test_copy_has_the_files_and_only_the_copy_is_written(plan):
@@ -170,7 +211,62 @@ def test_too_large_a_tree_is_refused(tmp_path, no_kicad, monkeypatch):
         generate(load_project(str(build(sub(tmp_path)))), workdir=str(tmp_path / "w"))
 
 
+def test_mutants_are_made_from_the_snapshot_not_from_the_live_project(plan):
+    live = Path(plan.bench.project.artifact("bom"))
+    live.write_text(BOM.replace("10nF", "12nF"))
+    c = fresh(plan)
+    assert c.read("bom").decode() == BOM and c.changed_files() == []
+
+
+def test_the_files_of_the_campaign_are_no_part_of_the_project(tmp_path, no_kicad):
+    path = build(sub(tmp_path))
+    ck = tmp_path / "p" / "ck.jsonl"
+    ck.write_text("x")
+    pl = generate(load_project(str(path)), workdir=str(tmp_path / "w"), cap=1, skip=[str(ck)])
+    assert "ck.jsonl" not in pl.bench.hashes and "bom.csv" in pl.bench.hashes and not os.path.exists(os.path.join(pl.bench.base_dir, "ck.jsonl"))
+
+
+def test_a_huge_common_directory_is_not_walked_to_its_end(tmp_path, monkeypatch):
+    for i in range(30):
+        (tmp_path / f"d{i}").mkdir()
+        (tmp_path / f"d{i}" / "f").write_text("")
+    n, real = [], os.walk
+
+    def walk(top):
+        for x in real(top):
+            n.append(1)
+            yield x
+    monkeypatch.setattr(mutators.os, "walk", walk)
+    assert len(mutators._tree(str(tmp_path), 5)) == 6 and len(n) <= 8
+
+
 # ---- generation
+
+def test_two_sheets_give_different_ids(tmp_path, no_kicad):
+    """The same sheet content under two names: every label exists twice, and every mutation has an id of its own."""
+    d = sub(tmp_path)
+    path = build(d)
+    body = (d / "opamp_buffer.kicad_sch").read_text()
+    (d / "sheets").mkdir()
+    (d / "a.kicad_sch").write_text(body)
+    (d / "sheets" / "b.kicad_sch").write_text(body)
+    (d / "opamp_buffer.kicad_sch").write_text('(kicad_sch (sheet (property "Sheetfile" "a.kicad_sch")) (sheet (property "Sheetfile" "sheets/b.kicad_sch")))')
+    pl = generate(load_project(str(path)), workdir=str(tmp_path / "w"), cap=1)
+    one = len(re.findall(r"(?m)^\t\((?:global_|hierarchical_)?label ", body))
+    for op in mutators.OPERATORS:
+        if op.name in ("label_deleted", "schematic_net_stale"):
+            ids = [op.build(pl.bench, t).id for t in op.targets(pl.bench)]
+            assert len(ids) == len(set(ids)) == 2 * one > 0, op.name
+            assert sum(":sheets/b.kicad_sch:" in i for i in ids) == one
+
+
+def test_the_same_target_twice_is_reported_not_a_crash(tmp_path, no_kicad):
+    path = build(sub(tmp_path))
+    (tmp_path / "p" / "bom.csv").write_text(BOM + '"C1","10nF","C_0603","1","","CAP-1"\n')
+    pl = generate(load_project(str(path)), workdir=str(tmp_path / "w"), cap=0, operators=["bom_quantity"])
+    assert [m.id for m in pl.mutations] == ["bom_quantity:C1", "bom_quantity:C2", "bom_quantity:R9"]
+    assert "the same change as another target" in pl.inapplicable[0]["reason"]
+
 
 def test_without_kicad_the_operators_are_unavailable_and_named(plan):
     names = {x["operator"] for x in plan.unavailable}
@@ -246,7 +342,7 @@ def test_intent_mutations(plan):
     import yaml
 
     def after(mid):
-        m, c = get(plan, mid), fresh(plan, mid.replace(":", "_"))
+        m, c = get(plan, mid), fresh(plan, safe(mid))
         assert m.apply(c) == ["intent"]
         w = m.witness(c)
         assert w.state == "valid", (mid, w)
@@ -539,12 +635,12 @@ CASES = {       # mutation -> roles that change (by hand: what a value, a net or
     "value_x10:C1": {"schematic", "board", "netlist", "bom", "placement"},
     "value_plus20pct:R1": {"schematic", "board", "netlist", "bom", "placement"},
     "value_swap:R1-R2": {"schematic", "board", "netlist", "bom", "placement"},
-    "footprint_changed:C1": {"schematic", "board", "netlist", "bom", "placement", "gerbers", "ipc356"},
+    "footprint_changed:C1": {"schematic", "netlist", "bom"},      # the board is left out
     "dnp_set:C1": {"schematic", "board", "netlist", "bom"},
-    "label_deleted:INP-22": {"schematic", "board", "netlist", "gerbers", "ipc356"},
-    "label_renamed:OUT-12-to-FILT": {"schematic", "board", "netlist", "gerbers", "ipc356"},
+    "label_deleted:opamp_buffer.kicad_sch:INP-22": {"schematic", "board", "netlist", "gerbers", "ipc356"},
+    "label_renamed:opamp_buffer.kicad_sch:OUT-12-to-FILT": {"schematic", "board", "netlist", "gerbers", "ipc356"},
     "part_off_board:C2": {"board", "placement", "gerbers", "ipc356"},
-    "netlist_stale:R1": {"schematic"}, "schematic_net_stale:INP-22": {"schematic"},
+    "netlist_stale:R1": {"schematic"}, "schematic_net_stale:opamp_buffer.kicad_sch:INP-22": {"schematic"},
     "board_pad_net:C2.2": {"board"}, "board_part_moved:R1": {"board"}, "board_part_rotated:C1": {"board"},
     "gerbers_old_revision:C2": {"gerbers"}, "drill_units:opamp_buffer-PTH.drl": {"drill"}, "drill_zeros:opamp_buffer-PTH.drl": {"drill"},
     "gerber_truncated:opamp_buffer-F_Cu.gtl": {"gerbers"}, "gerber_layer_missing:opamp_buffer-F_Mask.gts": {"gerbers"},
@@ -567,7 +663,7 @@ def test_every_derived_file_is_reproduced(kicad_plan):
 @needs_kicad
 @pytest.mark.parametrize("mid", sorted(CASES))
 def test_kicad_mutation_and_witness(kicad_plan, mid):
-    m, c = get(kicad_plan, mid), fresh(kicad_plan, mid.replace(":", "_"))
+    m, c = get(kicad_plan, mid), fresh(kicad_plan, safe(mid))
     assert set(m.apply(c)) == CASES[mid]
     w = m.witness(c)
     assert w.state == "valid", w
@@ -578,7 +674,7 @@ def test_kicad_mutation_and_witness(kicad_plan, mid):
 @needs_kicad
 @pytest.mark.parametrize("mid", [x for x in sorted(CASES) if not x.startswith("control_reexport")])
 def test_kicad_witness_rejects_a_no_op(kicad_plan, mid):
-    c = fresh(kicad_plan, "noop_" + mid.replace(":", "_"))
+    c = fresh(kicad_plan, "noop_" + safe(mid))
     assert get(kicad_plan, mid).witness(c).state in ("equivalent", "invalid")
     c.cleanup()
 
@@ -587,13 +683,13 @@ def test_kicad_witness_rejects_a_no_op(kicad_plan, mid):
 @pytest.mark.parametrize("claim, done", [("value_x10:C1", "value_x10:C3"), ("value_x10:C1", "value_div10:C1"), ("value_x10:C1", "dnp_set:C1"),
                                          ("netlist_stale:R1", "netlist_stale:R2"), ("board_pad_net:C2.2", "board_pad_net:C3.2"),
                                          ("board_part_moved:R1", "board_part_moved:R2"), ("board_part_moved:R1", "board_part_rotated:R1"),
-                                         ("control_net_renamed:VBIAS", "label_deleted:INP-22"), ("control_value_spelling:C1", "value_x10:C1"),
+                                         ("control_net_renamed:VBIAS", "label_deleted:opamp_buffer.kicad_sch:INP-22"), ("control_value_spelling:C1", "value_x10:C1"),
                                          ("control_r_pins:R1", "control_r_pins:R2"), ("part_off_board:C2", "part_off_board:C1"),
-                                         ("label_deleted:INP-22", "value_x10:C1"), ("dnp_set:C1", "dnp_set:C2"),
+                                         ("label_deleted:opamp_buffer.kicad_sch:INP-22", "value_x10:C1"), ("dnp_set:C1", "dnp_set:C2"),
                                          ("footprint_changed:C1", "footprint_changed:C2"), ("gerbers_old_revision:C2", "part_off_board:C2"),
                                          ("spec_follows_fault:C1", "value_x10:C1")])
 def test_kicad_witness_rejects_another_change(kicad_plan, claim, done):
-    c = fresh(kicad_plan, f"other_{claim}_{done}".replace(":", "_"))
+    c = fresh(kicad_plan, safe(f"other_{claim}_{done}"))
     get(kicad_plan, done).apply(c)
     assert get(kicad_plan, claim).witness(c).state == "invalid"
     c.cleanup()
@@ -620,7 +716,7 @@ def test_unloadable_board_is_invalid(kicad_plan):
 @needs_kicad
 def test_a_removed_label_really_opens_the_pin_in_the_netlist_file(kicad_plan):
     from circuitique.netlist import load_netlist
-    m, c = get(kicad_plan, "label_deleted:INP-22"), fresh(kicad_plan, "open")
+    m, c = get(kicad_plan, "label_deleted:opamp_buffer.kicad_sch:INP-22"), fresh(kicad_plan, "open")
     m.apply(c)
     assert m.witness(c).state == "valid" and c.touched == ("C3",)
     d = load_netlist(c.path("netlist"))
@@ -650,3 +746,226 @@ def test_a_custom_table_is_patched_and_a_custom_gerber_set_is_unavailable(tmp_pa
     c = fresh(pl, "c")
     get(pl, "part_off_board:C2").apply(c)      # C2 is at x = 32; the board edge at 70, so it goes to 75
     assert c.read("placement") == b"Designator,Mid X,Mid Y,Rotation,Layer\nC1,20.5mm,-20.5mm,0,T\nC2,75.5mm,-20.5mm,0,T\n"
+
+
+# ---- propagation: a design mutant with a file that was forgotten, or with something more, is not valid
+
+def skip(*roles):
+    """Propagation that leaves these roles as they were."""
+    real = mutators.Copy.propagate
+
+    def propagate(self, only=mutators.DERIVED):
+        real(self, tuple(r for r in only if r not in roles))
+    return propagate
+
+
+LABEL = "label_deleted:opamp_buffer.kicad_sch:INP-22"
+SABOTAGE = [(mid, role) for mid, roles in CASES.items() for role in sorted(roles & set(mutators.DERIVED)) if mid.split(":")[0] in (
+    "value_x10", "value_swap", "footprint_changed", "dnp_set", "label_deleted", "label_renamed", "part_off_board", "control_value_spelling",
+    "control_net_renamed", "control_r_pins", "spec_follows_fault")]
+
+
+@needs_kicad
+@pytest.mark.parametrize("mid, role", SABOTAGE, ids=lambda x: safe(x))
+def test_a_derived_file_that_was_not_exported_again_is_noticed(kicad_plan, monkeypatch, mid, role):
+    monkeypatch.setattr(mutators.Copy, "propagate", skip(role))
+    c = fresh(kicad_plan, safe(f"skip_{mid}_{role}"))
+    m = get(kicad_plan, mid)
+    m.apply(c)
+    assert m.witness(c).state == "invalid"
+    c.cleanup()
+
+
+@needs_kicad
+@pytest.mark.parametrize("mid", ["value_x10:C1", "dnp_set:C1", LABEL, "control_net_renamed:VBIAS", "control_r_pins:R1", "control_value_spelling:C1"])
+def test_a_board_that_was_not_updated_is_noticed(kicad_plan, monkeypatch, mid):
+    monkeypatch.setattr(mutators, "sync_board_nets", lambda c: None)
+    monkeypatch.setattr(mutators, "edit_footprint", lambda c, r, f: None)
+    c = fresh(kicad_plan, safe("noboard_" + mid))
+    m = get(kicad_plan, mid)
+    m.apply(c)
+    assert m.witness(c).state == "invalid"
+    c.cleanup()
+
+
+def spoil_board(a, b):
+    def fn(c):
+        d = c.read("board").decode()
+        assert a in d, a
+        c.write("board", d.replace(a, b, 1).encode())
+    return fn
+
+
+COLLATERAL = {      # a second change that nobody claimed, with everything exported again afterwards
+    "another part's value": spoil_board('"Value" "1uF"', '"Value" "2uF"'),
+    "a pad somewhere else": spoil_board('(net "/SIG_IN")', '(net "GND")'),
+    "a text": lambda c: c.edit_board(lambda d: d.append_child(d.root, ' (gr_text "x" (at 1 1 0) (layer "F.SilkS") (uuid "00000000-0000-4000-8000-000000000001") (effects (font (size 1 1) (thickness 0.15))))')),
+    "a track": lambda c: c.edit_board(lambda d: d.append_child(d.root, ' (segment (start 1 1) (end 2 2) (width 0.2) (layer "F.Cu") (net "GND") (uuid "00000000-0000-4000-8000-000000000002"))')),
+}
+
+
+@needs_kicad
+@pytest.mark.parametrize("what", sorted(COLLATERAL))
+@pytest.mark.parametrize("mid", ["value_x10:C1", "dnp_set:C1", LABEL, "part_off_board:C2", "control_net_renamed:VBIAS"])
+def test_a_collateral_change_of_the_board_is_noticed(kicad_plan, mid, what):
+    c = fresh(kicad_plan, safe(f"more_{mid}_{what}"))
+    m = get(kicad_plan, mid)
+    m.apply(c)
+    COLLATERAL[what](c)
+    c.propagate()
+    assert m.witness(c).state == "invalid"
+    c.cleanup()
+
+
+@needs_kicad
+def test_every_design_mutant_claims_current_files_and_no_single_artifact_mutant_does(kicad_plan):
+    assert {m.operator for m in kicad_plan.mutations if m.current and m.category != "design"} == {"spec_follows_fault"}
+    assert all(m.current for m in kicad_plan.mutations if m.category == "design")
+
+
+# ---- a board with copper
+
+@pytest.fixture(scope="module")
+def routed(tmp_path_factory):
+    """The example with one track on /INP: the nets of pins on /INP cannot be changed without laying out again."""
+    d = tmp_path_factory.mktemp("routed")
+    (d / "p").mkdir()
+    path = build(d / "p", bom=None, placement=None, ipc356="board.ipc")
+    pcb = d / "p" / "opamp_buffer.kicad_pcb"
+    pcb.write_text(pcb.read_text().rstrip()[:-1] + '\t(segment (start 40 20) (end 41 20) (width 0.2) (layer "F.Cu") (net "/INP") '
+                   '(uuid "00000000-0000-4000-8000-000000000003"))\n)\n')
+    shutil.copy(kicad_cli.KicadCli(str(d / "k")).ipc356(str(pcb)).path, d / "p" / "board.ipc")
+    return generate(load_project(str(path)), workdir=str(d / "w"), cap=0)
+
+
+@needs_kicad
+def test_a_connectivity_defect_on_a_routed_net_leaves_the_board_out(routed):
+    m, c = get(routed, LABEL), fresh(routed, "left")
+    assert m.apply(c) == ["netlist", "schematic"] and "copper on /INP" in c.left_out
+    assert m.witness(c).state == "valid" and m.current
+    board = Path(c.path("board"))
+    board.write_text(board.read_text().replace('"1uF"', '"2uF"', 1))      # what is left out must not have changed
+    assert m.witness(c).state == "invalid"
+    c = fresh(routed, "pretend")                                          # the board is not left out although it has to be
+    m.apply(c)
+    c.left_out = ""
+    assert m.witness(c).state == "invalid"
+
+
+@needs_kicad
+def test_a_connectivity_defect_on_an_unrouted_net_is_carried_into_the_board(routed):
+    m = next(m for m in routed.mutations if m.operator == "label_deleted" and ":VBIAS-" in m.id)
+    c = fresh(routed, "carried")
+    assert m.apply(c) == ["board", "ipc356", "netlist", "schematic"] and c.left_out == "" and m.witness(c).state == "valid"
+
+
+@needs_kicad
+def test_copper_not_updated_is_an_inconsistency_of_its_own(routed, kicad_plan, monkeypatch):
+    m = get(routed, "copper_not_updated:opamp_buffer.kicad_sch:INP-22")
+    assert m.category == "inconsistency" and m.aspects == ("layout",) and m.where == "board" and m.current
+    c = fresh(routed, "eco")
+    assert m.apply(c) == ["board", "ipc356", "netlist", "schematic"] and c.left_out == "" and m.witness(c).state == "valid"
+    from circuitique.pcb import load_pcb
+    assert load_pcb(c.path("board")).pads[("C3", "2")] == ["unconnected-(C3-Pad2)"] and '(net "/INP")' in c.read("board").decode()
+    assert m.witness(fresh(routed, "eco_noop")).state == "equivalent"
+    monkeypatch.setattr(mutators, "sync_board_nets", lambda c: None)      # the pads were not updated either
+    c = fresh(routed, "eco_half")
+    m.apply(c)
+    assert m.witness(c).state == "invalid"
+    unrouted = next(m for m in routed.mutations if m.operator == "copper_not_updated" and ":VBIAS-" in m.id and "-to-" not in m.id)
+    with pytest.raises(Invalid, match="no copper"):
+        unrouted.apply(fresh(routed, "eco_none"))
+    assert {"operator": "copper_not_updated", "reason": "the project has no target for it"} in kicad_plan.inapplicable
+
+
+@needs_kicad
+def test_moving_a_part_whose_tracks_stay_is_not_a_consistent_defect(routed):
+    a = {m.id.split(":")[1] for m in routed.mutations if m.operator == "part_off_board"}
+    b = {m.id.split(":")[1]: m for m in routed.mutations if m.operator == "part_off_board_routed"}
+    from circuitique.netlist import load_netlist
+    on = {r for (r, _), n in load_netlist(routed.bench.base.path("netlist")).pins.items() if n.lstrip("/") == "INP"}
+    assert set(b) == on and a and not a & on and all(m.category == "inconsistency" for m in b.values())
+    c = fresh(routed, "off")
+    m = b[sorted(b)[0]]
+    m.apply(c)
+    assert m.witness(c).state == "valid"
+
+
+# ---- boards of KiCad 9 and older, and tables KiCad does not reproduce
+
+@needs_kicad
+def test_a_board_with_a_net_table_gets_new_nets(tmp_path):
+    d = sub(tmp_path)
+    path = build(d, bom=None, placement=None)
+    p = d / "opamp_buffer.kicad_pcb"
+    text = p.read_text()
+    names = ["", *sorted(set(re.findall(r'\(net "([^"]+)"\)', text)))]
+    text = re.sub(r'\(net "([^"]+)"\)', lambda m: f'(net {names.index(m.group(1))} "{m.group(1)}")', text)
+    i = text.index("\t(footprint ")
+    text = text[:i] + "".join(f'\t(net {k} "{n}")\n' for k, n in enumerate(names)) + text[i:]
+    p.write_text(re.sub(r"\(version \d+\)", "(version 20241229)", text, count=1))
+    pl = generate(load_project(str(path)), workdir=str(tmp_path / "w"), cap=0, operators=["label_deleted", "control_net_renamed", "board_pad_net"])
+    c = fresh(pl, "new")
+    m = get(pl, LABEL)
+    m.apply(c)
+    assert m.witness(c).state == "valid"
+    assert f'(net {len(names)} "unconnected-(C3-Pad2)")' in c.read("board").decode()
+    p = Path(c.path("board"))
+    p.write_text(p.read_text().replace(f'(net {len(names)} "unconnected-(C3-Pad2)")', '(net 1 "unconnected-(C3-Pad2)")'))
+    assert m.witness(c).state == "invalid"                          # number and name disagree
+    for mid in ("control_net_renamed:VBIAS", "board_pad_net:C2.2"):
+        c = fresh(pl, safe(mid))
+        get(pl, mid).apply(c)
+        assert get(pl, mid).witness(c).state == "valid", mid
+
+
+@needs_kicad
+def test_a_bom_with_reference_ranges_follows_the_schematic(tmp_path):
+    d = sub(tmp_path)
+    path = build(d, placement=None)
+    (d / "bom.csv").write_text('"Reference","Value","Qty"\n"C1-C3","10nF","3"\n"R2 - R3","100k","2"\n"R4","100k","1"\n')
+    pl = generate(load_project(str(path)), workdir=str(tmp_path / "w"), cap=0, operators=["value_x10", "dnp_set"])
+    c = fresh(pl, "a")
+    m = get(pl, "value_x10:R3")
+    m.apply(c)
+    assert c.read("bom").decode() == '"Reference","Value","Qty"\n"C1-C3","10nF","3"\n"R2","100k","1"\n"R4","100k","1"\n"R3","1000k","1"\n'
+    assert m.witness(c).state == "valid"
+    c.write("bom", c.base_file(c.path("bom")))                      # forgotten
+    assert m.witness(c).state == "invalid"
+    c = fresh(pl, "b")
+    with pytest.raises(Unavailable, match="R1 was not found in the BOM"):
+        get(pl, "value_x10:R1").apply(c)
+
+
+@needs_kicad
+def test_the_patched_bom_is_compared_with_what_changed(tmp_path, monkeypatch):
+    """The witness does not trust the code that edits the table: a wrong edit of both is noticed."""
+    d = sub(tmp_path)
+    path = build(d, placement=None)
+    (d / "bom.csv").write_text("Designator,Comment,Qty\nC1,10nF,1\nC2 C4,100nF,2\n")
+    pl = generate(load_project(str(path)), workdir=str(tmp_path / "w"), cap=0, operators=["value_x10"])
+    m, real = get(pl, "value_x10:C4"), mutators._patch_bom
+    for wrong in (lambda b: b.replace(b"1000nF", b"2000nF"), lambda b: b.replace(b"C1,10nF", b"C1,11nF"), lambda b: b.replace(b"C2,", b"C9,")):
+        monkeypatch.setattr(mutators, "_patch_bom", lambda copy: wrong(real(copy)))
+        pl.bench._cache["recipe:bom"] = lambda copy: {copy.path("bom"): mutators._patch_bom(copy)}
+        c = fresh(pl, "x")
+        m.apply(c)
+        assert m.witness(c).state == "invalid"
+        c.cleanup()
+
+
+@needs_kicad
+def test_the_recipe_is_the_one_the_requirement_states(tmp_path):
+    """The BOM is the same file under both groupings, until a part changes. Then the stated grouping decides."""
+    d = sub(tmp_path)
+    path = build(d, placement=None, bom="b.csv")
+    shutil.copy(EXAMPLE / "opamp_buffer.kicad_pro", d)
+    k, sch = kicad_cli.KicadCli(str(tmp_path / "k")), str(d / "opamp_buffer.kicad_sch")
+    shutil.copy(k.bom(sch, group_by="Value").path, d / "b.csv")
+    (d / "intent.yaml").write_text("circuitique_intent: 1\nrequirements:\n  - {id: A, kind: artifact.bom_current, group_by: Value}\n")
+    pl = generate(load_project(str(path)), workdir=str(tmp_path / "w"), cap=0, operators=["footprint_changed"])
+    m = pl.mutations[0]
+    c = fresh(pl, "a")
+    m.apply(c)
+    want = Path(k.bom(c.path("schematic"), group_by="Value").path).read_bytes()
+    assert c.read("bom") == want and m.witness(c).state == "valid"

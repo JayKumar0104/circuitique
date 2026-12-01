@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import threading
 import time
@@ -19,7 +20,7 @@ from circuitique.verify.engines.base import Engine, run_process
 from circuitique.verify.model import Capability, EngineResult, Finding, RequirementResult, Status, Validity, Verdict
 from circuitique.verify.mutators import tree_hashes
 from circuitique.verify.project import load_project
-from test_mutators import build, posix, sub
+from test_mutators import EXAMPLE, build, posix, sub
 
 TABLE_OPS = ["bom_value", "bom_quantity", "bom_row_missing", "placement_shift", "control_none", "control_bom_order", "control_bom_quoting"]
 
@@ -143,7 +144,7 @@ def test_missed_needs_scope_and_a_changed_input(tmp_path):
     assert all(o == "missed" for i, o in cells(rep, "bom", "inconsistency").items() if i.startswith("bom"))
     c = cells(rep, "placement", "inconsistency")
     assert {o for i, o in c.items() if i.startswith("placement")} == {"missed"}
-    assert c["bom_row_missing:C1"] == "blind" and c["bom_value:C1"] == "out_of_scope"       # population is examined, values are not
+    assert c["bom_row_missing:C1"] == "blind" and c["placement_shift:C1"] == "missed"
 
 
 def test_new_warnings_are_noted_not_detected(tmp_path):
@@ -177,7 +178,8 @@ def test_unavailable_engine(tmp_path):
 def test_undeclared_kind_can_detect_but_is_never_charged_with_a_miss(tmp_path):
     p = project(tmp_path, "my.kind")
     rep = run(p, [consistent(p, kind="my.kind")])
-    assert sorted(cells(rep, "other:my.kind", "inconsistency").values()) == ["detected"] * 9 + ["out_of_scope"] * 2
+    assert sorted(cells(rep, "other:my.kind", "inconsistency").values()) == ["detected_outside"] * 9 + ["out_of_scope"] * 2
+    assert rep["analysis"]["defects_detected"] == 0 and len(rep["analysis"]["detected_only_outside"]) == 9
     rep = run(load_project(p.path), [Fake(lambda d: ok(), kind="my.kind")])
     assert set(cells(rep, "other:my.kind", "inconsistency").values()) == {"out_of_scope"}
 
@@ -206,7 +208,7 @@ def test_column_of(kind, key):
 
 def test_column_declarations_use_known_words():
     for c in (*COLUMNS, coverage.GUARD):
-        assert set(c.aspects) <= set(mutators.ASPECTS) and set(c.categories) <= set(mutators.CATEGORIES), c.key
+        assert set(c.aspects) <= set(mutators.ASPECTS), c.key
 
 
 # ---- damage to the verification itself
@@ -415,7 +417,7 @@ COLS = ["a", "b", "c"]
 
 def record(mid, parts=("R1",), category="design", aspects=("value",), where="design", verdicts=None, **cell):
     return {"id": mid, "category": category, "state": "executed", "defect_class": mid.split(":")[0], "description": mid, "parts": list(parts),
-            "aspects": list(aspects), "where": where, "cells": {c: {"outcome": cell.get(c, "out_of_scope")} for c in COLS},
+            "aspects": list(aspects), "where": where, "cells": {c: {"outcome": cell.get(c, "out_of_scope"), "in_scope": cell.get(c) in ("detected", "withheld", "missed", "noted", "error")} for c in COLS},
             "verdicts": verdicts or {}}
 
 
@@ -441,6 +443,7 @@ def a():
 
 def test_counts(a):
     assert (a["defects_executed"], a["defects_detected"], a["withheld_only"], a["controls_executed"]) == (7, 4, 1, 1)
+    assert a["checks"]["a"]["by_category"] == {"design": {"detected": 2, "in_scope": 4}, "inconsistency": {"detected": 0, "in_scope": 0}}
     assert a["controls_with_false_alarm"] == ["k:8"] and a["checks"]["a"]["false_alarms"] == ["k:8"]
     assert [(a["checks"][c]["detected"], a["checks"][c]["in_scope"]) for c in COLS] == [(2, 4), (3, 3), (0, 1)]
     assert a["checks"]["a"]["unique"] == ["m:2"] and a["checks"]["b"]["unique"] == ["m:3", "m:4"]
@@ -455,7 +458,8 @@ def test_overlap_order_and_cover(a):
 def test_residual_and_classes(a):
     assert [(r["id"], r["kind"]) for r in a["residual"]] == [("m:5", "withheld"), ("m:6", "missed"), ("w:7", "nothing in scope")]
     assert a["classes_without_a_check"] == ["inconsistency: w"]
-    assert a["defect_classes"][0] == {"category": "design", "defect_class": "m", "mutants": 6, "detected": 4, "withheld_only": 1, "checks_in_scope": COLS}
+    assert a["defect_classes"][0] == {"category": "design", "defect_class": "m", "mutants": 6, "detected": 4, "detected_outside": 0,
+                                         "withheld_only": 1, "checks_in_scope": COLS}
 
 
 def test_requirement_sensitivity(a):
@@ -625,7 +629,7 @@ def test_report_is_plain_json_and_text_states_its_limits(tmp_path):
     rep = run(p, [consistent(p)])
     json.dumps(rep, allow_nan=False)
     text = render_text(rep)
-    assert "9 of 11 executed mutants" in text and "nothing about defects that were not tried" in text and "%" not in text.replace("20 %", "")
+    assert "9 of 11 executed mutants" in text and "not probabilities" in text and "nothing about defects that were not tried" in text and "%" not in text.replace("20 %", "")
 
 
 def test_custom_columns(tmp_path):
@@ -647,6 +651,338 @@ def test_command_line(tmp_path, capsys):
     for bad in (["--workers", "0"], ["--seed", "x"], ["--category", "nope"]):
         with pytest.raises(SystemExit):
             ap.parse_args(["coverage", p.path, *bad])
+    args = ap.parse_args(["coverage", p.path, "--max-per-operator", "1", "--category", "control_clean", "--workers", "1", "--checkpoint", str(tmp_path / "p" / "c.jsonl")])
+    assert args.func(args) == args.func(args) == 0 and "WARNING" not in capsys.readouterr().out
+    for name in ("--json", "--checkpoint"):
+        args = ap.parse_args(["coverage", p.path, name, p.artifact("bom")])
+        with pytest.raises(LoadError, match="refusing"):
+            args.func(args)
     args = ap.parse_args(["coverage", p.path, "--json", p.artifact("bom")])
     with pytest.raises(LoadError, match="refusing"):
         args.func(args)
+
+
+# ---- scope is decided before the answer
+
+class ReadsBom(Fake):
+    """A placement check that reads the BOM: of the BOM mutants, only population (quantity, missing row) is in its scope."""
+
+    def __init__(self, p, answer):
+        want = good_rows(p)
+        super().__init__(lambda d: ok() if rows(d) == want else answer(), kind="mfg.placement_rows")
+
+
+def crash():
+    raise RuntimeError("boom")
+
+
+@pytest.mark.parametrize("answer, outcome, outside", [
+    (lambda: ok(), "missed", "out_of_scope"), (lambda: ok(Verdict.FAIL), "detected", "detected_outside"),
+    (lambda: ok(Verdict.NOT_VERIFIED, Status.UNSUPPORTED), "withheld", "out_of_scope"), (crash, "error", "error"),
+    (lambda: ok(Verdict.NOT_VERIFIED, Status.TIMEOUT), "error", "error"),
+    (lambda: ok(findings=[Finding("fake-mfg-placement_rows", "mfg.placement_rows.odd", "odd", ["x"], "warning")]), "noted", "out_of_scope")])
+def test_the_denominator_does_not_depend_on_the_answer(tmp_path, answer, outcome, outside):
+    p = project(tmp_path, "mfg.placement_rows")
+    col = Column("placement", "placement", ("mfg.placement_rows",), ("position", "population"), ("bom",))
+    rep = run(p, [ReadsBom(p, answer)], operators=["bom_value", "bom_quantity", "bom_row_missing", "placement_shift"], columns=(col,))
+    a = rep["analysis"]["checks"]["placement"]
+    # 3 rows x (quantity, missing row); the 3 value mutants are another aspect, the 2 placement mutants another file
+    assert a["in_scope"] == 6 and a["by_category"] == {"design": {"detected": 0, "in_scope": 0},
+                                                       "inconsistency": {"detected": 6 if outcome == "detected" else 0, "in_scope": 6}}
+    c = cells(rep, "placement")
+    assert {o for i, o in c.items() if i.startswith(("bom_quantity", "bom_row"))} == {outcome}
+    assert {o for i, o in c.items() if i.startswith("bom_value")} == {outside}
+    assert {o for i, o in c.items() if i.startswith("placement")} == {"blind"}
+    assert len(a["detected_outside"]) == (3 if outcome == "detected" else 0)
+    assert rep["analysis"]["defects_detected"] == (6 if outcome == "detected" else 0)
+    if outcome == "detected":
+        assert "3 more only one outside its declared scope" in render_text(rep)
+        assert not {x["id"] for x in rep["analysis"]["residual"]} & set(a["detected_outside"])
+
+
+def test_checks_are_not_excused_from_what_they_examine():
+    by = {c.key: set(c.aspects) for c in COLUMNS}
+    assert "connectivity" in by["fabrication"] and {"netlist", "ipc356"} <= set(next(c for c in COLUMNS if c.key == "fabrication").roles)
+    assert {"value", "rating", "connectivity"} <= by["ratings"] and {"value", "population", "connectivity"} <= by["statistics"]
+    assert "layout" in by["drc"] and [k for k, v in by.items() if "layout" in v] == ["drc"]
+
+
+def spoil(monkeypatch, fn):
+    real = mutators.plan
+
+    def plan(*a, **kw):
+        out = real(*a, **kw)
+        fn({m.id: m for m in out.mutations})
+        return out
+    monkeypatch.setattr(mutators, "plan", plan)
+
+
+def test_a_stale_file_on_a_design_mutant_is_our_mistake_and_not_a_detection(tmp_path, monkeypatch):
+    def fn(by):
+        by["bom_value:C1"].category, by["bom_value:C1"].current = "design", True
+        by["bom_value:R9"].category = "design"                     # a defect that does not claim to be exported again
+    spoil(monkeypatch, fn)
+    p = project(tmp_path, "artifact.bom_current")
+    rep = run(p, [consistent(p, kind="artifact.bom_current")], operators=["bom_value"])
+    m = {x["id"]: x for x in rep["mutants"]}
+    assert m["bom_value:C1"]["state"] == "invalid" and "propagation error" in m["bom_value:C1"]["reason"] and m["bom_value:C1"]["cells"] == {}
+    assert m["bom_value:R9"]["state"] == "executed" and rep["analysis"]["defects_executed"] == 2
+
+
+def test_what_would_have_to_be_laid_out_again_is_neither_credited_nor_charged(tmp_path, monkeypatch):
+    """A mutant without the board: every check that reads the board, or a file made from it, is not evaluated."""
+    def fn(by):
+        m = by["bom_value:C1"]
+        edit, m.category, m.aspects = m.edit, "design", ("value", "connectivity", "position")
+
+        def left(copy):
+            edit(copy)
+            copy.left_out = "the board would have to be laid out again (copper on /X)"
+        m.edit = left
+    spoil(monkeypatch, fn)
+    p = project(tmp_path, "mfg.bom_consistency", "mfg.placement_rows", "structure.board")
+    seen = []
+
+    class Board(Fake):
+        def run(self, ctx, reqs):
+            seen.append(ctx.project.artifact("board"))
+            return super().run(ctx, reqs) if ctx.project.artifact("board") else EngineResult(self.name, Status.COMPLETED, "", "1", inputs=[], results=[
+                RequirementResult(r.id, Verdict.FAIL, "no board", self.name, Validity.VALID, Status.COMPLETED) for r in reqs])
+    rep = run(p, [consistent(p), Fake(lambda d: ok(), kind="mfg.placement_rows", role="placement"), Board(lambda d: ok(), kind="structure.board", role="board")],
+              operators=["bom_value"])
+    m = next(x for x in rep["mutants"] if x["id"] == "bom_value:C1")
+    assert {k: v["outcome"] for k, v in m["cells"].items()} == {"bom": "detected", "placement": "not_evaluated", "structural_board": "not_evaluated",
+                                                                "evidence_guard": "out_of_scope"}
+    assert "laid out again" in m["cells"]["placement"]["detail"] and m["verdicts"] == {"Q0": "fail"}
+    assert None in seen and rep["analysis"]["checks"]["structural_board"]["in_scope"] == 0
+    assert [r["state"] for r in rep["analysis"]["requirements"]] == ["sensitive"] + ["never failed on an executed mutant"] * 2
+    assert "executed without the board (1)" in render_text(rep)
+
+
+# ---- the baseline
+
+def test_failures_before_any_mutation_come_first_and_end_with_code_3(tmp_path):
+    p = project(tmp_path, "mfg.bom_consistency", "mfg.placement_rows", "artifact.bom_current")
+    e = [Fake(lambda d: ok(Verdict.FAIL)), Fake(lambda d: ok(), kind="mfg.placement_rows", role="placement"),
+         consistent(p, kind="artifact.bom_current")]
+    rep = run(p, e)
+    text = render_text(rep)
+    assert [x["id"] for x in rep["baseline"]["not_passing"]] == ["Q0"] and rep["baseline"]["checks_without_a_pass"] == ["bom"]
+    assert "NOT PASSING: 1 of 3 requirements" in text and "Q0 (mfg.bom_consistency): fail: because" in text
+    assert coverage.exit_code(rep) == 3
+    at = [text.index(x) for x in ("1. Before any mutation", "2. Defects that no check detected", "3. Requirements that never failed",
+                                  "4. Facts that nothing noticed", "5. Checks and mutants")]
+    assert at == sorted(at) and text.index("NOT PASSING") < at[1]
+    rep = run(load_project(p.path), [consistent(p), *e[1:]])
+    assert coverage.exit_code(rep) == 0 and "every requirement passes" in render_text(rep)
+    assert coverage.exit_code({**rep, "originals_unchanged": False}) == 1 and coverage.exit_code({**rep, "cancelled": True}) == 3
+    assert coverage.exit_code({**rep, "states": {**rep["states"], "executed": 0}}) == 3
+
+
+def test_suggestions_never_propose_what_the_project_states():
+    every = {p for d in coverage.SUGGEST.values() for opts in d.values() for p, _ in opts}
+    for where, d in coverage.SUGGEST.items():
+        for aspect, opts in d.items():
+            for verdict in ("pass", "fail", "not_verified"):
+                text = coverage.suggestion(where, aspect, {p.replace("*", "x"): [verdict] for p in every})
+                assert "could be added" not in text and all(p in text for p, _ in opts), (where, aspect)
+                assert ("resolve that first" in text) == (verdict != "pass")
+    assert coverage.suggestion("bom", "value", {"mfg.bom_consistency": ["fail"]}).startswith("mfg.bom_consistency is stated but does not pass")
+    assert "artifact.bom_current" in coverage.suggestion("bom", "value", {"mfg.bom_consistency": ["pass"]})
+
+
+def test_the_pairwise_listing_is_in_the_json_only(tmp_path):
+    p = project(tmp_path, "mfg.bom_consistency", "artifact.bom_current")
+    rep = run(p, [consistent(p), consistent(p, kind="artifact.bom_current")])
+    assert rep["analysis"]["overlap"][0]["both"] == 9 and " / BOM consistency" not in render_text(rep) and "greedy set cover" in render_text(rep)
+
+
+# ---- the copy is the project, and stays it
+
+@pytest.mark.parametrize("make", ["hidden", "link"])
+def test_a_directory_that_is_not_copied_stops_the_campaign(tmp_path, make):
+    p = project(tmp_path, "mfg.bom_consistency", bom="fab/bom.csv")
+    d = tmp_path / "p"
+    (d / "bom.csv").rename(tmp_path / "bom.csv")
+    if make == "hidden":
+        (d / ".release").mkdir()
+        (tmp_path / "bom.csv").rename(d / ".release" / "bom.csv")
+        Path(p.path).write_text(Path(p.path).read_text().replace("fab/bom.csv", ".release/bom.csv"))
+    else:
+        (tmp_path / "release").mkdir()
+        (tmp_path / "bom.csv").rename(tmp_path / "release" / "bom.csv")
+        (d / "fab").symlink_to(tmp_path / "release")
+    p = load_project(p.path)
+    assert rows(Path(p.artifact("bom")).read_bytes())
+    with pytest.raises(LoadError, match="the copy is not the same: bom"):
+        run(p, [Fake(lambda d: ok())])
+
+
+def test_models_beside_the_project_are_copied_too(tmp_path):
+    p = project(tmp_path, "mfg.bom_consistency")
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "x.lib").write_text("a")
+    i = Path(p.intent_path)
+    i.write_text(i.read_text() + "models: {X: {include: ../models/x.lib}}\n")
+    (tmp_path / "note.txt").write_text("not an input")
+    i.write_text(i.read_text() + "source: ../note.txt\n")
+    p = load_project(p.path)
+    assert [v for v, _ in mutators._named_files(p)] == ["../models/x.lib"]
+    seen = []
+
+    class Reads(Fake):
+        def run(self, ctx, reqs):
+            seen.append(Path(ctx.project.resolve("../models/x.lib")).read_text())
+            return super().run(ctx, reqs)
+    run(p, [Reads(lambda d: ok())], operators=["control_none"])
+    assert seen == ["a", "a"]
+
+
+def test_an_edit_during_the_campaign_does_not_reach_the_mutants(tmp_path):
+    p = project(tmp_path, "mfg.bom_consistency")
+    bom, ck = Path(p.artifact("bom")), str(tmp_path / "ck.jsonl")
+    orig = bom.read_text()
+    want = stable(run(p, [consistent(p)], workers=1))
+    e = consistent(p)
+
+    def edit(done, **_):
+        if done == 1:
+            bom.write_text(orig.replace("100nF", "120nF"))
+    rep = run(p, [e], workers=1, checkpoint=ck, progress=edit)
+    assert not rep["originals_unchanged"] and {**stable(rep), "originals_unchanged": True} == want
+    bom.write_text(orig)
+    assert stable(run(p, [consistent(p)], workers=1, checkpoint=ck)) == want
+
+
+def test_checkpoint_and_report_inside_the_project(tmp_path):
+    p = project(tmp_path, "mfg.bom_consistency")
+    d = tmp_path / "p"
+    kw = {"checkpoint": str(d / "cov.jsonl"), "outputs": [str(d / "cov.json")]}
+    a = run(p, [consistent(p)], **kw)
+    assert a["originals_unchanged"] and set(cells(a, "bom", "control_clean").values()) == {"quiet"}
+    (d / "cov.json").write_text(json.dumps(a))
+    e = consistent(p)
+    b = run(p, [e], **kw)
+    assert stable(b) == stable(a) and e.calls == 1                         # only the baseline
+    assert not coverage._own_file(p.artifact("bom"), p)                    # never an artifact, nor somebody else's file
+    (d / "notes.json").write_text("{}")
+    assert not coverage._own_file(str(d / "notes.json"), p) and coverage._own_file(str(d / "cov.json"), p)
+
+
+def test_sensitivity_loss_follows_the_outcomes_not_the_ids(tmp_path):
+    d = sub(tmp_path)
+    path = build(d)
+    (d / "intent.yaml").write_text("circuitique_intent: 1\nrequirements:\n  - {id: Q0, kind: mfg.bom_consistency, max: 2}\n")
+    p, slow = load_project(str(path)), [True]
+
+    class Limit(Fake):
+        def run(self, ctx, reqs):
+            top = max(int(r[3]) for r in rows(Path(ctx.project.artifact("bom")).read_bytes()) if r[3].isdigit())
+            lim = float(reqs[0].params["max"])
+            self.judge = lambda data: ok(Verdict.NOT_VERIFIED, Status.TIMEOUT) if slow[0] and top > 2 else ok(Verdict.PASS if top <= lim else Verdict.FAIL)
+            return super().run(ctx, reqs)
+
+    def loss():
+        rep = run(p, [Limit(None)], operators=["bom_quantity", "limit_relaxed"], workers=1, checkpoint=str(tmp_path / "ck.jsonl"))
+        return {m["id"]: m.get("sensitivity_loss") for m in rep["mutants"]}["limit_relaxed:requirements.0.max"]
+    assert loss()["noticed_before"] == 0                                   # the only mutant it notices ran out of time
+    slow[0] = False
+    assert loss()["noticed_before"] == 1 and loss()["lost"] == ["bom_quantity:C2"]
+
+
+def test_a_sub_sheet_in_a_folder_is_an_input(tmp_path):
+    p = project(tmp_path, "erc.clean")
+    d = tmp_path / "p"
+    (d / "sheets").mkdir()
+    (d / "opamp_buffer.kicad_sch").write_text('(kicad_sch (sheet (property "Sheetname" "a") (property "Sheetfile" "sheets/a.kicad_sch")))')
+    (d / "sheets" / "a.kicad_sch").write_text("(kicad_sch)")
+    res = EngineResult("x", Status.COMPLETED, "", "1", inputs=["schematic"])
+    before = coverage.input_key(p, res)
+    (d / "sheets" / "a.kicad_sch").write_text('(kicad_sch (label "X"))')
+    assert coverage.input_key(p, res) != before
+
+
+# ---- slow and ended tools
+
+@pytest.fixture
+def slow_kicad(tmp_path, monkeypatch):
+    exe = tmp_path / "slow-kicad-cli"
+    exe.write_text('#!/bin/sh\nif [ "$1" = version ]; then echo 10.0.8; exit 0; fi\nexec sleep 30\n')
+    exe.chmod(0o755)
+    monkeypatch.setenv(kicad_cli.ENV_VAR, str(exe))
+    return exe
+
+
+@posix
+def test_a_slow_tool_before_the_first_mutant_is_a_plain_error(tmp_path, slow_kicad):
+    p = project(tmp_path, "mfg.bom_consistency")
+    with pytest.raises(LoadError, match="before the first mutant.*raise --timeout"):
+        mutators.generate(p, workdir=str(tmp_path / "w"), timeout=0.5)
+
+
+@posix
+@pytest.mark.parametrize("signum", ["SIGTERM", "SIGINT", "SIGHUP"])
+def test_a_signal_ends_the_programs_and_removes_the_scratch_files(tmp_path, slow_kicad, signum):
+    import signal
+    import subprocess
+    p = project(tmp_path, "mfg.bom_consistency")
+    (tmp_path / "t").mkdir()
+    env = {**os.environ, "TMPDIR": str(tmp_path / "t"), "PYTHONPATH": str(Path(coverage.__file__).parents[2])}
+    child = subprocess.Popen([sys.executable, "-B", "-m", "circuitique", "coverage", p.path, "--workers", "1"], cwd=tmp_path / "t", env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        t0 = time.monotonic()
+        while not list((tmp_path / "t").glob("circuitique-coverage-*/base-kicad/kicad-*")) and time.monotonic() - t0 < 60 and child.poll() is None:
+            time.sleep(0.05)
+        time.sleep(0.3)
+        child.send_signal(getattr(signal, signum))
+        out, _ = child.communicate(timeout=20)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+    assert child.returncode == 2 and b"cancelled" in out and b"Traceback" not in out, out
+    assert list((tmp_path / "t").glob("circuitique-*")) == []
+
+
+# ---- registered engines get a process of their own
+
+needs_kicad = pytest.mark.skipif(kicad_cli.find() is None, reason="kicad-cli is not installed")
+
+
+@needs_kicad
+@posix
+def test_a_substituted_tool_never_shows_in_this_process(tmp_path, monkeypatch):
+    import tempfile
+    from circuitique.verify.registry import all_engines
+    monkeypatch.delenv(kicad_cli.ENV_VAR)
+    p = project(tmp_path, "artifact.netlist_current", placement=None, bom=None)
+    shutil.copy(EXAMPLE / "opamp_buffer.kicad_pro", tmp_path / "p")      # without it KiCad writes the path of the copy into the file
+    k = kicad_cli.KicadCli(str(tmp_path / "k")).netlist(p.artifact("schematic"))      # an export of this very copy
+    Path(p.artifact("netlist")).write_bytes(Path(k.path).read_bytes())
+    engines = [e for e in all_engines() if e.name in ("kicad", "manufacturing")]
+    before, stop, odd = (os.environ.get(kicad_cli.ENV_VAR), tempfile.tempdir), threading.Event(), []
+
+    def watch():
+        while not stop.wait(0.002):
+            if (os.environ.get(kicad_cli.ENV_VAR), tempfile.tempdir) != before:
+                odd.append(1)
+    versions = dict(kicad_cli._versions)
+    t = threading.Thread(target=watch)
+    t.start()
+    try:
+        rep = run(p, engines, operators=TOOL_OPS, timeout=120)
+    finally:
+        stop.set()
+        t.join()
+    assert not odd and not any(coverage.alone(m, engines) for m in [mutators.Mutation("x", "x", "infrastructure", "", "", (), env=lambda d, o: {})])
+    c = cells(rep, "currency")
+    assert c == {k + ":kicad-cli": "withheld" for k in TOOL_OPS}, [m["reason"] for m in rep["mutants"]]
+    assert set(kicad_cli._versions) - set(versions) <= {kicad_cli.find() and (kicad_cli.find(), os.stat(kicad_cli.find()).st_mtime_ns)}
+
+
+def test_the_in_process_way_restores_cached_versions(tmp_path, fake_kicad):
+    before = dict(kicad_cli._versions)
+    p = project(tmp_path, "erc.clean")
+    run(p, [Tooled(True)], operators=["kicad_cli_no_data"])
+    assert all("-tool" not in k[0] for k in kicad_cli._versions) and before.items() <= kicad_cli._versions.items()
