@@ -85,7 +85,9 @@ jobs:
       - name: Environment
         run: |
           echo "CIRCUITIQUE_NGSPICE=$HOME/ngspice/bin/ngspice" >> "$GITHUB_ENV"
-          echo "KICAD_CONFIG_HOME=$(mktemp -d)" >> "$GITHUB_ENV"
+          d="$(mktemp -d)"          # a private configuration, with the stock library tables that a first start of KiCad would install
+          mkdir "$d/10.0" && cp /usr/share/kicad/template/sym-lib-table /usr/share/kicad/template/fp-lib-table "$d/10.0/"
+          echo "KICAD_CONFIG_HOME=$d" >> "$GITHUB_ENV"
           echo "CIRCUITIQUE_TEST_KICAD=1" >> "$GITHUB_ENV"
       - name: Test
         shell: bash
