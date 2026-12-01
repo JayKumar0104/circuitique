@@ -230,3 +230,17 @@ def test_campaign_of_other_files_is_marked():
     assert "made on other files" in render(rep, cov)
     assert "made on other files" in render(rep, {**cov, "snapshot": rep["snapshot"], "code": "d"})
     assert "made on other files" not in render(rep, {**cov, "snapshot": rep["snapshot"]})
+
+
+def test_fault_and_tolerance_tables():
+    from circuitique.verify.html_report import statistics
+    evil = "<img src=x onerror=alert(1)>"
+    rep = {"requirements": [
+        {"id": "F", "kind": "fault.coverage", "reason": evil, "scope": {"analysis": {"faults": {"R1:open": evil}, "matrix": {"R1:open": {
+            "A": {"class": "detected"}, "B": {"class": "indeterminate"}}}}}},
+        {"id": "M", "kind": "stat.corners", "reason": "", "measurements": [{"name": "lowest corner", "unit": "Hz"}], "scope": {"analysis": {"sensitivity": {
+            "parts": [{"part": "C3", "at_minus_limit": 1000.0, "at_plus_limit": 2000.0, "normalised": -0.5}], "variance_shares": {"C3": 0.25}}}}}]}
+    page = statistics(rep)
+    assert "D detected" in page and "~ indeterminate" in page and evil not in page
+    assert "1 kHz" in page and "2 kHz" in page and "25 %" in page
+    assert "No tolerance" in statistics({"requirements": []})

@@ -125,6 +125,7 @@ def _measured(r: dict) -> str:
 
 
 def _scope(scope: dict) -> str:
+    scope = {k: v for k, v in scope.items() if k != "analysis"}      # shown in its own section
     return "; ".join(f"{k}: {', '.join(map(str, v)) if isinstance(v, list) else json.dumps(v) if isinstance(v, dict) else v}" for k, v in scope.items())
 
 
@@ -485,10 +486,39 @@ MEANING = """<ul>
 </ul>"""
 
 
+_FAULT = {"detected": "D detected", "not_noticed": "M not noticed", "tolerated": "T tolerated", "indeterminate": "~ indeterminate", "unsimulatable": "x unsimulatable",
+          "equivalent": "= equivalent", "not_applicable": "- not applicable", "not_run": "- not run"}
+
+
+def statistics(rep: dict) -> str:
+    """Tolerance and fault analyses of the statistics engine."""
+    out = []
+    for r in rep.get("requirements") or []:
+        a = (r.get("scope") or {}).get("analysis")
+        if not isinstance(a, dict):
+            continue
+        out.append(f"<h3>{esc(r.get('id'))} <span class=\"dim\">{esc(r.get('kind'))}</span></h3><p>{esc(r.get('reason'))}</p>")
+        parts = (a.get("sensitivity") or {}).get("parts") or []
+        if parts:
+            shares = (a.get("sensitivity") or {}).get("variance_shares") or {}
+            unit = next((m.get("unit") or "" for m in r.get("measurements") or [] if m.get("name") in ("lowest corner", "sampled value mean")), "")
+            out.append(_table(("Part", "At its lower limit", "At its upper limit", "Change of the result per change of the part", "Share of the linear variance"), [
+                (p.get("part"), _value(p.get("at_minus_limit"), unit), _value(p.get("at_plus_limit"), unit), _value(p.get("normalised")),
+                 f"{100 * shares[p['part']]:.3g} %" if p.get("part") in shares else "-") for p in parts]))
+            out.append('<p class="dim">One part at a time, all others nominal. Shares hold for independent parts and a linear response only.</p>')
+        m = a.get("matrix") or {}
+        if m:
+            reqs = sorted({q for row in m.values() for q in row})
+            text = a.get("faults") if isinstance(a.get("faults"), dict) else {}
+            out.append(_table(("Fault", *reqs), [(text.get(f) if isinstance(text.get(f), str) else f, *(_FAULT.get((row.get(q) or {}).get("class"), "-") for q in reqs))
+                                                 for f, row in m.items()]))
+    return "".join(out) or '<p class="empty">No tolerance or fault analysis in this report.</p>'
+
+
 def sections(rep: dict, cov: dict | None = None) -> list:
     """[(id, title, HTML fragment)] in report order."""
     return [("summary", "Outcome", summary(rep)), ("requirements", "Requirements", requirements(rep)), ("findings", "Findings", findings(rep)),
-            ("waveforms", "Waveforms", waveforms(rep)), ("coverage", "Coverage", coverage(cov)), ("engines", "Engines", engines(rep)),
+            ("waveforms", "Waveforms", waveforms(rep)), ("statistics", "Tolerances and faults", statistics(rep)), ("coverage", "Coverage", coverage(cov)), ("engines", "Engines", engines(rep)),
             ("identity", "Evidence identity", identity(rep, cov)), ("meaning", "What a pass does not mean", MEANING)]
 
 
