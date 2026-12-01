@@ -604,3 +604,14 @@ def test_a_state_that_is_still_moving_can_be_restarted(tmp_path):
     sc = supplied({"type": "tran", "stop": "5 ms", "max_step": "10 us"}, pulse={"initial": "0.5 V", "pulsed": "1 V", "delay": "1 us", "rise": "1 us", "fall": "1 us", "width": "1 s"})
     r = amp(tmp_path, "3", "4", [{"kind": "sim.tran_value", "at": "J2.1", "time": "5 ms", "min": "1 V", "max": "2 V"}], sc, {"R1": R("10k"), "R2": R("10k"), "R3": R("10k"), "C1": C("1uF")}, nets).one()
     assert r.verdict is PASS and abs(value(r) - 2 * (1 - 0.5 * math.exp(-(5e-3 - 1.5e-6) / 1e-2))) < 1e-3
+
+
+def test_a_truncated_kicad_export_is_not_a_difference():
+    """Half an export is a broken tool, not a fault of the design."""
+    from circuitique.model import LoadError
+    from circuitique.verify.spice.crosscheck import read_cards
+    whole = ".title x\nR1 /A /B 10k\n.end\n"
+    assert read_cards(whole)[0] == {"R1": ("/A", "/B", "10k")}
+    for cut in range(len(whole) - 2):
+        with pytest.raises(LoadError, match="cut off"):
+            read_cards(whole[:cut])
