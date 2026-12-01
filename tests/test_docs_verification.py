@@ -13,6 +13,7 @@ NET = """(export (version "E") (components
   (comp (ref "J1") (value "Conn_01x02") (libsource (lib "Connector_Generic") (part "Conn_01x02") (description "")))
   (comp (ref "R1") (value "{r}") (libsource (lib "Device") (part "R") (description "Resistor")))
   (comp (ref "C1") (value "100nF") (libsource (lib "Device") (part "C") (description "Unpolarized capacitor"))))
+ (libraries (library (logical "Device") (uri "${{KICAD10_SYMBOL_DIR}}/Device.kicad_sym")))
  (nets (net (code "1") (name "VIN") (node (ref "J1") (pin "1")) (node (ref "R1") (pin "1")))
   (net (code "2") (name "GND") (node (ref "J1") (pin "2")) (node (ref "C1") (pin "2")))
   (net (code "3") (name "VOUT") (node (ref "R1") (pin "2")) (node (ref "C1") (pin "1")))))
