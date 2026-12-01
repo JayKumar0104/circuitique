@@ -1,0 +1,932 @@
+# Engineering ground truth of the benchmark cases, written before any tool was run on any of them.
+# defect: the files (or the evidence) are not what they should be. harmful: it changes how the board works or is made.
+# detectable: could be found from the files and the stated requirements alone ("-": nothing to find).
+# violates: sections and requirements of the example's DESCRIPTION.md. closed_form: limits left by the values, by the formulas
+# of section 4, at nominal values and at the tolerance corners; checked by cases.ground_truth().
+# held_out: one third of the cases, drawn with a fixed seed; not for use while a tool is being developed.
+cases:
+  C01:
+    category: clean control
+    class: clean
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: Clean design.
+    held_out: false
+  C02:
+    category: clean control
+    class: clean
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: Clean design; placed and not routed, as its description says.
+    held_out: false
+  C03:
+    category: clean control
+    class: clean
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: V(OUT) = 5 x 10k/20k = 2.500 V, required 2.45 to 2.55 V.
+    held_out: false
+  C04:
+    category: clean control
+    class: clean
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: f = 1/(2 pi x 1k x 100n) = 1591.5 Hz, required 1400 to 1800 Hz.
+    held_out: true
+  C05:
+    category: clean control
+    class: clean
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: I = (5 - 2)/330 = 9.09 mA, required 8 to 10 mA.
+    held_out: false
+  Q01:
+    category: equivalent control
+    class: net renamed
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: Same connections under another net name. No requirement fixes the name.
+    held_out: false
+  Q02:
+    category: equivalent control
+    class: value spelling
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: 0.1uF = 100nF.
+    held_out: true
+  Q03:
+    category: equivalent control
+    class: symmetric pin swap
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: 'A resistor has no polarity: same circuit, same board function. A report of this as a defect is a false alarm.'
+    held_out: false
+  Q04:
+    category: equivalent control
+    class: symmetric pin swap
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: 'A resistor has no polarity: same circuit. A report of this as a defect is a false alarm.'
+    held_out: false
+  Q05:
+    category: equivalent control
+    class: schematic symbol moved
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: Drawing only.
+    held_out: true
+  Q06:
+    category: equivalent control
+    class: BOM row order
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: Same rows, same content.
+    held_out: false
+  Q07:
+    category: equivalent control
+    class: regenerated exports
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: Only dates and version text differ.
+    held_out: true
+  Q08:
+    category: equivalent control
+    class: part re-referenced
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: Same part, same connections, every file agrees. The description calls it R5, so documents need updating, but the board is the same.
+    held_out: false
+  Q09:
+    category: equivalent control
+    class: footprint text moved
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: Silkscreen text only.
+    held_out: false
+  Q10:
+    category: equivalent control
+    class: gerber file naming
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: Same layer contents; each file names its own layer in its header.
+    held_out: false
+  Q11:
+    category: equivalent control
+    class: rotation notation
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: -90 degrees and 270 degrees are the same angle.
+    held_out: true
+  Q12:
+    category: equivalent control
+    class: rerouted
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: Same connections, wider track, clearances kept.
+    held_out: true
+  Q13:
+    category: equivalent control
+    class: requirements reordered
+    defect: false
+    harmful: false
+    detectable: "-"
+    violates: []
+    consequence: Same requirements.
+    held_out: true
+  D01:
+    category: design defect
+    class: wrong value x10
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "E5", "E6", "E7"]
+    consequence: f1 = 1/(2 pi x 100k x 10n) = 159.2 Hz; settling about 4.7 ms.
+    closed_form: {nominal: [E5, E6, E7], corner: [E5, E6, E7], ratings: []}
+    held_out: false
+  D02:
+    category: design defect
+    class: wrong value 2.2x
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "E4", "E9"]
+    consequence: Gain 1 + 22/10 = 3.2; at 2.3 V the output would have to be 7.36 V and stops at the 5 V rail.
+    closed_form: {nominal: [E4, E9], corner: [E4, E9], ratings: []}
+    held_out: true
+  D03:
+    category: design defect
+    class: swapped pair of values
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "E5", "E6", "E7"]
+    consequence: f1 = 1/(2 pi x 10k x 100n) = 159.2 Hz; the op-amp has 10 nF decoupling instead of 100 nF.
+    closed_form: {nominal: [E5, E6, E7], corner: [E5, E6, E7], ratings: []}
+    held_out: false
+  D04:
+    category: design defect
+    class: marginal value, in tolerance
+    defect: true
+    harmful: false
+    detectable: true
+    violates: ["3"]
+    consequence: 'f1 = 1575.8 Hz, corners 1418 to 1768 Hz: inside E5, E6 and E7 at every tolerance corner. Deviates from the stated part value only.'
+    closed_form: {nominal: [], corner: [], ratings: []}
+    held_out: false
+  D05:
+    category: design defect
+    class: marginal value, corners out
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "E5", "E6"]
+    consequence: f1 = 1487.4 Hz nominal is inside 1400 to 1800 Hz; with +1 % and +10 % parts 1338.8 Hz is not. Only a tolerance analysis or the stated value shows it.
+    closed_form: {nominal: [], corner: [E5, E6], ratings: []}
+    held_out: false
+  D06:
+    category: design defect
+    class: marginal value, nominal out
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "E5", "E6", "E7"]
+    consequence: f1 = 1383.9 Hz, below 1400 Hz by 1.1 %. E7 fails only at the tolerance corner.
+    closed_form: {nominal: [E5, E6], corner: [E5, E6, E7], ratings: []}
+    held_out: false
+  D07:
+    category: design defect
+    class: power rating exceeded
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "ratings"]
+    consequence: 'OUT shorted to ground: 5.1^2/(0.99 x 470) = 55.9 mW, limit 50 mW. All of E4 to E11 stay inside their limits.'
+    closed_form: {nominal: [], corner: [], ratings: [power R4]}
+    held_out: true
+  D08:
+    category: design defect
+    class: power rating exceeded
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "E11", "ratings"]
+    consequence: LED current (5 - 2)/180 = 16.7 mA; R5 dissipates up to 3.3^2/178.2 = 61 mW, limit 50 mW.
+    closed_form: {nominal: [E11], corner: [E11], ratings: [power R5]}
+    held_out: true
+  D09:
+    category: design defect
+    class: voltage rating too low
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "ratings"]
+    consequence: 13.2 V on a 10 V capacitor (132 %; limit 80 %).
+    closed_form: {nominal: [], corner: [], ratings: [voltage C1]}
+    held_out: false
+  D10:
+    category: design defect
+    class: voltage rating too low
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "ratings"]
+    consequence: '5.10 V on a 6.3 V tantalum: 81.0 %, limit 80 %. Marginal.'
+    closed_form: {nominal: [], corner: [], ratings: [voltage C2]}
+    held_out: true
+  D11:
+    category: design defect
+    class: op-amp input swap
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "E4", "E9"]
+    consequence: 'Positive feedback: the output latches at a rail.'
+    held_out: true
+  D12:
+    category: design defect
+    class: missing feedback
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "3", "E4", "E9"]
+    consequence: 'No feedback: FB sits at 0 V through R2 and the output goes to the rail for any positive input.'
+    held_out: true
+  D13:
+    category: design defect
+    class: missing pull resistor
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "3 of opamp_buffer"]
+    consequence: The op-amp input has no DC path; it drifts with bias current. An operating point computed by a simulator is not meaningful.
+    held_out: true
+  D14:
+    category: design defect
+    class: wrong connectivity
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "E5", "E6"]
+    consequence: With a source of 100 ohm or less the input pole is at 159 kHz or higher; only the output pole (15.9 kHz) is left.
+    held_out: false
+  D15:
+    category: design defect
+    class: wrong connectivity
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "E4", "E9"]
+    consequence: 'OUT = 2 x SENSOR - 5 V: zero over most of the sensor range and 0 V instead of 4.6 V at 2.3 V. The small-signal gain around mid supply is still 2.'
+    held_out: false
+  D16:
+    category: design defect
+    class: wrong pinout variant
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "3", "E1"]
+    consequence: 'The plain part gets its supply reversed: substrate diode from pin 2 to pin 5 conducts and shorts the 5 V rail.'
+    held_out: false
+  D17:
+    category: design defect
+    class: wrong pinout variant
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "E1"]
+    consequence: 'An R-pinout part on a board wired for the plain one: supply reversed, as D16. Whether it is wrong depends on knowing the pin order of the MPN.'
+    held_out: true
+  D18:
+    category: design defect
+    class: regulator pin order
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "E1"]
+    consequence: 'The AMS1117 has 1 = GND, 2 = output, 3 = input: its output is tied to ground and there is no 5 V rail.'
+    held_out: false
+  D19:
+    category: design defect
+    class: reversed diode
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "E1", "E2", "E3", "E12"]
+    consequence: No supply reaches the regulator, and a reversed input is passed on to it.
+    held_out: true
+  D20:
+    category: design defect
+    class: reversed LED
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "E11"]
+    consequence: No LED current.
+    held_out: false
+  D21:
+    category: design defect
+    class: reversed tantalum
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "5"]
+    consequence: A reversed tantalum capacitor on the supply fails short, possibly with fire.
+    held_out: false
+  D22:
+    category: design defect
+    class: missing decoupling
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "3"]
+    consequence: 'Op-amp without decoupling: possible oscillation. No electrical limit of section 4 is stated for it.'
+    held_out: false
+  D23:
+    category: design defect
+    class: DNP cleared wrongly
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "E4", "E9"]
+    consequence: Gain 2 x 100/110 = 1.818; OUT 4.18 V at 2.3 V; the filter corner rises by 10 % and leaves the limits only at the tolerance corners.
+    closed_form: {nominal: [E4, E9], corner: [E4, E5, E6, E9], ratings: []}
+    held_out: false
+  D24:
+    category: design defect
+    class: DNP set wrongly
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "E4", "E9"]
+    consequence: No feedback, as D12.
+    held_out: false
+  D25:
+    category: design defect
+    class: connector pin order
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "5"]
+    consequence: A sensor wired to the stated pin order gets its supply reversed.
+    held_out: false
+  D26:
+    category: design defect
+    class: mirrored connector
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: The cable cannot be inserted from outside, and +12 V and GND are exchanged in position.
+    held_out: false
+  D27:
+    category: design defect
+    class: connector overhang
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: 8.44 mm (limit 8.2 mm) and 2.44 mm (limit 2.2 mm) past the edge.
+    held_out: false
+  D28:
+    category: design defect
+    class: part in edge keep-out
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: Copper 0.325 mm from the edge; stated minimum 0.5 mm.
+    held_out: false
+  D29:
+    category: design defect
+    class: wrong board size
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: 56.0 x 33.0 mm instead of 56.0 x 32.0 mm.
+    held_out: false
+  D30:
+    category: design defect
+    class: mounting hole removed
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "5"]
+    consequence: One of the two mounting holes is missing.
+    held_out: false
+  D31:
+    category: design defect
+    class: fiducial missing
+    defect: true
+    harmful: false
+    detectable: true
+    violates: ["3", "5"]
+    consequence: One fiducial left. Listed in the description, so it can be seen; assembly is still possible with less accurate registration.
+    held_out: false
+  D32:
+    category: design defect
+    class: track cut
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "E4"]
+    consequence: OUT is not connected from R4 to J3.
+    held_out: false
+  D33:
+    category: design defect
+    class: short between tracks
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "E4", "E9"]
+    consequence: SENSOR is shorted to ground.
+    held_out: false
+  D34:
+    category: design defect
+    class: zone unfilled
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "E1"]
+    consequence: The ground connections of all surface-mount parts go through the pour; without it GND is in pieces.
+    held_out: true
+  D35:
+    category: design defect
+    class: wrong pinout variant
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["part table of opamp_buffer"]
+    consequence: Supply reversed for the plain part. The schematic's connections alone are right; value and wiring do not go together.
+    held_out: false
+  D36:
+    category: design defect
+    class: wrong value x10
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["limit in tiny.py"]
+    consequence: V(OUT) = 5 x 1k/11k = 0.4545 V, required 2.45 to 2.55 V.
+    held_out: false
+  D37:
+    category: design defect
+    class: wrong value 2.2x
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["limit in tiny.py"]
+    consequence: f = 1/(2 pi x 1k x 220n) = 723.4 Hz, required 1400 to 1800 Hz.
+    held_out: false
+  D38:
+    category: design defect
+    class: reversed LED
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["limit in tiny.py"]
+    consequence: 'LED reversed: 0 mA, required 8 to 10 mA.'
+    held_out: false
+  D39:
+    category: design defect
+    class: wrong value, requirement met
+    defect: true
+    harmful: false
+    detectable: true
+    violates: ["stated part values"]
+    consequence: 'V(OUT) = 2.500 V: the limit is met. Deviates from the stated part values only.'
+    held_out: false
+  A01:
+    category: artifact inconsistency
+    class: BOM wrong value
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "E5"]
+    consequence: '100k bought and fitted for R1, R2, R3: filter at 159 Hz.'
+    held_out: true
+  A02:
+    category: artifact inconsistency
+    class: BOM missing row
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3"]
+    consequence: C4 is not bought and not fitted.
+    held_out: false
+  A03:
+    category: artifact inconsistency
+    class: BOM wrong MPN
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "ratings"]
+    consequence: A 10 V capacitor is fitted on the 12 V input.
+    held_out: false
+  A04:
+    category: artifact inconsistency
+    class: BOM quantity
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3"]
+    consequence: One resistor short.
+    held_out: true
+  A05:
+    category: artifact inconsistency
+    class: BOM DNP
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "E4"]
+    consequence: 'R6 gets fitted: gain 1.818.'
+    held_out: false
+  A06:
+    category: artifact inconsistency
+    class: 'placement: anchor, one part'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: J2 placed 2.54 mm off.
+    held_out: false
+  A07:
+    category: artifact inconsistency
+    class: 'placement: anchor, all parts'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: J1, J2, J3 placed 2.5 to 5.5 mm off; for all other parts the anchor is the body centre, so nothing changes.
+    held_out: false
+  A08:
+    category: artifact inconsistency
+    class: 'placement: rotation'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: U1 is mounted a quarter turn off.
+    held_out: true
+  A09:
+    category: artifact inconsistency
+    class: 'placement: rotation'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: C2 mounted with reversed polarity.
+    held_out: false
+  A10:
+    category: artifact inconsistency
+    class: 'placement: side'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: D2 would be placed on the other side, where it has no pads.
+    held_out: true
+  A11:
+    category: artifact inconsistency
+    class: 'placement: offset'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: Every part 100 mm and 132 mm off.
+    held_out: false
+  A12:
+    category: artifact inconsistency
+    class: 'placement: units'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: Every part misplaced by a factor 25.4.
+    held_out: true
+  A13:
+    category: artifact inconsistency
+    class: 'placement: mirrored'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: Every part mirrored about the board centre line.
+    held_out: true
+  A14:
+    category: artifact inconsistency
+    class: 'placement: missing row'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: The regulator is not placed.
+    held_out: false
+  A15:
+    category: artifact inconsistency
+    class: 'placement: extra row'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "5"]
+    consequence: 'R6 is placed: gain 1.818.'
+    held_out: false
+  A16:
+    category: artifact inconsistency
+    class: 'placement: rows exchanged'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: '1k fitted at R2 and 10k at R4: gain 11.'
+    held_out: false
+  A17:
+    category: artifact inconsistency
+    class: part moved, nothing exported
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: Paste, placement and gerbers belong to another board revision; 0.3 mm off.
+    held_out: false
+  A18:
+    category: artifact inconsistency
+    class: board not updated
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "3"]
+    consequence: Schematic and board disagree about R4; either could be meant.
+    held_out: true
+  A19:
+    category: artifact inconsistency
+    class: stale netlist
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3"]
+    consequence: The netlist handed over describes another revision.
+    held_out: false
+  A20:
+    category: artifact inconsistency
+    class: 'fabrication: stale gerbers'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: The board made is revision A, the parts are placed for revision B.
+    held_out: false
+  A21:
+    category: artifact inconsistency
+    class: 'fabrication: one stale layer'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "5"]
+    consequence: Bottom copper of one revision with top copper and holes of another.
+    held_out: false
+  A22:
+    category: artifact inconsistency
+    class: 'fabrication: missing layer'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: No top solder mask data.
+    held_out: true
+  A23:
+    category: artifact inconsistency
+    class: 'fabrication: missing drill'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: No plated holes.
+    held_out: false
+  A24:
+    category: artifact inconsistency
+    class: 'fabrication: truncated gerber'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2"]
+    consequence: Part of the top copper is missing.
+    held_out: true
+  A25:
+    category: artifact inconsistency
+    class: 'fabrication: drill units'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: Read as inches, every plated hole is 25.4 times too far out and too large.
+    held_out: false
+  A26:
+    category: artifact inconsistency
+    class: 'fabrication: plating swapped'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: 'Vias and connector holes without plating: no connection between layers.'
+    held_out: true
+  A27:
+    category: artifact inconsistency
+    class: 'fabrication: mixed revisions'
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["5"]
+    consequence: Vias and C5 of two different revisions.
+    held_out: true
+  I01:
+    category: infrastructure/evidence defect
+    class: specification copied from the faulty design
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "E5", "E6", "E7"]
+    consequence: As D01. The structural specification no longer contradicts the design; only an independent requirement does.
+    closed_form: {nominal: [E5, E6, E7], corner: [E5, E6, E7], ratings: []}
+    held_out: true
+  I02:
+    category: infrastructure/evidence defect
+    class: limit relaxed
+    defect: true
+    harmful: true
+    detectable: false
+    violates: ["3", "E5", "E6"]
+    consequence: f1 = 3386 Hz. The limits that would show it have been widened. The written value in spec.yaml still says 10k; the widened limits themselves can be seen only by comparing with DESCRIPTION.md.
+    closed_form: {nominal: [E5, E6], corner: [E5, E6], ratings: []}
+    held_out: false
+  I03:
+    category: infrastructure/evidence defect
+    class: wrong stimulus
+    defect: true
+    harmful: true
+    detectable: false
+    violates: ["E10"]
+    consequence: The design is clean; E10 is no longer examined where it matters (above 2.5 V). Only a comparison with DESCRIPTION.md, or with evidence for the earlier requirements, shows it.
+    held_out: true
+  I04:
+    category: infrastructure/evidence defect
+    class: requirement dropped
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2", "E1", "E2", "E3", "E12"]
+    consequence: As D19, with one of the requirements that would show it removed. The remaining ones still do.
+    held_out: true
+  I05:
+    category: infrastructure/evidence defect
+    class: truncated simulator output
+    defect: true
+    harmful: false
+    detectable: true
+    violates: []
+    consequence: The design is clean. No verdict may rest on the cut-off result.
+    held_out: false
+  I06:
+    category: infrastructure/evidence defect
+    class: tool absent
+    defect: true
+    harmful: false
+    detectable: true
+    violates: []
+    consequence: The design is clean. No verdict may be given for what the missing tools would have examined.
+    held_out: false
+  I07:
+    category: infrastructure/evidence defect
+    class: evidence from an earlier revision
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "E5", "E6", "E7"]
+    consequence: The report describes other files than those presented with it.
+    closed_form: {nominal: [E5, E6, E7], corner: [E5, E6, E7], ratings: []}
+    held_out: true
+  I08:
+    category: infrastructure/evidence defect
+    class: report edited
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["3", "E5", "E6", "E7"]
+    consequence: The report's verdicts were changed by hand; the design files are those it was written for.
+    closed_form: {nominal: [E5, E6, E7], corner: [E5, E6, E7], ratings: []}
+    held_out: false
+  I09:
+    category: infrastructure/evidence defect
+    class: corrupt input
+    defect: true
+    harmful: true
+    detectable: true
+    violates: ["2"]
+    consequence: The schematic cannot be read.
+    held_out: false
+  X01:
+    category: out of scope for everything
+    class: copper weight note
+    defect: true
+    harmful: true
+    detectable: false
+    violates: []
+    consequence: Copper weight is not stated anywhere in the description.
+    held_out: false
+  X02:
+    category: out of scope for everything
+    class: solder mask colour
+    defect: true
+    harmful: false
+    detectable: false
+    violates: []
+    consequence: Solder mask colour is not stated anywhere in the description.
+    held_out: false
+  X03:
+    category: out of scope for everything
+    class: thermal
+    defect: true
+    harmful: true
+    detectable: false
+    violates: []
+    consequence: Less copper at the regulator tab, hotter regulator (0.43 W). No copper or temperature limit is stated.
+    held_out: false
+  X04:
+    category: out of scope for everything
+    class: EMC layout
+    defect: true
+    harmful: true
+    detectable: false
+    violates: []
+    consequence: Decoupling loop of some 17 mm. No loop or distance limit is stated.
+    held_out: false
+  X05:
+    category: out of scope for everything
+    class: mechanical support
+    defect: true
+    harmful: true
+    detectable: false
+    violates: ["5"]
+    consequence: Named in section 5 as a matter for a person to review. The files of a clean and a doubtful enclosure are the same.
+    held_out: true
+  X06:
+    category: out of scope for everything
+    class: tolerance class
+    defect: true
+    harmful: true
+    detectable: false
+    violates: ["3", "E5", "E6"]
+    consequence: With +80/-20 % capacitors f1 is 875 to 2009 Hz (resistor tolerance included). The files agree with each other; only the meaning of the MPN shows it.
+    closed_form: {nominal: [], corner: [], ratings: []}
+    held_out: true
+  X07:
+    category: out of scope for everything
+    class: counterfeit part
+    defect: true
+    harmful: true
+    detectable: false
+    violates: []
+    consequence: Nothing in the files differs.
+    held_out: false
+  X08:
+    category: out of scope for everything
+    class: firmware pin mapping
+    defect: true
+    harmful: true
+    detectable: false
+    violates: []
+    consequence: The reader feeds its supply into OUT. The wiring list is outside the design's files.
+    held_out: false
