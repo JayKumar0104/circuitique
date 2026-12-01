@@ -125,7 +125,8 @@ def test_distribution_of_the_draws(dist, k):
         var, cdf = 1 / 9, lambda x: nd.cdf(3 * x)
     else:
         mass = 2 * nd.cdf(2) - 1
-        var, cdf = (1 - 4 * nd.pdf(2) / mass) / 4, lambda x: (nd.cdf(2 * x) - nd.cdf(-2)) / mass
+        density = math.exp(-2) / math.sqrt(2 * math.pi)
+        var, cdf = (1 - 4 * density / mass) / 4, lambda x: (nd.cdf(2 * x) - nd.cdf(-2)) / mass
     m, sd = moments(z)
     assert abs(m) < 4 * math.sqrt(var / n) and abs(sd / math.sqrt(var) - 1) < 4 / math.sqrt(2 * n)
     assert math.isclose(varied("R1", dist, 0.05, k=k).sigma, 0.05 * math.sqrt(var), rel_tol=1e-9)

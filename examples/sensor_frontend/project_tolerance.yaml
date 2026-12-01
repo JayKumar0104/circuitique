@@ -1,0 +1,6 @@
+# Tolerances and faults only; the main project is project.yaml.
+circuitique_project: 1
+name: sensor_frontend_tolerance
+intent: requirements_tolerance.yaml
+artifacts: {netlist: sensor_frontend.net, schematic: sensor_frontend.kicad_sch}
+engines: {statistics: {workers: 2, time_limit: 1800 s}}

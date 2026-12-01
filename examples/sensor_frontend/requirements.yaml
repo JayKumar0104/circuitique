@@ -274,7 +274,7 @@ requirements:
     at: J3.2
     after: 100us
     until: 2ms
-    final: 2.2 V
+    final: end            # the value itself is E4 / E9; this is about the approach to it, as in the hand calculation
     band: 1 %
     max: 600 us
   - id: E8

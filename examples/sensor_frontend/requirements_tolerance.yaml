@@ -1,0 +1,215 @@
+# Tolerances and single faults for sensor_frontend. Takes a few minutes, so it is a project of its own: project_tolerance.yaml.
+# Needs ngspice, and spicefault for the sampled requirements. The distributions are assumptions, not supplier data.
+circuitique_intent: 1
+title: sensor amplifier, tolerances and faults
+source: DESCRIPTION.md section 4
+
+models:
+  U1:
+    expect_value: MCP6001-OT
+    expect_field: {MPN: MCP6001T-I/OT}
+    include: models/generic_opamp.lib
+    subckt: GENERIC_OPAMP
+    pins: ["3", "4", "5", "2", "1"]      # inp, inn, vp, vn, out
+    source: generic behavioural model written for this example, not a vendor model
+    fidelity: single pole 1 MHz, no slew limit, no offset or bias current
+    valid_range:
+      temperature: {min: 0 degC, max: 70 degC}
+      voltage: [{between: ["5", "2"], min: 1.8 V, max: 6 V}]
+  U2:
+    expect_value: AMS1117-5.0
+    include: models/generic_supply.lib
+    subckt: GENERIC_LDO5
+    pins: ["1", "2", "3"]                # gnd, out, in
+    source: generic behavioural model written for this example, not a vendor model
+    fidelity: nominal 5.000 V, so the regulator's own tolerance is not covered; no transient behaviour
+    valid_range: {voltage: [{between: ["3", "1"], min: -0.5 V, max: 15 V}]}
+  D1:
+    expect_value: SS14
+    include: models/generic_supply.lib
+    model: GENERIC_SCHOTTKY
+    type: D
+    pins: ["2", "1"]                     # anode, cathode
+    source: generic 1 A Schottky diode, not a vendor model
+    fidelity: forward drop about 0.3 V at 35 mA by choice of parameters
+  D2:
+    expect_value: LED_RED
+    include: models/generic_supply.lib
+    model: GENERIC_LED_RED
+    type: D
+    pins: ["2", "1"]
+    source: generic red LED, not a vendor model
+    fidelity: 2.0 V at 3 mA by choice of parameters
+  J1: {expect_value: 12V_IN, open: true}
+  J2: {expect_value: SENSOR, open: true}
+  J3: {expect_value: OUTPUT, open: true}
+
+scenarios:
+  nominal:
+    ground: J1.2
+    temperature: 25 degC
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 12 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 1.1 V}
+    loads:
+      SENSOR_SUPPLY: {kind: R, a: J2.1, b: J2.3, value: 250 ohm}
+      OUT_SUPPLY: {kind: R, a: J3.1, b: J3.3, value: 500 ohm}
+      OUT_LOAD: {kind: R, a: J3.2, b: J3.3, value: 1 Mohm}
+    analysis: {type: op}
+  low_line:
+    ground: J1.2
+    temperature: 25 degC
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 10.8 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 2.3 V}
+    loads:
+      SENSOR_SUPPLY: {kind: R, a: J2.1, b: J2.3, value: 250 ohm}
+      OUT_SUPPLY: {kind: R, a: J3.1, b: J3.3, value: 500 ohm}
+      OUT_LOAD: {kind: R, a: J3.2, b: J3.3, value: 1 Mohm}
+    analysis: {type: op}
+  high_line:
+    ground: J1.2
+    temperature: 25 degC
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 13.2 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 0.1 V}
+    loads: {OUT_LOAD: {kind: R, a: J3.2, b: J3.3, value: 1 Mohm}}
+    analysis: {type: op}
+  bode:
+    ground: J1.2
+    temperature: 25 degC
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 12 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 1.1 V, ac: 1 V}
+    loads: {OUT_LOAD: {kind: R, a: J3.2, b: J3.3, value: 1 Mohm}}
+    analysis: {type: ac, start: 1 Hz, stop: 100 kHz, points_per_decade: 50}
+  step:
+    ground: J1.2
+    temperature: 25 degC
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 12 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, pulse: {initial: 0.1 V, pulsed: 1.1 V, delay: 100us, rise: 100ns, fall: 100ns, width: 10ms}}
+    loads: {OUT_LOAD: {kind: R, a: J3.2, b: J3.3, value: 1 Mohm}}
+    analysis: {type: tran, stop: 2ms, max_step: 2us}
+  sweep:
+    ground: J1.2
+    temperature: 25 degC
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 12 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 0 V}
+    loads: {OUT_LOAD: {kind: R, a: J3.2, b: J3.3, value: 1 Mohm}}
+    analysis: {type: dc, source: VSENS, start: 0 V, stop: 5 V, step: 0.05 V}
+  reverse:
+    ground: J1.2
+    temperature: 25 degC
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: -13.2 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 0 V}
+    loads: {OUT_LOAD: {kind: R, a: J3.2, b: J3.3, value: 1 Mohm}}
+    analysis: {type: op}
+  out_short:
+    ground: J1.2
+    temperature: 25 degC
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 12 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 2.3 V}
+    loads: {OUT_SHORT: {kind: R, a: J3.2, b: J3.3, value: 1 ohm}}
+    analysis: {type: op}
+
+components:
+  "R[1-5]":
+    expect_footprint: Resistor_SMD:R_0603_1608Metric
+    source: DESCRIPTION.md, ratings (0603 resistor, 0.1 W, used to at most 50 %)
+    power: {absolute_maximum: 100 mW, derating: 50 %}
+
+requirements:
+  # ---- the nominal requirements, as in requirements.yaml
+  - id: E4
+    text: "gain SENSOR to OUT at 10 Hz is 2"
+    source: "DESCRIPTION.md section 4 E4"
+    kind: sim.ac_gain
+    scenario: bode
+    at: J3.2
+    input: VSENS
+    frequency: 10 Hz
+    unit: V/V
+    min: 1.96
+    max: 2.04
+  - id: E5
+    text: "input filter cutoff, SENSOR to SENSOR_FILT"
+    source: "DESCRIPTION.md section 4 E5"
+    kind: sim.ac_cutoff
+    scenario: bode
+    at: U1.3
+    reference_frequency: 10 Hz
+    direction: low_pass
+    min: 1400 Hz
+    max: 1800 Hz
+  - id: E6
+    text: "total cutoff, SENSOR to OUT"
+    source: "DESCRIPTION.md section 4 E6"
+    kind: sim.ac_cutoff
+    scenario: bode
+    at: J3.2
+    reference_frequency: 10 Hz
+    direction: low_pass
+    min: 1400 Hz
+    max: 1800 Hz
+  - id: E7
+    text: "OUT settles to 1 % within 600 us of a 1 V step"
+    source: "DESCRIPTION.md section 4 E7"
+    kind: sim.settling_time
+    scenario: step
+    at: J3.2
+    after: 100us
+    until: 2ms
+    final: end            # the value itself is E4 / E9; this is about the approach to it, as in the hand calculation
+    band: 1 %
+    max: 600 us
+  - id: E9
+    text: "OUT at SENSOR = 2.3 V"
+    source: "DESCRIPTION.md section 4 E9"
+    kind: sim.voltage
+    scenario: low_line
+    at: J3.2
+    min: 4.50 V
+    max: 4.70 V
+  - id: E11
+    text: "LED current"
+    source: "DESCRIPTION.md section 4 E11"
+    kind: sim.current
+    scenario: nominal
+    through: D2
+    pin: "2"
+    min: 2.3 mA
+    max: 3.5 mA
+  - {id: OUT-late, kind: sim.tran_value, scenario: step, at: J3.2, time: 1.9 ms, min: 2.15 V, max: 2.25 V, text: OUT after the step}
+  # ---- every combination of the tolerance limits
+  - {id: C4, kind: stat.corners, of: E4, parts: [R2, R3], text: gain with 1 % resistors, source: DESCRIPTION.md section 4 E4}
+  - {id: C5, kind: stat.corners, of: E5, parts: [R1, C3], text: filter cutoff, source: DESCRIPTION.md section 4 E5}
+  - {id: C6, kind: stat.corners, of: E6, parts: [R1, C3, R4, C5], text: total cutoff, source: DESCRIPTION.md section 4 E6}
+  - {id: C7, kind: stat.corners, of: E7, parts: [R1, C3, R4, C5], text: settling, source: DESCRIPTION.md section 4 E7}
+  # ---- random samples
+  - {id: M4, kind: stat.violation_rate, of: E4, samples: 300, seed: 1, max_rate: 2 %, confidence: 95 %, require: ["R*", "C*"], text: gain}
+  - {id: M6, kind: stat.violation_rate, of: E6, samples: 300, seed: 1, max_rate: 2 %, confidence: 95 %, text: total cutoff}
+  # ---- single faults
+  - {id: FD, kind: fault.response, of: [E4, E5, E6, E9], by: any, expect: detected, text: these faults must not go unnoticed by the requirements,
+     faults: [R1_open, C3_open, C3_short, R3_open, R3_100k, R6_fitted, R4_open]}
+  # without a supply the generic op-amp model leaves its stated range, so this one stays indeterminate
+  - {id: FV, kind: fault.response, of: [E9], expect: detected, faults: [VIN_off], text: a missing supply is noticed}
+  - {id: FT, kind: fault.response, of: [OUT-late], expect: tolerated, faults: [OUT_short_pulse], text: OUT recovers from a 0.2 ms short}
+  - {id: COV, kind: fault.coverage, of: [E4, E5, E6, E7, E9, E11], text: which single faults do these requirements notice}
+
+tolerances:
+  "R*": {dist: uniform, from: field, source: "Tolerance field of the part; uniform is an assumption, not supplier data"}
+  "C*": {dist: uniform, tolerance: 10 %, source: "DESCRIPTION.md section 4: capacitors stated to +/- 10 %; uniform is an assumption"}
+faults:
+  R1_open: {open: R1.1}
+  C3_open: {open: C3.1}
+  C3_short: {short: [C3.1, C3.2]}
+  R3_open: {open: R3.1}
+  R3_100k: {value: {part: R3, value: 100 kohm}}
+  R6_fitted: {short: [U1.3, J1.2], resistance: 100 kohm, text: R6 fitted by mistake}
+  R4_open: {open: R4.1}
+  VIN_off: {stuck: {source: VIN, at: 0 V}}
+  OUT_short_pulse: {short: [J3.2, J3.3], resistance: 1 ohm, time: 1 ms, until: 1.2 ms}
