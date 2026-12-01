@@ -1,0 +1,37 @@
+# Independently written specification for the sensor_frontend example.
+# Source of truth: DESCRIPTION.md, written first and by hand. This file was NOT
+# generated from the KiCad files; it was written before they existed.
+parts:
+  J1: {footprint: "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MKDS-1,5-2-5.08_1x02_P5.08mm_Horizontal"}
+  J2: {footprint: "Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical"}
+  J3: {footprint: "Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Horizontal"}
+  D1: {value: SS14, footprint: "Diode_SMD:D_SMA", polarized: true}
+  D2: {footprint: "LED_SMD:LED_0603_1608Metric", polarized: true}
+  U1: {value: MCP6001-OT, footprint: "Package_TO_SOT_SMD:SOT-23-5"}
+  U2: {value: AMS1117-5.0, footprint: "Package_TO_SOT_SMD:SOT-223-3_TabPin2"}
+  C1: {value: 10uF,  footprint: "Capacitor_SMD:C_1206_3216Metric"}
+  C2: {value: 22uF,  footprint: "Capacitor_Tantalum_SMD:CP_EIA-3528-21_Kemet-B", polarized: true}
+  C3: {value: 10nF,  footprint: "Capacitor_SMD:C_0603_1608Metric"}
+  C4: {value: 100nF, footprint: "Capacitor_SMD:C_0603_1608Metric"}
+  C5: {value: 10nF,  footprint: "Capacitor_SMD:C_0603_1608Metric"}
+  R1: {value: 10k,   footprint: "Resistor_SMD:R_0603_1608Metric"}
+  R2: {value: 10k,   footprint: "Resistor_SMD:R_0603_1608Metric"}
+  R3: {value: 10k,   footprint: "Resistor_SMD:R_0603_1608Metric"}
+  R4: {value: 1k,    footprint: "Resistor_SMD:R_0603_1608Metric"}
+  R5: {value: 1k,    footprint: "Resistor_SMD:R_0603_1608Metric"}
+  R6: {value: 100k,  footprint: "Resistor_SMD:R_0603_1608Metric"}   # do not populate, but wired
+
+nets:
+  VIN_12V:     [J1.1, D1.2]
+  VIN_PROT:    [D1.1, C1.1, U2.3]
+  +5V:         [U2.2, C2.1, J2.1, J3.1, U1.5, C4.1, R5.1]
+  GND:         [J1.2, J2.3, J3.3, U2.1, U1.2, C1.2, C2.2, C3.2, C4.2, C5.2, R2.2, R6.2, D2.1]
+  SENSOR:      [J2.2, R1.1]
+  SENSOR_FILT: [R1.2, C3.1, R6.1, U1.3]
+  FB:          [U1.4, R2.1, R3.1]
+  AMP_OUT:     [U1.1, R3.2, R4.1]
+  OUT:         [R4.2, C5.1, J3.2]
+  LED_A:       [R5.2, D2.2]
+
+options:
+  ignore_parts: ["H*", "FID*"]   # mechanical only, no electrical pins
