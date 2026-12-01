@@ -46,7 +46,7 @@ circuitique verify project.yaml --json r.json --html r.html
 circuitique status project.yaml r.json                # is that report still about these files?
 ```
 
-External programs are found on `PATH` or through `CIRCUITIQUE_KICAD_CLI` and `CIRCUITIQUE_NGSPICE`. `pip install "circuitique[stats]"` (or `".[stats]"` in a checkout) adds the sampler used by `stat.violation_rate`. Everything is optional: what can't be run is reported as not verified.
+External programs are found on `PATH` or through `CIRCUITIQUE_KICAD_CLI` and `CIRCUITIQUE_NGSPICE`. `python -m pip install ".[stats]"` adds the sampler used by `stat.violation_rate`. Everything is optional: what can't be run is reported as not verified.
 
 Exit status of `verify`: 0 all requirements pass, 1 at least one fails, 2 input error, 3 nothing fails but something was not verified.
 
