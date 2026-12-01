@@ -162,8 +162,28 @@ def _tokens(line: str) -> list:
     return out
 
 
+def _one_group(t: str) -> bool:
+    """Whether ``t`` is exactly one balanced {...}, (...) or '...' group. ngspice joins '{1k}{2k}' or uses the last one."""
+    if len(t) < 3 or t[0] not in "{('":
+        return False
+    if t[0] == "'":
+        return t.find("'", 1) == len(t) - 1
+    depth = 0
+    for i, c in enumerate(t):
+        depth += (c == t[0]) - (c == {"{": "}", "(": ")"}[t[0]])
+        if depth == 0:
+            return i == len(t) - 1
+    return False
+
+
 def _is_value(t: str) -> bool:
-    return bool(_SIGNED.match(t)) or (t.startswith("{") and t.endswith("}")) or (t.startswith("'") and t.endswith("'") and len(t) > 2)
+    return bool(_SIGNED.match(t)) or (t[:1] in ("{", "'") and _one_group(t))
+
+
+def _clean_kv(t: str) -> bool:
+    """A name=value whose value is one group, or an expression without braces and quotes."""
+    v = t.split("=", 1)[1]
+    return _one_group(v) if v[:1] in ("{", "'") else not any(c in v for c in "{}'")
 
 
 def _positive(t: str) -> bool:
@@ -215,7 +235,7 @@ def _element(toks, sub: Subckt, pend_models: list, pend_calls: list, pend_v: lis
         rest = toks[3:]
         if len(rest) == 3 and all(_NODE.match(x) and "=" not in x for x in rest[:2]) and _is_value(rest[2]):
             nd += [x.lower() for x in rest[:2]]
-        elif len(rest) == 1 and re.match(r"(?i)(value|vol|cur)=[{'(].+[})']\Z", rest[0]):
+        elif len(rest) == 1 and re.match(r"(?i)(value|vol|cur)=[{'(].+[})']\Z", rest[0]) and _one_group(rest[0].split("=", 1)[1]):
             pass
         else:
             raise ModelError(f"{toks[0]}: expected four nodes and a gain, or value={{...}}")
@@ -317,6 +337,9 @@ def _read(text: str) -> ModelFile:
             if t0.startswith(".") and t0 not in (".subckt", ".ends", ".model", ".param"):
                 raise ModelError(f"{toks[0]!r} is not allowed in a model file (allowed: .subckt, .ends, .model, .param inside a subcircuit)")
             _check_numbers(line)
+            bad = next((t for t in toks[1:] if t0 in (".subckt", ".param") or t0[0] in "xrcl" if _KV.match(t) and not _clean_kv(t)), None)
+            if bad:
+                raise ModelError(f"{bad!r}: a value must be one number or one balanced group")
             if _BEHAVIOURAL_RISK.search(line) and ("{" in line or "'" in line or line[0] in "bB"):
                 out.risky = True
             if t0 == ".subckt":
@@ -341,6 +364,9 @@ def _read(text: str) -> ModelFile:
                 for who, ref in vrefs:
                     if ref not in seen_elems:
                         raise ModelError(f"{who}: refers to {ref!r}, which is not in the subcircuit")
+                inner = next((n for n in sub.nodes if "." in n and n.split(".")[0] in sub.names), None)
+                if inner:
+                    raise ModelError(f".subckt {sub.name}: node {inner!r} would become a node inside {inner.split('.')[0]!r}; rename it")
                 unused = [p for p in sub.ports if p not in sub.nodes]
                 if unused:
                     raise ModelError(f".subckt {sub.name}: port {unused[0]!r} is not connected to anything inside")

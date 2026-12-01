@@ -99,6 +99,16 @@ A connector or test point is bound with `{expect_symbol: "Connector_Generic:*", 
 
 A part without a matching binding makes every requirement of the scenario not verified. A model outside its `valid_range` gives an indeterminate result, and so does a pass of a requirement the model `assumes`. Each analysis is run a second time with a finer step to estimate the numerical error, and a value closer to its limit than that error is indeterminate. Pin order in a binding can't be checked by the tool, so it has to come from the data sheet.
 
+Some kinds need more than a limit:
+
+- `sim.current` judges the magnitude unless a `pin` or `sign: signed` is stated.
+- `sim.ac_cutoff` is measured against the response at `reference_frequency`, which has to be in a flat part of the passband and at most 60 dB below the source (`min_reference` lowers that).
+- `rating.voltage` of a polarised capacitor also fails on more than 0.5 V of reverse voltage (`reverse_max`).
+- `sim.tran_bounds`, `rating.*` and `sim.dc_sweep_bounds` take a window as `from` / `to`; `sim.settling_time` and `sim.overshoot` take `after` / `until`.
+- A fault or sample is only compared with requirements that pass nominally, and a timed fault needs an `until` unless the requirement also holds with the fault present from the start.
+
+Operating points and transient states are disturbed slightly to see whether the circuit returns to them, so an op-amp with swapped inputs isn't judged at an equilibrium it would never hold. That only sees the dynamics the models contain.
+
 Scenarios state the ground pin, sources, loads and one analysis (`op`, `ac`, `tran` or `dc`). Anchors are pins (`J1.2`) of the actual design.
 
 Ratings compare a simulated stress with data you supply: an entry in `components` with its source, or a field of the actual part (`rating_from: field`). Without that data the requirement isn't verified. With `components`, `basis` says which limit is meant, since they aren't interchangeable:
