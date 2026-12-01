@@ -78,6 +78,8 @@ def _withdraw_stale(project: Project, results: dict, engine_inputs: dict) -> lis
         if role:
             (failed if results[rid].verdict is Verdict.FAIL else proven if results[rid].verdict is Verdict.PASS else set()).add(role)
     used = set()
+    if "gerbers" in failed:
+        failed |= {"drill", "ipc356"}      # one fabrication set, exported together
     for rid, r in results.items():
         if kinds[rid] in CURRENCY:
             continue

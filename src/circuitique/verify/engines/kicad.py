@@ -215,6 +215,11 @@ def read_fab(path: str) -> dict:
     return out
 
 
+def ipc_records(data: bytes) -> list:
+    """The records of an IPC-D-356 file without its comment lines, which hold dates and names."""
+    return [ln.rstrip() for ln in data.decode("utf-8", "replace").splitlines() if ln.strip() and not ln.startswith("C ")]
+
+
 def rows_of(path: str) -> list:
     """Header and sorted rows of a CSV file, numbers normalised so formatting alone is not a difference."""
     text = decode_input(read_input(path), path, "table").lstrip("﻿")
@@ -485,6 +490,15 @@ class KicadEngine(Engine):
                     diffs.append((key, f"{name} ({key}) differs from a fresh export of the board"))
             if len(files) > len(fresh[key]):
                 diffs.append((key, f"{key} appears {len(files)} times, a fresh export has {len(fresh[key])}"))
+        ipc = p.artifact("ipc356")
+        if ipc and os.path.exists(ipc):
+            f = cli.ipc356(p.artifact("board"))
+            bad = self._output(r, f)
+            if bad:
+                return bad
+            compared += 1
+            if ipc_records(read_input(ipc)) != ipc_records(read_input(f.path)):
+                diffs.append(("ipc356", f"{os.path.basename(ipc)} differs from a fresh export of the board"))
         if compared == 0:
             return not_verified([r], self.name, Status.UNSUPPORTED, "no stored fabrication file could be compared")[0]
         if diffs and other:
@@ -494,7 +508,7 @@ class KicadEngine(Engine):
             return RequirementResult(r.id, Verdict.INDETERMINATE, "differs from a fresh export, and the files do not say which program made them",
                                      self.name, Validity.NONE, Status.COMPLETED)
         out = self._verdict(r, res, "fabrication_stale", diffs, f"{compared} fabrication file(s) equal a fresh export of the board")
-        out.scope = {"inputs": ["gerbers", "board"] + (["drill"] if d is not None else []), "files_compared": compared}
+        out.scope = {"inputs": ["gerbers", "board"] + (["drill"] if d is not None else []) + (["ipc356"] if ipc and os.path.exists(ipc) else []), "files_compared": compared}
         out.caveats.append("only the files present were compared; which files are required is a separate requirement (mfg.fab_files)")
         if unknown:
             out.caveats.append(f"not compared (unknown type): {', '.join(unknown[:5])}")
