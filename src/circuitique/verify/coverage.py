@@ -44,7 +44,7 @@ import time
 
 from ..model import LoadError
 from . import kicad_cli, mutators
-from .engines.base import Context, Engine, find_executable
+from .engines.base import Context, Engine, Signals, find_executable
 from .evidence import assess
 from .model import Capability, EngineResult, Status
 from .mutators import BOARD_ROLES, CATEGORIES, Bench, Copy, Interrupted, Invalid, Mutation, Unavailable, tree_hashes
@@ -1109,29 +1109,6 @@ def exit_code(rep: dict) -> int:
     return EXIT_OK if whole else EXIT_INCOMPLETE
 
 
-class _Signals:
-    """While open, a termination signal cancels the campaign instead of ending the process: the programs it started are stopped
-    and its temporary files removed. A second one has the usual effect."""
-
-    def __init__(self, cancel: threading.Event):
-        self.cancel, self.old = cancel, {}
-
-    def __enter__(self):
-        for name in ("SIGTERM", "SIGHUP", "SIGINT"):
-            s = getattr(signal, name, None)
-            if s is not None and threading.current_thread() is threading.main_thread() and signal.getsignal(s) is not signal.SIG_IGN:
-                self.old[s] = signal.signal(s, self._stop)
-        return self
-
-    def _stop(self, s, _frame):
-        self.cancel.set()
-        signal.signal(s, self.old[s])
-
-    def __exit__(self, *_):
-        for s, h in self.old.items():
-            signal.signal(s, h)
-
-
 def cmd_coverage(args) -> int:
     from ..cli import _refuse_output_over_input, _write_line
     from ..report import write_json
@@ -1145,7 +1122,7 @@ def cmd_coverage(args) -> int:
     def progress(done, total, id, state):
         if sys.stderr.isatty():
             print(f"\r{done}/{total} {id[:50]:<50}", end="" if done < total else "\n", file=sys.stderr, flush=True)
-    with _Signals(cancel):
+    with Signals(cancel):
         rep = run_coverage(project, seed=args.seed, cap=args.max_per_operator, workers=args.workers, categories=args.category, cancel=cancel,
                            timeout=args.timeout, progress=progress, checkpoint=args.checkpoint, outputs=[args.json])
     _write_line(render_text(rep))

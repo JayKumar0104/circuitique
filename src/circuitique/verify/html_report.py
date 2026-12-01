@@ -82,7 +82,7 @@ def _limit(v, unit="") -> str:
     return show(float(v), unit) if _num(v) is not None else ", ".join(map(str, v)) if isinstance(v, list) else json.dumps(v) if isinstance(v, dict) else str(v)
 
 
-def limit_bar(value, lo, hi, decided: bool = True) -> str:
+def limit_bar(value, lo, hi, decided: bool = True, failed: bool = False) -> str:
     """Where a value lies relative to its limits. The numbers are printed beside it; this is never the only carrier."""
     if value is None or (lo is None and hi is None):
         return ""
@@ -97,6 +97,8 @@ def limit_bar(value, lo, hi, decided: bool = True) -> str:
     x0, x1 = x(lo if lo is not None else a), x(hi if hi is not None else b)
     ticks = "".join(f'<path class="lb-lim" d="M{x(v)} 2V14"/>' for v in (lo, hi) if v is not None)
     inside = (lo is None or value >= lo) and (hi is None or value <= hi)
+    if failed and inside:
+        return ""      # what failed is something else (a reverse voltage, another point), so a bar would only mislead
     m = x(value)
     mark = (f'<path class="lb-off" d="M4 8l7 -4v8z"/>' if value < a else f'<path class="lb-off" d="M156 8l-7 -4v8z"/>' if value > b else
             f'<circle class="{"lb-in" if decided else "lb-open"}" cx="{m}" cy="8" r="4"/>' if inside else f'<path class="lb-off" d="M{m} 3l5 5l-5 5l-5 -5z"/>')
@@ -115,7 +117,7 @@ def _measured(r: dict) -> str:
             continue
         out.append(f'<div class="meas">{text}' + (f' <span class="dim">{esc(m["detail"])}</span>' if m.get("detail") else "")
                    + limit_bar(_num(m.get("value")), _quantity(limits.get("min"), unit), _quantity(limits.get("max"), unit),
-                               r.get("verdict") in ("pass", "fail")) + "</div>")
+                               r.get("verdict") in ("pass", "fail"), r.get("verdict") == "fail") + "</div>")
     unit = ms[0].get("unit") or "" if ms else ""
     if limits:
         out.append('<div class="lims">limits ' + ", ".join(f'{esc(k)}&nbsp;<span class="num">{esc(_limit(v, unit if k in ("min", "max") else ""))}</span>'

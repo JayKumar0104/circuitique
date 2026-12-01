@@ -258,14 +258,40 @@ def sheet_files(path: str) -> list:
     return sheet_tree(path)[0] if os.path.isfile(path) else []
 
 
+_URI = re.compile(r'\(\s*uri\s+"?((?:[^"\\)]|\\.)*)"?\s*\)')
+
+
+def local_libraries(directory: str) -> list:
+    """Symbol files and footprint directories a design brings along: those its own library tables name (``${KIPRJMOD}``,
+    which may lead outside the directory) and those found beside it, up to three levels down. Sorted real content, links
+    followed."""
+    out = set()
+    for t in ("sym-lib-table", "fp-lib-table"):
+        f = os.path.join(directory, t)
+        if os.path.isfile(f):
+            for uri in _URI.findall(read_input(f).decode("utf-8", "replace")):
+                if uri.startswith("${KIPRJMOD}"):
+                    target = os.path.normpath(directory + "/" + uri[len("${KIPRJMOD}"):].lstrip("/\\"))
+                    if os.path.exists(target):
+                        out.add(target)
+    for base, dirs, names in os.walk(directory):
+        depth = 0 if base == directory else os.path.relpath(base, directory).count(os.sep) + 1
+        out |= {os.path.join(base, d) for d in dirs if d.endswith(".pretty")}
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not d.endswith(("-backups", ".pretty"))) if depth < 3 else []
+        out |= {os.path.join(base, f) for f in names if f.endswith(".kicad_sym")}
+    return sorted(out)
+
+
 def rule_files(project: Project) -> list:
-    """Files beside the board and the schematic that change what KiCad reports, whether or not they exist."""
+    """Files beside the board and the schematic that change what KiCad reports, whether or not they
+    exist: rules, library tables and the libraries a design brings along."""
     out = set()
     for role in ("board", "schematic"):
         p = project.artifact(role)
         if p:
             out |= {os.path.splitext(p)[0] + ext for ext in (".kicad_pro", ".kicad_dru")}
             out |= {os.path.join(os.path.dirname(p), t) for t in ("sym-lib-table", "fp-lib-table")}
+            out |= set(local_libraries(os.path.dirname(p)))
     return sorted(out)
 
 

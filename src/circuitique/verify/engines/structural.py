@@ -14,17 +14,19 @@ from .base import Context, Engine, not_verified
 KINDS = ("structure.netlist", "structure.board")
 
 
-def unfitted(project) -> list:
-    """Parts that KiCad's own do-not-populate attribute excludes: a netlist property ``dnp`` without a value."""
+def excluded_parts(project) -> dict:
+    """ref -> why, for parts that KiCad's own attributes exclude from assembly: a netlist property ``dnp`` without a value
+    (do-not-populate), or ``exclude_from_bom`` (nobody buys it). ``exclude_from_pos_files`` alone is common for parts placed
+    by hand and says nothing about being fitted."""
     path = project.artifact("netlist")
-    out = []
+    out = {}
     for sec in find(parse(decode_input(read_input(path), path, "netlist")), "components") if path else ():
         for comp in find(sec, "comp"):
-            for prop in find(comp, "property"):
-                name = find(prop, "name")
-                if name and len(name[0]) > 1 and uq(name[0][1]) == "dnp" and not find(prop, "value"):
-                    out.append(uq(find(comp, "ref")[0][1]))
-    return sorted(set(out))
+            flags = {uq(n[0][1]) for prop in find(comp, "property") if not find(prop, "value") and (n := find(prop, "name")) and len(n[0]) > 1}
+            why = "marked do-not-populate" if "dnp" in flags else "excluded from the BOM" if "exclude_from_bom" in flags else None
+            if why:
+                out[uq(find(comp, "ref")[0][1])] = why
+    return dict(sorted(out.items()))
 
 
 def declared_unfitted(project, ref: str) -> bool:
@@ -69,9 +71,9 @@ class StructuralEngine(Engine):
             return res
         res.inputs = ["spec", "netlist"] + (["board"] if ctx.board is not None else [])
         net_f = [Finding(self.name, f.kind, f.message, list(f.items)) for f in check_design(spec, ctx.design)]
-        net_f += [Finding(self.name, "part_not_fitted", f"{ref} is in the specification but marked do-not-populate in the design; "
+        net_f += [Finding(self.name, "part_not_fitted", f"{ref} is in the specification but {why} in the design; "
                           "state populated: false for it in manufacturing.parts if that is intended", [ref])
-                  for ref in unfitted(ctx.project) if ref in spec.parts and not declared_unfitted(ctx.project, ref)]
+                  for ref, why in excluded_parts(ctx.project).items() if ref in spec.parts and not declared_unfitted(ctx.project, ref)]
         board_f = None
         if ctx.board is not None:
             board_f = [Finding(self.name, f.kind, f.message, list(f.items)) for f in check_board(spec, ctx.design, ctx.board)]

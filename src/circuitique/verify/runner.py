@@ -80,7 +80,7 @@ def _withdraw_stale(project: Project, results: dict, engine_inputs: dict) -> tup
     failed, proven = set(), set()
     for rid, kind in kinds.items():
         # comparing the file's content with its source establishes the same thing
-        if kind in SETTLES and results[rid].verdict is Verdict.PASS:
+        if kind in SETTLES and results[rid].verdict is Verdict.PASS and not ({"parts", "compare"} & set(params[rid])):
             proven.add(SETTLES[kind])
         role = CURRENCY.get(kind)
         if kind == "artifact.placement_current":

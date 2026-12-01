@@ -207,6 +207,11 @@ def rows_of(path: str) -> list:
     return [rows[0]] + sorted([cell(c) for c in r] for r in rows[1:]) if rows else []
 
 
+def _tail(name: str) -> str:
+    """The part of a fabrication file's name that says what is in it."""
+    return name.lower().rsplit("-", 1)[-1]
+
+
 def _tool_of(data: bytes) -> str:
     """``Eeschema 10.0`` from a netlist's tool record: the series, because the format only changes between series."""
     m = re.search(rb'\(tool "([A-Za-z]+)[^0-9"]*(\d+\.\d+)', data[:4000])
@@ -361,6 +366,11 @@ class KicadEngine(Engine):
         off = sorted({str(i.get("key")) for i in d["ignored_checks"] if isinstance(i, dict)} - IGNORED
                      - set(r.params.get("accept_ignored") or []))
         scope = {"ignored_checks": sorted(str(i.get("key")) for i in d["ignored_checks"] if isinstance(i, dict)), "findings": len(vs)}
+        unresolved = [f for f in counted if f.kind.split(".")[1] in ("lib_symbol_issues", "lib_footprint_issues") and "does not include" in f.message]
+        if counted and len(unresolved) == len(counted):
+            return RequirementResult(r.id, Verdict.INDETERMINATE, f"{len(counted)} finding(s), all about libraries that this KiCad configuration does not "
+                                     f"include, so nothing else could be found about them; first: {counted[0].message}", self.name,
+                                     Validity.INCOMPLETE, Status.COMPLETED, scope=scope, caveats=caveats)
         if counted:
             why = f"{len(counted)} finding(s); first: {counted[0].message}"
             return RequirementResult(r.id, Verdict.FAIL, why, self.name, Validity.VALID, Status.COMPLETED, scope=scope, caveats=caveats)
@@ -404,6 +414,11 @@ class KicadEngine(Engine):
         if diffs and mine != theirs:
             return RequirementResult(r.id, Verdict.INDETERMINATE, f"differs from a fresh export, but was written by {theirs or 'an unknown program'}, not {mine}; "
                                      f"first difference: {diffs[0][1]}", self.name, Validity.NONE, Status.COMPLETED)
+        if diffs and all(k.startswith(("library ", "libpart ")) for k, _ in diffs):
+            for name, text in diffs:
+                res.findings.append(Finding(self.name, "netlist_library", text, [name], "warning"))
+            return RequirementResult(r.id, Verdict.INDETERMINATE, "components and nets equal a fresh export, but the library records differ "
+                                     f"(another library table here?); first: {diffs[0][1]}", self.name, Validity.NONE, Status.COMPLETED)
         return self._verdict(r, res, "netlist_stale", diffs, "the stored netlist equals a fresh export of the schematic")
 
     def _table(self, r, res, stored, fresh, kind, label):
@@ -472,6 +487,15 @@ class KicadEngine(Engine):
         version = (kicad_cli.version(cli.exe) or "").split("-")[0]
         other = sorted({gen for v in stored.values() for _, gen, _ in v if gen and not _same_version(gen, version)})
         diffs, compared, unknown = [], 0, []
+        # what each file name promises: KiCad's own names end in -<layer>.<ext>
+        promised = {}
+        for key, files in fresh.items():
+            for name, _, _ in files:
+                promised.setdefault(_tail(name), key)
+        for key, files in stored.items():
+            for name, _, _ in files:
+                if key in fresh and promised.get(_tail(name), key) != key:
+                    diffs.append((key, f"{name} is named like {promised[_tail(name)]} but contains {key}"))
         for key, files in sorted(stored.items()):
             if key not in fresh:
                 if key.startswith("."):

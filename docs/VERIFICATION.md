@@ -76,7 +76,7 @@ The two examples use most of them; [`examples/sensor_frontend/requirements.yaml`
 
 ### KiCad
 
-ERC, DRC and parity are KiCad's. A finding fails the requirement unless the requirement waives it with a reason (`waive: [{type, match, reason}]`). An exclusion or an ignored rule in the KiCad project is not a waiver: exclusions still count, a lowered severity is judged by KiCad's default, and a rule that was switched off makes a clean result indeterminate (`accept_ignored`, `accept_relaxed: true` and `default_rules: accept` say that it's intended). KiCad silently drops a `.kicad_dru` file with a mistake in it, so a rule that must report something is added to a copy first, to see whether custom rules take effect. The `artifact.*` kinds export again and compare, with the same export options stated in the requirement.
+ERC, DRC and parity are KiCad's. A finding fails the requirement unless the requirement waives it with a reason (`waive: [{type, match, reason}]`). An exclusion or an ignored rule in the KiCad project is not a waiver: exclusions still count, a lowered severity is judged by KiCad's default, and a rule that was switched off makes a clean result indeterminate (`accept_ignored`, `accept_relaxed: true` and `default_rules: accept` say that it's intended). KiCad silently drops a `.kicad_dru` file with a mistake in it, so a rule that must report something is added to a copy first, to see whether custom rules take effect. Library findings about libraries this KiCad doesn't have are indeterminate rather than failures. The `artifact.*` kinds export again and compare, with the same export options stated in the requirement.
 
 ### Simulation
 
@@ -107,7 +107,7 @@ Some kinds need more than a limit:
 - `sim.tran_bounds`, `rating.*` and `sim.dc_sweep_bounds` take a window as `from` / `to`; `sim.settling_time` and `sim.overshoot` take `after` / `until`.
 - A fault or sample is only compared with requirements that pass nominally, and a timed fault needs an `until` unless the requirement also holds with the fault present from the start.
 
-Operating points and transient states are disturbed slightly to see whether the circuit returns to them, so an op-amp with swapped inputs isn't judged at an equilibrium it would never hold. That only sees the dynamics the models contain.
+Operating points and transient states are disturbed slightly to see whether the circuit returns to them, so an op-amp with swapped inputs isn't judged at an equilibrium it would never hold. That only sees the dynamics the models contain. `stability: assumed` in a scenario switches the check off for circuits that are meant to oscillate or latch, and says so in every result. Model files are read strictly: `.include`, `.lib`, `.control` and shell access, POLY sources and LTspice extensions are refused, because ngspice would misread some of them without a word.
 
 Scenarios state the ground pin, sources, loads and one analysis (`op`, `ac`, `tran` or `dc`). Anchors are pins (`J1.2`) of the actual design.
 
@@ -149,7 +149,7 @@ Coordinates mean nothing without a convention, so `manufacturing.placement` has 
 
 ## Evidence
 
-Each engine's results carry an identity: hashes of every file it read, of the files those were exported from, of the requirement, project and model files, the engine version, its configuration and Circuitique's own code. `status` compares that with the files as they are now. Any difference makes the evidence stale; nothing is reused because a change looks local.
+Each engine's results carry an identity: hashes of the design files it read, of the files those were exported from, of rule files and project libraries, of the requirement, project and model files, the engine version, its configuration and Circuitique's own code. `status` compares that with the files as they are now. Any difference makes the evidence stale; nothing is reused because a change looks local. The library files a project brings along, its library tables and your global KiCad tables are included; the contents of KiCad's own stock libraries are not.
 
 ## Coverage
 
