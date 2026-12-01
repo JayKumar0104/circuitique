@@ -1,0 +1,48 @@
+# Requirements for opamp_buffer, derived by hand from DESCRIPTION.md. The board of this example is placed but not routed.
+circuitique_intent: 1
+title: op-amp buffer, simulation
+source: DESCRIPTION.md
+models:
+  U1:
+    expect_value: MCP6001R
+    expect_footprint: Package_TO_SOT_SMD:SOT-23-5
+    include: models/generic_opamp.lib
+    subckt: GENERIC_OPAMP
+    pins: ["3", "4", "2", "5", "1"]       # inp, inn, vp, vn, out
+    source: generic behavioural model written for this example, not a vendor model
+    fidelity: single pole 1 MHz, no slew limit, no offset or bias current
+    valid_range:
+      voltage: [{between: ["2", "5"], min: 1.8 V, max: 6 V}]
+  "J*": {expect_symbol: "Connector_Generic:Conn_01x0[23]", open: true}
+scenarios:
+  bias:
+    ground: J1.2
+    sources:
+      VDD: {kind: V, plus: J1.3, minus: J1.2, dc: 5 V}
+      VSIG: {kind: V, plus: J1.1, minus: J1.2, dc: 0 V}
+    loads: {RLOAD: {kind: R, a: J2.1, b: J2.2, value: 100k}}
+    analysis: {type: op}
+  bode:
+    ground: J1.2
+    sources:
+      VDD: {kind: V, plus: J1.3, minus: J1.2, dc: 5 V}
+      VSIG: {kind: V, plus: J1.1, minus: J1.2, dc: 0 V, ac: 1 V}
+    loads: {RLOAD: {kind: R, a: J2.1, b: J2.2, value: 100k}}
+    analysis: {type: ac, start: 0.1 Hz, stop: 100 kHz, points_per_decade: 50}
+requirements:
+  - {id: S-NET, kind: structure.netlist, text: parts, values, footprints and connections}
+  - {id: S-PCB, kind: structure.board, text: the board's pads carry the netlist's nets}
+  - id: K-ERC
+    kind: erc.clean
+    text: KiCad ERC reports nothing unexplained
+    waive: [{type: lib_symbol_mismatch, match: "Symbol U1 ", reason: the data sheet link was removed from the embedded symbol}]
+  - {id: K-DRC, kind: drc.clean, text: KiCad DRC reports nothing}
+  - {id: K-PAR, kind: drc.parity, text: the board matches the schematic}
+  - {id: A-NET, kind: artifact.netlist_current, text: the netlist is an export of this schematic}
+  - {id: O1, kind: sim.voltage, scenario: bias, at: U1.1, min: 2.45 V, max: 2.55 V, text: output at mid-supply}
+  - {id: O2, kind: sim.voltage, scenario: bias, at: R2.2, min: 2.45 V, max: 2.55 V, text: bias node at mid-supply}
+  - {id: O3, kind: sim.ac_gain, scenario: bode, at: J2.1, input: VSIG, frequency: 100 Hz, unit: dB, min: -1 dB, max: 0.1 dB}
+  - {id: O4, kind: sim.ac_cutoff, scenario: bode, at: J2.1, reference_frequency: 50 Hz, direction: low_pass, min: 1.4 kHz, max: 2.0 kHz}
+  - {id: O5, kind: sim.current, scenario: bias, through: VDD, max: 1 mA, text: supply current}
+  - {id: O6, kind: sim.ac_cutoff, scenario: bode, at: J2.1, reference_frequency: 50 Hz, direction: high_pass, min: 0.5 Hz, max: 5 Hz}
+  - {id: X1, kind: sim.deck_matches_kicad}

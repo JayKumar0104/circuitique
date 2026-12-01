@@ -1,0 +1,14 @@
+* Generic behavioural parts written for this example; NOT vendor models.
+* 5 V linear regulator: ideal 5.000 V, 1.3 V dropout, 50 mohm output resistance, 5 mA ground current. No transient behaviour.
+.subckt GENERIC_LDO5 gg out in
+eo o gg value={max(0,min(5.0,v(in,gg)-1.3))}
+vs o s 0
+ro s out 0.05
+f1 in gg vs 1
+bq in gg I=5e-3*max(0,min(1,v(in,gg)))
+rin in gg 1meg
+.ends
+* 1 A Schottky: about 0.3 V at 35 mA, 40 V breakdown
+.model GENERIC_SCHOTTKY D(is=1e-6 n=1.05 rs=0.05 bv=40 ibv=1e-4 cjo=100p)
+* red LED: 2.0 V at 3 mA
+.model GENERIC_LED_RED D(is=4.7e-20 n=2 rs=2)

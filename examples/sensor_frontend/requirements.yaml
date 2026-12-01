@@ -1,0 +1,381 @@
+# Requirements for sensor_frontend, taken from DESCRIPTION.md (which was written before the KiCad files).
+# Nothing here was read from the schematic or the board. Format: docs/VERIFICATION.md.
+circuitique_intent: 1
+title: 12 V input to 5 V sensor amplifier
+source: DESCRIPTION.md
+
+# How the actual parts are modelled. A binding applies only if the actual part is the one named by expect_*.
+models:
+  U1:
+    expect_value: MCP6001-OT
+    expect_field: {MPN: MCP6001T-I/OT}
+    include: models/generic_opamp.lib
+    subckt: GENERIC_OPAMP
+    pins: ["3", "4", "5", "2", "1"]      # inp, inn, vp, vn, out
+    source: generic behavioural model written for this example, not a vendor model
+    fidelity: single pole 1 MHz, no slew limit, no offset or bias current
+    valid_range:
+      temperature: {min: 0 degC, max: 70 degC}
+      voltage: [{between: ["5", "2"], min: 1.8 V, max: 6 V}]
+  U2:
+    expect_value: AMS1117-5.0
+    include: models/generic_supply.lib
+    subckt: GENERIC_LDO5
+    pins: ["1", "2", "3"]                # gnd, out, in
+    source: generic behavioural model written for this example, not a vendor model
+    assumes: [E1, E1_low, E1_high]       # the model is simply given 5.000 V
+    fidelity: nominal 5.000 V, so the regulator's own tolerance is not covered; no transient behaviour
+    valid_range: {voltage: [{between: ["3", "1"], min: -0.5 V, max: 15 V}]}
+  D1:
+    expect_value: SS14
+    include: models/generic_supply.lib
+    model: GENERIC_SCHOTTKY
+    type: D
+    pins: ["2", "1"]                     # anode, cathode
+    source: generic 1 A Schottky diode, not a vendor model
+    fidelity: forward drop about 0.3 V at 35 mA by choice of parameters
+    assumes: [E2]
+  D2:
+    expect_value: LED_RED
+    include: models/generic_supply.lib
+    model: GENERIC_LED_RED
+    type: D
+    pins: ["2", "1"]
+    source: generic red LED, not a vendor model
+    fidelity: 2.0 V at 3 mA by choice of parameters
+  J1: {expect_value: 12V_IN, open: true}
+  J2: {expect_value: SENSOR, open: true}
+  J3: {expect_value: OUTPUT, open: true}
+
+scenarios:
+  nominal:
+    ground: J1.2
+    temperature: 25 degC
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 12 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 1.1 V}
+    loads:
+      SENSOR_SUPPLY: {kind: R, a: J2.1, b: J2.3, value: 250 ohm}
+      OUT_SUPPLY: {kind: R, a: J3.1, b: J3.3, value: 500 ohm}
+      OUT_LOAD: {kind: R, a: J3.2, b: J3.3, value: 1 Mohm}
+    analysis: {type: op}
+  low_line:
+    ground: J1.2
+    temperature: 25 degC
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 10.8 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 2.3 V}
+    loads:
+      SENSOR_SUPPLY: {kind: R, a: J2.1, b: J2.3, value: 250 ohm}
+      OUT_SUPPLY: {kind: R, a: J3.1, b: J3.3, value: 500 ohm}
+      OUT_LOAD: {kind: R, a: J3.2, b: J3.3, value: 1 Mohm}
+    analysis: {type: op}
+  high_line:
+    ground: J1.2
+    temperature: 25 degC
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 13.2 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 0.1 V}
+    loads: {OUT_LOAD: {kind: R, a: J3.2, b: J3.3, value: 1 Mohm}}
+    analysis: {type: op}
+  bode:
+    ground: J1.2
+    temperature: 25 degC
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 12 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 1.1 V, ac: 1 V}
+    loads: {OUT_LOAD: {kind: R, a: J3.2, b: J3.3, value: 1 Mohm}}
+    analysis: {type: ac, start: 1 Hz, stop: 100 kHz, points_per_decade: 50}
+  step:
+    ground: J1.2
+    temperature: 25 degC
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 12 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, pulse: {initial: 0.1 V, pulsed: 1.1 V, delay: 100us, rise: 100ns, fall: 100ns, width: 10ms}}
+    loads: {OUT_LOAD: {kind: R, a: J3.2, b: J3.3, value: 1 Mohm}}
+    analysis: {type: tran, stop: 2ms, max_step: 2us}
+  sweep:
+    ground: J1.2
+    temperature: 25 degC
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 12 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 0 V}
+    loads: {OUT_LOAD: {kind: R, a: J3.2, b: J3.3, value: 1 Mohm}}
+    analysis: {type: dc, source: VSENS, start: 0 V, stop: 5 V, step: 0.05 V}
+  reverse:
+    ground: J1.2
+    temperature: 25 degC
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: -13.2 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 0 V}
+    loads: {OUT_LOAD: {kind: R, a: J3.2, b: J3.3, value: 1 Mohm}}
+    analysis: {type: op}
+  out_short:
+    ground: J1.2
+    temperature: 25 degC
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 12 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 2.3 V}
+    loads: {OUT_SHORT: {kind: R, a: J3.2, b: J3.3, value: 1 ohm}}
+    analysis: {type: op}
+
+components:
+  "R[1-5]":
+    expect_footprint: Resistor_SMD:R_0603_1608Metric
+    source: DESCRIPTION.md, ratings (0603 resistor, 0.1 W, used to at most 50 %)
+    power: {absolute_maximum: 100 mW, derating: 50 %}
+
+manufacturing:
+  source: DESCRIPTION.md section 5
+  bom:
+    footprint: full
+    dnp_parts: listed              # section 3: R6 stays in the BOM, marked
+  parts:
+    R6: {populated: false, mpn: RC0603FR-07100KL, source: section 3}
+    "J1,J2,J3,U1,U2,D1,D2,C1,C2,C3,C4,C5,R1,R2,R3,R4,R5": {populated: true, source: section 3}
+  placement:
+    origin: lower_left             # board frame: lower-left corner
+    y_axis: up
+    units: mm
+    rotation: ccw
+    point: anchor                  # for the surface-mount parts the anchor is the body centre
+    tolerance: 0.01 mm
+    rotation_tolerance: 0.1 deg
+    include: {through_hole: true, not_in_bom: false, dnp: false}
+    parts:
+      J1: {point: body_centre, offset: ["2.54", "-0.30"], source: section 5 table}
+      J2: {point: body_centre, offset: ["0", "2.54"], source: section 5 table}
+      J3: {point: body_centre, offset: ["4.86", "2.54"], source: section 5 table}
+  orientation:
+    J1: {pin: "1", direction: up, rotation: "270", side: top, at: ["4.60", "21.00"], at_tolerance: 0.01 mm, source: section 5}      # wire entry left, +12 V is the upper pin
+    J2: {pin: "1", direction: left, side: top, at: ["12.00", "3.50"], at_tolerance: 0.01 mm, source: section 5}
+    J3: {pin: "1", direction: up, relative_to: pads, body_direction: right, side: top, at: ["54.00", "22.00"], at_tolerance: 0.01 mm, source: section 5}
+  # D1, D2, C2: section 5 fixes their polarity by pad only, not by a direction on the board; state one here to check it.
+    H1: {at: ["4", "28"], at_tolerance: 0.01 mm, source: section 5}
+    H2: {at: ["52", "4"], at_tolerance: 0.01 mm, source: section 5}
+    FID1: {at: ["12", "28"], at_tolerance: 0.01 mm, source: section 5}
+    FID2: {at: ["45", "4"], at_tolerance: 0.01 mm, source: section 5}
+  bodies:
+    J1: {name: housing, rect: ["-2.54", "-5.20", "7.62", "4.60"], max_overhang: {left: 0.2 mm}, source: section 5 table}
+    J3:
+      - {name: plastic, rect: ["1.50", "-1.27", "4.04", "6.35"], max_overhang: {right: 2.2 mm}, source: section 5 table}
+      - {name: pins, rect: ["-0.32", "-1.27", "10.04", "6.35"], max_overhang: {right: 8.2 mm}, source: section 5 table}
+  board_frame: {origin: drill_origin, y_axis: up}
+  fabrication: {origin: drill_origin, tolerance: 0.01 mm}
+
+requirements:
+  # ---- structure and KiCad's own checks
+  - {id: S-NET, kind: structure.netlist, text: parts, values, footprints and connections, source: DESCRIPTION.md sections 2 and 3}
+  - {id: S-PCB, kind: structure.board, text: the board's pads carry the netlist's nets}
+  - id: K-ERC
+    kind: erc.clean
+    text: KiCad ERC reports nothing unexplained
+    waive:
+      - {type: lib_symbol_mismatch, match: "Symbol D1 ", reason: the data sheet link was removed from the embedded symbol}
+      - {type: lib_symbol_mismatch, match: "Symbol U1 ", reason: the data sheet link was removed from the embedded symbol}
+      - {type: lib_symbol_mismatch, match: "Symbol U2 ", reason: the data sheet link was removed from the embedded symbol}
+  - id: K-DRC
+    kind: drc.clean
+    text: KiCad DRC reports nothing unexplained
+    source: DESCRIPTION.md section 5 (J1 and J3 reach past the board edge on purpose)
+    waive:
+      - {type: silk_edge_clearance, match: of J1 on, reason: J1 is flush with the board edge on purpose}
+      - {type: silk_edge_clearance, match: of J3 on, reason: J3 overhangs the board edge on purpose}
+  - {id: K-CON, kind: drc.connected, text: everything is routed}
+  - {id: K-PAR, kind: drc.parity, text: the board matches the schematic}
+  # ---- exported files still match their source
+  - {id: A-NET, kind: artifact.netlist_current, text: the netlist is an export of this schematic}
+  - {id: A-BOM, kind: artifact.bom_current, text: the BOM is an export of this schematic}
+  - {id: A-POS, kind: artifact.placement_current, role: kicad_pos, placement_options: [--use-drill-file-origin], text: KiCad's position file is an export of this board}
+  - id: A-FAB
+    kind: artifact.fabrication_current
+    text: gerber and drill files are an export of this board
+    gerber_options: [--use-drill-file-origin]
+    drill_options: [--excellon-separate-th, --drill-origin plot]
+    layers: F.Cu,B.Cu,F.Paste,B.Paste,F.Silkscreen,B.Silkscreen,F.Mask,B.Mask,Edge.Cuts
+  # ---- electrical behaviour
+  - id: E1
+    text: "+5V rail, typical line and load"
+    source: "DESCRIPTION.md section 4 E1"
+    kind: sim.voltage
+    scenario: nominal
+    at: J3.1
+    min: 4.90 V
+    max: 5.10 V
+  - id: E1_low
+    text: "+5V rail at 10.8 V input, full load"
+    source: "DESCRIPTION.md section 4 E1"
+    kind: sim.voltage
+    scenario: low_line
+    at: J3.1
+    min: 4.90 V
+    max: 5.10 V
+  - id: E1_high
+    text: "+5V rail at 13.2 V input, no external load"
+    source: "DESCRIPTION.md section 4 E1"
+    kind: sim.voltage
+    scenario: high_line
+    at: J3.1
+    min: 4.90 V
+    max: 5.10 V
+  - id: E2
+    text: "input diode drop"
+    source: "DESCRIPTION.md section 4 E2"
+    kind: sim.voltage
+    scenario: nominal
+    at: D1.2
+    ref: D1.1
+    min: 0.10 V
+    max: 0.50 V
+  - id: E3
+    text: "regulator input voltage"
+    source: "DESCRIPTION.md section 4 E3"
+    kind: sim.voltage
+    scenario: nominal
+    at: U2.3
+    min: 10.3 V
+    max: 13.2 V
+  - id: E4
+    text: "gain SENSOR to OUT at 10 Hz is 2"
+    source: "DESCRIPTION.md section 4 E4"
+    kind: sim.ac_gain
+    scenario: bode
+    at: J3.2
+    input: VSENS
+    frequency: 10 Hz
+    unit: V/V
+    min: 1.96
+    max: 2.04
+  - id: E5
+    text: "input filter cutoff, SENSOR to SENSOR_FILT"
+    source: "DESCRIPTION.md section 4 E5"
+    kind: sim.ac_cutoff
+    scenario: bode
+    at: U1.3
+    reference_frequency: 10 Hz
+    direction: low_pass
+    min: 1400 Hz
+    max: 1800 Hz
+  - id: E6
+    text: "total cutoff, SENSOR to OUT"
+    source: "DESCRIPTION.md section 4 E6"
+    kind: sim.ac_cutoff
+    scenario: bode
+    at: J3.2
+    reference_frequency: 10 Hz
+    direction: low_pass
+    min: 1400 Hz
+    max: 1800 Hz
+  - id: E7
+    text: "OUT settles to 1 % within 600 us of a 1 V step"
+    source: "DESCRIPTION.md section 4 E7"
+    kind: sim.settling_time
+    scenario: step
+    at: J3.2
+    after: 100us
+    until: 2ms
+    final: 2.2 V
+    band: 1 %
+    max: 600 us
+  - id: E8
+    text: "no overshoot"
+    source: "DESCRIPTION.md section 4 E8"
+    kind: sim.overshoot
+    scenario: step
+    at: J3.2
+    after: 100us
+    initial: 0.2 V
+    final: 2.2 V
+    max: 1 %
+  - id: E9
+    text: "OUT at SENSOR = 2.3 V"
+    source: "DESCRIPTION.md section 4 E9"
+    kind: sim.voltage
+    scenario: low_line
+    at: J3.2
+    min: 4.50 V
+    max: 4.70 V
+  - id: E10
+    text: "OUT never above the rail for SENSOR 0 to 5 V"
+    source: "DESCRIPTION.md section 4 E10"
+    kind: sim.dc_sweep_bounds
+    scenario: sweep
+    at: J3.2
+    max: 5.10 V
+  - id: E11
+    text: "LED current"
+    source: "DESCRIPTION.md section 4 E11"
+    kind: sim.current
+    scenario: nominal
+    through: D2
+    pin: "2"
+    min: 2.3 mA
+    max: 3.5 mA
+  - id: E12
+    text: "reversed input does not reach the regulator"
+    source: "DESCRIPTION.md section 4 E12"
+    kind: sim.voltage
+    scenario: reverse
+    at: U2.3
+    min: -0.3 V
+  - id: RV_C1
+    text: "C1 used to at most 80 % of its rated voltage"
+    source: "DESCRIPTION.md section 4, ratings"
+    kind: rating.voltage
+    scenario: high_line
+    part: C1
+    rating_from: field
+    derating: 80 %
+  - id: RV_C2
+    text: "C2 used to at most 80 % of its rated voltage"
+    source: "DESCRIPTION.md section 4, ratings"
+    kind: rating.voltage
+    scenario: high_line
+    part: C2
+    rating_from: field
+    derating: 80 %
+  - id: RV_C5
+    text: "C5 used to at most 80 % of its rated voltage"
+    source: "DESCRIPTION.md section 4, ratings"
+    kind: rating.voltage
+    scenario: step
+    part: C5
+    rating_from: field
+    derating: 80 %
+  - id: RV_D1
+    text: "D1 reverse voltage at most 80 % of its rating"
+    source: "DESCRIPTION.md section 4, ratings"
+    kind: rating.voltage
+    scenario: reverse
+    part: D1
+    rating_from: field
+    derating: 80 %
+  - id: RP_R5
+    text: "R5 dissipates at most 50 % of its rating"
+    source: "DESCRIPTION.md section 4, ratings"
+    kind: rating.power
+    scenario: nominal
+    part: R5
+    basis: derated
+  - id: RP_R4
+    text: "R4 dissipates at most 50 % of its rating with OUT shorted"
+    source: "DESCRIPTION.md section 4, ratings"
+    kind: rating.power
+    scenario: out_short
+    part: R4
+    basis: derated
+  - id: X1
+    text: "the simulated R, C and L equal KiCad's own SPICE export"
+    kind: sim.deck_matches_kicad
+  # ---- manufacturing
+  - {id: M-BOM, kind: mfg.bom_consistency, text: the BOM lists the parts of the schematic, source: DESCRIPTION.md section 3}
+  - {id: M-BOM-INTENT, kind: mfg.bom_intent, text: R6 is not fitted and every other part is, source: DESCRIPTION.md section 3}
+  - {id: M-POS-ROWS, kind: mfg.placement_rows, text: the assembly file has one row per populated part, source: DESCRIPTION.md section 5}
+  - {id: M-POS, kind: mfg.placement_position, text: the assembly file gives body centres in the board frame, source: DESCRIPTION.md section 5}
+  - {id: M-ORIENT, kind: mfg.orientation, text: J1 entry left and pin 1 up; J2 pin 1 left; J3 pins right and pin 1 up, source: DESCRIPTION.md section 5}
+  - {id: M-EDGE, kind: mfg.edge, others: fab, text: only J1 and J3 reach past the board edge and within the limits, source: DESCRIPTION.md section 5}
+  - {id: M-SIZE, kind: mfg.board_size, width: 56.0 mm, height: 32.0 mm, tolerance: 0.05 mm, rectangular: true, source: DESCRIPTION.md section 5}
+  - {id: M-FAB, kind: mfg.fab_files, layers: [F.Cu, B.Cu, F.Mask, B.Mask, F.Paste, B.Paste, F.SilkS, B.SilkS, Edge.Cuts],
+     drill: [plated, nonplated], width: 56.0 mm, height: 32.0 mm, tolerance: 0.05 mm, job_file: required, creation_spread: 600 s,
+     text: the fabrication files are complete and agree with the board, source: DESCRIPTION.md section 5}
+  - {id: M-IPC, kind: mfg.fab_files, checks: [ipc356], text: the IPC-D-356 file has the nets of the netlist, source: DESCRIPTION.md section 2}

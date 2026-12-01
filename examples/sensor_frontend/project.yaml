@@ -1,0 +1,14 @@
+# The actual design files. What they are checked against is in requirements.yaml.
+circuitique_project: 1
+name: sensor_frontend
+intent: requirements.yaml
+artifacts:
+  spec: spec.yaml
+  schematic: sensor_frontend.kicad_sch
+  netlist: sensor_frontend.net
+  board: sensor_frontend.kicad_pcb
+  bom: fab/bom.csv
+  kicad_pos: fab/pos.csv            # KiCad's own position export (anchors)
+  placement: fab/assembly_pos.csv   # what the assembler receives (body centres)
+  gerbers: fab/gerbers              # drill files are in the same directory
+  ipc356: fab/board.ipc

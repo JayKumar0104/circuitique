@@ -1,0 +1,9 @@
+# The actual design files. What they are checked against is in requirements.yaml.
+circuitique_project: 1
+name: opamp_buffer
+intent: requirements.yaml
+artifacts:
+  spec: spec.yaml
+  schematic: opamp_buffer.kicad_sch
+  netlist: opamp_buffer.net
+  board: opamp_buffer.kicad_pcb

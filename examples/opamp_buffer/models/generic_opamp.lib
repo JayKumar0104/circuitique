@@ -1,0 +1,17 @@
+* Generic behavioural rail-to-rail op-amp. Written for this example from textbook behaviour; NOT a vendor model.
+* DC gain 100 000, gain-bandwidth 1 MHz, output swing to 25 mV of the rails, 100 ohm output resistance, 100 uA supply.
+* Not modelled: slew rate, offset, bias current, noise, output current limit, supply current of the load.
+.subckt GENERIC_OPAMP inp inn vp vn out
+rid inp inn 1e12
+ricm inp vn 1e12
+rq vp vn 50k
+g1 vn p inp inn 1e-3
+rp p vn 1e8
+cp p vn 159.15p
+eh hi vn vp vn 1
+dh p hi dclamp
+dl vn p dclamp
+eo o vn value={min(max(v(p,vn),0.025),v(vp,vn)-0.025)}
+ro o out 100
+.model dclamp D(is=1e-14 n=0.1)
+.ends
