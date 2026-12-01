@@ -69,9 +69,12 @@ def _enforce(results, engine: str, requirements, engine_status: Status) -> list:
 def _withdraw_stale(project: Project, results: dict, engine_inputs: dict) -> list:
     """Withdraw passes that rest on a derived artifact shown not to be current. Returns warnings about unproven lineage."""
     kinds = {r.id: r.kind for r in project.intent.requirements}
+    params = {r.id: r.params for r in project.intent.requirements}
     failed, proven = set(), set()
     for rid, kind in kinds.items():
         role = CURRENCY.get(kind)
+        if kind == "artifact.placement_current":
+            role = params[rid].get("role", role)
         if role:
             (failed if results[rid].verdict is Verdict.FAIL else proven if results[rid].verdict is Verdict.PASS else set()).add(role)
     used = set()

@@ -66,6 +66,22 @@ class KicadCli:
         self.workdir, self.timeout, self.cancel = workdir, timeout, cancel
         self._config = os.path.join(workdir, "kicad-config")
         os.makedirs(self._config, exist_ok=True)
+        self._install_tables()
+
+    def _install_tables(self) -> None:
+        """Give the private configuration KiCad's stock library tables; without them ERC and DRC report every symbol and
+        footprint as coming from an unknown library."""
+        v = version(self.exe) if self.exe else None
+        if v is None:
+            return
+        d = os.path.join(self._config, ".".join(v.split(".")[:2]))
+        os.makedirs(d, exist_ok=True)
+        base = os.path.dirname(os.path.dirname(os.path.realpath(self.exe)))
+        for rel in ("SharedSupport/template", "share/kicad/template"):
+            for t in ("sym-lib-table", "fp-lib-table"):
+                src = os.path.join(base, rel, t)
+                if os.path.isfile(src) and not os.path.exists(os.path.join(d, t)):
+                    shutil.copyfile(src, os.path.join(d, t))
 
     def _stage(self, *paths: str) -> list:
         """Copy the given files and their companions into one fresh directory; returns the new paths."""
@@ -91,7 +107,8 @@ class KicadCli:
             return Output(Status.UNAVAILABLE, message="kicad-cli was not found")
         p: Proc = run_process([self.exe, *args], timeout=self.timeout, cancel=self.cancel,
                               env={"KICAD_CONFIG_HOME": self._config, "LC_ALL": "C", "LANG": "C"})
-        tail = " ".join((p.err or p.out).decode("utf-8", "replace").split())[-300:]
+        said = (p.out + b"\n" + p.err).decode("utf-8", "replace").replace(self.workdir, "")
+        tail = " ".join(ln.strip() for ln in said.splitlines() if ln.strip() and "ontconfig" not in ln)[-300:]
         if p.status is not Status.COMPLETED:
             return Output(p.status, message=p.message, runtime_s=p.runtime_s)
         if p.code not in ok_codes:
@@ -129,13 +146,21 @@ class KicadCli:
     def drc(self, board: str, schematic: str | None = None, *, refill: bool = False) -> Output:
         """DRC with every severity. With a schematic beside the board, schematic parity is included."""
         staged = self._stage(board, *([schematic] if schematic else []))
+        if schematic:
+            # parity reads the schematic named like the board; any other name is silently "no parity problems"
+            twin = os.path.splitext(staged[0])[0] + ".kicad_sch"
+            if staged[1] != twin:
+                os.replace(staged[1], twin)
         want = self._out(staged[0], "drc.json")
         args = ["pcb", "drc", "--format", "json", "--units", "mm", "--severity-all", "--all-track-errors", "-o", want]
         if schematic:
             args.append("--schematic-parity")
         if refill:
             args.append("--refill-zones")
-        return self._report([*args, staged[0]], want, ("violations", "unconnected_items", *(("schematic_parity",) if schematic else ())))
+        o = self._report([*args, staged[0]], want, ("violations", "unconnected_items", *(("schematic_parity",) if schematic else ())))
+        if o.status is Status.COMPLETED and schematic and "Failed to fetch schematic netlist" in o.message:
+            return Output(Status.FAILED, message="DRC ran, but the schematic parity test did not", runtime_s=o.runtime_s)
+        return o
 
     # ---- exports
 

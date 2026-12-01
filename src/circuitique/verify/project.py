@@ -13,7 +13,8 @@ operating scenarios and simulation model bindings that were established without 
       netlist: x.net
       board: x.kicad_pcb
       bom: fab/bom.csv
-      placement: fab/pos.csv
+      placement: fab/assembly.csv     # what the assembler receives
+      kicad_pos: fab/pos.csv          # KiCad's own position export, if kept
       gerbers: fab/gerbers            # directory
 
 See docs/VERIFICATION.md for the intent file.
@@ -34,7 +35,7 @@ from .model import Requirement
 # role -> the artifact it is derived from (a change of the source makes the derived file, and evidence from it, suspect)
 ROLES = {
     "spec": None, "schematic": None, "project": None, "netlist": "schematic", "board": "schematic", "bom": "schematic",
-    "placement": "board", "gerbers": "board", "drill": "board", "ipc356": "board",
+    "placement": "board", "kicad_pos": "board", "gerbers": "board", "drill": "board", "ipc356": "board",
 }
 DIR_ROLES = frozenset({"gerbers", "drill"})
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}\Z")
