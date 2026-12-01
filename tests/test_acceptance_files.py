@@ -224,3 +224,48 @@ def test_a_stand_in_writes_no_file_but_its_own(tmp_path, mode, args):
 
 def test_the_wrapper_still_answers_version(tmp_path):
     assert kicad_cli.version(stub(tmp_path)) == "10.0.8"
+
+
+def test_a_footprint_directory_of_any_name_is_a_library_if_it_holds_footprints(tmp_path):
+    p = design(tmp_path, tables=[("fp-lib-table", "footprints")])
+    (p / "footprints").mkdir()
+    assert local_libraries(str(p)) == []
+    (p / "footprints" / "R.kicad_mod").write_text("F")
+    (p / "footprints" / "other.txt").write_text("x")
+    assert local_libraries(str(p)) == [str(p / "footprints")]
+    assert library_files(local_libraries(str(p))) == [str(p / "footprints" / "R.kicad_mod")]
+
+
+@posix
+@pytest.mark.parametrize("kind", ["dangling", "symbolic", "hard"])
+def test_a_report_is_not_written_through_a_link(tmp_path, kind):
+    from circuitique.verify.cli import _guard_outputs
+    p, out, victim = gui_project(tmp_path), tmp_path / "r.json", tmp_path / "victim"
+    project = load_project(str(p / "project.yaml"))
+    _guard_outputs(project, [str(out), None])
+    if kind != "dangling":
+        victim.write_text("")                      # looks like an earlier output that may be replaced
+    os.link(victim, out) if kind == "hard" else os.symlink(victim, out)
+    with pytest.raises(LoadError, match="link"):
+        _guard_outputs(project, [str(out)])
+
+
+@posix
+def test_pipes_do_not_stop_the_interface_or_a_campaign(tmp_path):
+    from circuitique.verify.coverage import _own_file
+    p = gui_project(tmp_path)
+    os.mkfifo(p / "pipe.yaml")
+    app = App(str(p), engines=lambda: [])          # looks at every YAML file of the directory
+    assert app.current == str(p / "project.yaml") or app.current.endswith("project.yaml")
+    with pytest.raises(LoadError, match="regular file"):
+        load_project(str(p / "pipe.yaml"))
+    assert _own_file(str(p / "pipe.yaml"), app.project()) is False
+
+
+@posix
+def test_an_unrelated_link_beside_the_design_is_no_obstacle(tmp_path):
+    p = gui_project(tmp_path)
+    (tmp_path / "sheets").mkdir()
+    os.symlink(tmp_path / "sheets", p / "datasheets")
+    app = App(str(p / "project.yaml"), engines=lambda: [])
+    app._contained(app.project())

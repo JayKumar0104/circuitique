@@ -30,7 +30,9 @@ from .. import html_report
 from ..cli import load_report, report_text, status_of
 from ..evidence import code_digest, snapshot
 from ..mutators import CATEGORIES
-from ..project import (DIR_ROLES, ROLES, Project, hash_path, library_files, lineage, load_project, parse_intent, parse_project, rule_files,
+from ..kicad_cli import _COMPANIONS as COMPANIONS, _TABLES as TABLES
+from ..project import (DIR_ROLES, ROLES, Project, hash_path, library_files, lineage, load_project, parse_intent, parse_project, require_regular,
+                       rule_files,
                        sheet_files)
 from ..quantity import show
 from ..registry import all_engines
@@ -186,9 +188,10 @@ class App:
                     dirs.add((self.rel(base), "drill"))
                 elif ext in (".yaml", ".yml"):
                     try:
+                        require_regular(self.inside(os.path.join(base, f)))
                         with open(self.inside(os.path.join(base, f)), "rb") as fh:
                             head = fh.read(65536)
-                    except (OSError, Refused):      # a broken link, a link out of the tree, no permission
+                    except (OSError, Refused, LoadError):      # a broken link, a link out of the tree, a pipe, no permission
                         continue
                     role = next((r for key, r in ((rb"circuitique_project", "circuitique_project"), (rb"circuitique_intent", "intent"), (rb"nets", "spec"))
                                  if re.search(rb"^" + key + rb"\s*:", head, re.M)), None)
@@ -218,6 +221,7 @@ class App:
         path = self.inside(a.get("path"))
         with self.lock:
             self._idle()
+            require_regular(path)
             obj = spec_tools.load(decode_input(read_input(path), path, "project"), "project")
             if not isinstance(obj, dict) or "circuitique_project" not in obj:
                 raise Refused("not a Circuitique project file")
@@ -398,7 +402,8 @@ class App:
         if p.artifact("schematic"):
             named += [("a sub-sheet", s) for s in sheet_files(p.artifact("schematic"))]
         for d in {os.path.dirname(x) for x in p.artifacts.values() if x}:      # KiCad also reads what lies beside the design
-            named += [(f"the link {f}", os.path.join(d, f)) for f in (os.listdir(d) if os.path.isdir(d) else ()) if os.path.islink(os.path.join(d, f))]
+            named += [(f"the link {f}", os.path.join(d, f)) for f in (os.listdir(d) if os.path.isdir(d) else ())
+                      if os.path.islink(os.path.join(d, f)) and (f.endswith(COMPANIONS) or f in TABLES)]
         for f in rule_files(p):
             if os.path.lexists(f):
                 named += [("a library, rule or project file", f)] + [("a library file", x) for x in (library_files([f]) if os.path.isdir(f) else [])]

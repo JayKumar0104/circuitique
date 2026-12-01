@@ -185,6 +185,7 @@ def parse_project(obj, path: str, *, intent_obj=None) -> Project:
 
 def load_project(path: str) -> Project:
     """Read the project and intent files once each; ``loaded`` identifies exactly the bytes that were parsed."""
+    require_regular(path)
     data = read_input(path, ProjectError)
     obj = load_yaml(path, "project", data)
     loaded, intent_obj = {"project": hashlib.sha256(data).hexdigest()}, None
@@ -297,7 +298,8 @@ def local_libraries(directory: str) -> list:
             for uri in _URI.findall(read_input(f).decode("utf-8", "replace")):
                 if uri.startswith("${KIPRJMOD}"):
                     target = os.path.normpath(directory + "/" + uri[len("${KIPRJMOD}"):].lstrip("/\\"))
-                    if (target.endswith(".pretty") and os.path.isdir(target)) or (target.endswith(".kicad_sym") and os.path.isfile(target)):
+                    if (target.endswith(".kicad_sym") and os.path.isfile(target)) or (t == "fp-lib-table" and os.path.isdir(target) and
+                                                                                      any(f.endswith(".kicad_mod") for f in os.listdir(target))):
                         out.add(target)
     for base, dirs, names in os.walk(directory):
         depth = 0 if base == directory else os.path.relpath(base, directory).count(os.sep) + 1
