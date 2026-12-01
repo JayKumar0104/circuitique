@@ -26,6 +26,7 @@ VALIDITY = {"valid": "evidence valid", "stale": "evidence stale", "incomplete": 
 # outcome of one check on one mutant: letter, name, meaning
 CELLS = {
     "detected": ("D", "detected", "a requirement of the check went from pass to fail"),
+    "detected_outside": ("o", "detected outside its scope", "a requirement failed although the check is not meant to examine this kind of defect; never part of a ratio"),
     "noted": ("n", "noted", "new findings, but no verdict changed"),
     "withheld": ("w", "withheld", "a pass became not verified; nothing was diagnosed"),
     "missed": ("M", "missed", "the check examines this kind of defect, read a changed file, and still passes"),

@@ -11,6 +11,11 @@ A mutation edits a COPY of the project directory. Its ``witness`` then establish
 Categories: ``design`` (the defect is in every artifact: everything derived is exported again), ``inconsistency`` (one
 artifact disagrees with the others), ``infrastructure`` (the verification itself is damaged), ``control_clean`` and
 ``control_equivalent`` (nothing that matters changed; a check that fails on one raises a false alarm).
+
+A change of connectivity or of a footprint cannot be carried into copper without laying the board out again. Where the nets
+concerned have copper (and for every footprint change), a design mutant leaves the board and everything made from it out
+(``Copy.left_out``): requirements that read those files are not evaluated and neither credited nor charged. The realistic
+mistake of updating the pads and leaving the copper is a mutant of its own, an inconsistency (``copper_not_updated``).
 """
 from __future__ import annotations
 
@@ -27,21 +32,27 @@ import shutil
 import stat
 import sys
 import tempfile
+import threading
 from typing import Callable
 import xml.etree.ElementTree as ET
 
 from ..model import LoadError, read_input
 from ..mutate import Rng
-from ..values import DEC_CTX, _PREFIX_DEC, format_quantity, normalise_quantity
+from ..values import DEC_CTX, format_quantity, normalise_quantity
 from . import kicad_cli
+from .evidence import snapshot
 from .model import Status
-from .project import DIR_ROLES, Project, load_project, load_yaml
-from .sexp_edit import Atom, Doc, Node, number, numbers, parse_spans, prop, quote, set_at
+from .project import DIR_ROLES, Project, hash_path, load_project, load_yaml, sheet_files
+from .sexp_edit import Atom, Doc, Node, like, number, numbers, parse_spans, prop, quote, set_at
 
 CATEGORIES = ("design", "inconsistency", "infrastructure", "control_clean", "control_equivalent")
+# layout: whether the copper (tracks, vias, zones) goes where the pads' nets say
 ASPECTS = ("value", "connectivity", "footprint", "population", "position", "orientation", "geometry", "rating", "files",
-           "freshness", "intent", "evidence")
+           "freshness", "layout", "intent", "evidence")
+SCHEMATIC_DERIVED = ("netlist", "bom")
 BOARD_DERIVED = ("placement", "kicad_pos", "gerbers", "drill", "ipc356")
+BOARD_ROLES = ("board", *BOARD_DERIVED)     # what is left out where the board would have to be laid out again
+LAYOUT_AGAIN = "the board would have to be laid out again"
 DERIVED = ("netlist", "bom", "placement", "kicad_pos", "gerbers", "drill", "ipc356")   # roles made from the schematic or the board
 MAX_FILES, MAX_BYTES = 5000, 200 * 1024 * 1024
 VOLTAGE_FIELDS = ("Voltage", "Voltage Rating", "Rated Voltage", "V_Rated")
@@ -83,6 +94,7 @@ class Mutation:
     requirement: str | None = None                             # requirement an infrastructure mutation weakens
     based_on: "Mutation | None" = field(repr=False, default=None)
     status_only: bool = False                                  # judged with the status command, engines are not run
+    current: bool = False      # everything derived is exported again: a stale file would be our mistake, not a detection
 
     def apply(self, copy: "Copy") -> list:
         """Edit the copy; returns the roles whose files changed."""
@@ -101,7 +113,7 @@ class Mutation:
     def info(self) -> dict:
         return {"id": self.id, "operator": self.operator, "category": self.category, "defect_class": self.defect_class,
                 "description": self.description, "aspects": list(self.aspects), "parts": list(self.parts), "where": self.where,
-                "notes": list(self.notes), "tool": self.tool, "requirement": self.requirement,
+                "notes": list(self.notes), "tool": self.tool, "requirement": self.requirement, "current": self.current,
                 "based_on": self.based_on.id if self.based_on else None}
 
 
@@ -182,6 +194,21 @@ def ipc_records(data: bytes) -> dict:
     return out
 
 
+_REF_RANGE = re.compile(r"([A-Za-z_]+)([0-9]+)-(?:\1)?([0-9]+)\Z")
+
+
+def split_refs(text: str) -> list:
+    """The references of a BOM cell: separated by comma, semicolon or blank, ranges (``R1-R3``) written out."""
+    out = []
+    for x in re.split(r"[,;\s]+", re.sub(r"\s+-\s+", "-", text)):
+        m = _REF_RANGE.match(x)
+        if m and 0 <= int(m.group(3)) - int(m.group(2)) <= 10000:
+            out += [f"{m.group(1)}{n}" for n in range(int(m.group(2)), int(m.group(3)) + 1)]
+        elif x:
+            out.append(x)
+    return out
+
+
 class Table:
     """A CSV file: rows by physical line, so a changed row rewrites only its own line in its own quoting style."""
 
@@ -259,7 +286,7 @@ class Table:
 
     def refs(self, row: int) -> list:
         c = self.ref
-        return [] if c is None or c >= len(self.rows[row]) else [x.strip() for x in re.split(r"[,;\s]+", self.rows[row][c]) if x.strip()]
+        return [] if c is None or c >= len(self.rows[row]) else split_refs(self.rows[row][c])
 
     def row_of(self, ref: str) -> int | None:
         return next((i for i in range(1, len(self.rows)) if ref in self.refs(i)), None)
@@ -306,41 +333,65 @@ def csv_cell_diff(a: bytes, b: bytes) -> list | None:
 
 # ---- the project copy and everything that is shared between mutants
 
-def _tree(root: str) -> list:
-    out = []
+def _tree(root: str, limit: int = 0) -> list:
+    """Files below ``root``, relative. With a limit, stops once there are more (or far more directories)."""
+    out, seen = [], 0
     for base, dirs, files in os.walk(root):
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "__pycache__" and not d.endswith("-backups"))
         out += [os.path.relpath(os.path.join(base, f), root) for f in sorted(files) if not f.startswith(".") or f.startswith(".kicad")]
+        seen += 1
+        if limit and (len(out) > limit or seen > 4 * limit):
+            return out[:limit + 1] + [""] * (limit + 1 - len(out))
     return out
 
 
-def tree_hashes(root: str) -> dict:
-    return {rel.replace(os.sep, "/"): hashlib.sha256(read_input(os.path.join(root, rel))).hexdigest() for rel in _tree(root)}
+def tree_hashes(root: str, skip=()) -> dict:
+    return {rel.replace(os.sep, "/"): hashlib.sha256(read_input(os.path.join(root, rel))).hexdigest() for rel in _tree(root)
+            if os.path.abspath(os.path.join(root, rel)) not in skip}
+
+
+def _named_files(project: Project) -> list:
+    """Files beside the artifacts that the intent names with a relative path (models, stimuli): [(as written, full path)]."""
+    if not project.intent_path:
+        return []
+    out = []
+    for path, v in leaves(load_yaml(project.intent_path, "intent")):
+        if path and path[-1] in ("source", "text", "title", "note", "reason"):
+            continue      # words for the reader, not inputs
+        if isinstance(v, str) and 0 < len(v) < 500 and "\0" not in v and not os.path.isabs(v) and os.path.isfile(project.resolve(v)):
+            out.append((v, project.resolve(v)))
+    return out
 
 
 class Bench:
-    """A project, the directory that contains all of it, and KiCad's reading of the unmutated files."""
+    """A project, the directory that contains all of it, and KiCad's reading of the unmutated files. ``skip`` names files of
+    the campaign itself (checkpoint, report), which are no part of the project wherever they lie."""
 
-    def __init__(self, project: Project, workdir: str, *, timeout: float = 120.0):
+    def __init__(self, project: Project, workdir: str, *, timeout: float = 120.0, skip=(), cancel: threading.Event | None = None):
         if not project.path:
             raise LoadError("coverage needs a project that was loaded from a file")
-        self.project, self.workdir, self.timeout = project, workdir, timeout
-        paths = [os.path.abspath(p) for p in (project.path, project.intent_path, *project.artifacts.values()) if p]
+        self.project, self.workdir, self.timeout, self.cancel = project, workdir, timeout, cancel
+        self.skip = frozenset(os.path.abspath(p) for p in skip if p)
+        sch = project.artifact("schematic")
+        named = [p for _, p in _named_files(project)] + (sheet_files(sch) if sch and os.path.isfile(sch) else [])
+        paths = [os.path.abspath(p) for p in (project.path, project.intent_path, *project.artifacts.values(), *named) if p]
         # symbolic links are resolved, so the copy holds the real files and nothing points back at the originals
         self.root = os.path.commonpath([os.path.dirname(p) for p in paths])
-        files = _tree(self.root)
-        size = sum(os.path.getsize(os.path.join(self.root, f)) for f in files if os.path.exists(os.path.join(self.root, f)))
+        files = _tree(self.root, MAX_FILES)
+        size = sum(os.path.getsize(os.path.join(self.root, f)) for f in files if f and os.path.exists(os.path.join(self.root, f)))
         if len(files) > MAX_FILES or size > MAX_BYTES:
-            raise LoadError(f"{self.root}: {len(files)} files, {size} bytes; the project files must share a directory of at most "
+            raise LoadError(f"{self.root}: more than {MAX_FILES} files or {MAX_BYTES} bytes; the project files must share a directory of at most "
                             f"{MAX_FILES} files and {MAX_BYTES} bytes, because every mutant is made in a copy of it")
         work, root = os.path.realpath(workdir), os.path.realpath(self.root)
         if work == root or work.startswith(root + os.sep) or root.startswith(work + os.sep):
             raise LoadError(f"the scratch directory {workdir} and the project {self.root} must not contain each other")
         os.makedirs(work, exist_ok=True)
-        self.hashes = tree_hashes(self.root)
+        before = snapshot(project)
+        self.hashes = tree_hashes(self.root, self.skip)
         self.base_dir = os.path.join(workdir, "base")
-        self._copy_tree(self.base_dir)
+        self._copy_tree(self.base_dir, self.root)
         self.base = Copy(self, self.base_dir)
+        self._require_equal(before)
         self.exe = kicad_cli.find()
         self.kicad_version = kicad_cli.version(self.exe) if self.exe else None
         if self.kicad_version is None:
@@ -348,6 +399,17 @@ class Bench:
         self._cache: dict = {}
         self.how: dict = {}                            # role -> how consistent mutants make it again
         self.tools: dict = {"kicad-cli": self.exe}     # external tool -> executable
+
+    def _require_equal(self, before: dict) -> None:
+        """Refuse to start unless the copy is what ``verify`` would read: every mutant is made from it."""
+        after, where = snapshot(self.base.project), "coverage works on a copy of the project, and the copy is not the same: "
+        odd = [k for k in ("intent", "project") if before[k] != after[k]] + [r for r, h in before["artifacts"].items() if h != after["artifacts"].get(r)]
+        odd += [v for v, p in _named_files(self.project) if hash_path(p) != hash_path(self.base.project.resolve(v))]
+        if not odd and tree_hashes(self.base_dir) != self.hashes:
+            odd = ["files that changed while they were copied"]
+        if odd:
+            raise LoadError(f"{where}{', '.join(odd[:5])}. Hidden directories, directories that are symbolic links, and sheets named with an "
+                            "absolute path are not copied; move or copy these files into the project directory")
 
     def owns(self, path: str) -> bool:
         """Strictly below the scratch directory, with no symbolic link on the way."""
@@ -359,16 +421,16 @@ class Bench:
         if self.owns(path) and os.path.realpath(path) != os.path.realpath(self.base_dir):
             shutil.rmtree(path, ignore_errors=True)
 
-    def _copy_tree(self, dest: str) -> None:
+    def _copy_tree(self, dest: str, source: str) -> None:
         if not self.owns(dest) or os.path.exists(dest):
             raise LoadError(f"refusing to copy the project to {dest}: not a new directory in the scratch directory")
         for rel in self.hashes:
             dst = os.path.join(dest, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copyfile(os.path.join(self.root, rel), dst)
+            shutil.copyfile(os.path.join(source, rel), dst)
 
     def copy(self, dest: str) -> "Copy":
-        self._copy_tree(dest)
+        self._copy_tree(dest, self.base_dir)     # never from the live project: it may be edited meanwhile
         return Copy(self, dest)
 
     def once(self, key: str, make: Callable):
@@ -401,6 +463,13 @@ class Bench:
     def ipc(self) -> bytes:
         return self.once("ipc", lambda: self.base.export("ipc356", "board"))
 
+    def stated(self, kind: str, **params) -> dict | None:
+        """Parameters of the project's own requirement of this kind, if it states one."""
+        for r in self.project.intent.requirements:
+            if r.kind == kind and all(r.params.get(k, k0) == v for k, (k0, v) in params.items()):
+                return r.params
+        return None
+
     def recipe(self, role: str):
         return self.once("recipe:" + role, lambda: find_recipe(self, role))
 
@@ -431,8 +500,10 @@ class Copy:
         self.bench, self.root = bench, root.rstrip(os.sep)
         self.project = load_project(self.locate(bench.project.path))
         self._kicad = None
+        self._outputs: dict = {}
         self.observed: list = []      # what the witness saw, for the report
         self.touched: tuple = ()      # parts affected, when only the witness can know them
+        self.left_out = ""            # why the board and everything made from it are not part of this mutant
 
     def locate(self, path: str) -> str:
         """The place in this copy of a file of the original tree."""
@@ -491,10 +562,20 @@ class Copy:
             if not self.bench.owns(work):
                 raise Invalid(f"{work} is not in the scratch directory")
             os.makedirs(work, exist_ok=True)
-            self._kicad = kicad_cli.KicadCli(work, exe=self.bench.exe, timeout=self.bench.timeout)
+            self._kicad = kicad_cli.KicadCli(work, exe=self.bench.exe, timeout=self.bench.timeout, cancel=self.bench.cancel)
         return self._kicad
 
+    def _sources(self) -> tuple:
+        return tuple((f, hash_path(os.path.join(self.root, f))) for f in _tree(self.root) if ".kicad_" in f or f.endswith("-lib-table"))
+
     def run(self, what: str, *args, **kw) -> str:
+        """The output of a command on this copy. The same command on byte-identical sources is executed only once."""
+        key = (what, args, tuple(sorted(kw.items())), self._sources())
+        if key not in self._outputs:
+            self._outputs[key] = self._run(what, *args, **kw)
+        return self._outputs[key]
+
+    def _run(self, what: str, *args, **kw) -> str:
         o = getattr(self.kicad, what)(*args, **kw)
         if o.status is Status.UNAVAILABLE:
             raise Unavailable(o.message)
@@ -663,7 +744,7 @@ def find_recipe(bench: Bench, role: str):
     if tries is None:
         raise Unavailable(f"the {role} is a single file; only a directory can be exported again")
     last = ""
-    for make, clean in tries(bench, base):
+    for make, clean in tries(bench, base, role):
         try:
             got = clean(make(bench.base), base)
         except Invalid as e:
@@ -681,11 +762,11 @@ def find_recipe(bench: Bench, role: str):
                       f"for a consistent mutant{': ' + last if last else ''}")
 
 
-def _net_tries(bench, base):
+def _net_tries(bench, base, role):
     yield lambda c: c.export("netlist", "schematic"), _renet
 
 
-def _ipc_tries(bench, base):
+def _ipc_tries(bench, base, role):
     yield lambda c: c.export("ipc356", "board"), _tail_eol
 
 
@@ -693,7 +774,11 @@ _FIELD_OF = {"quantity": "${QUANTITY}", "qty": "${QUANTITY}", "dnp": "${DNP}", "
              "ref": "Reference", "comment": "Value", "val": "Value", "package": "Footprint", "exclude from bom": "${EXCLUDE_FROM_BOM}"}
 
 
-def _bom_tries(bench, base):
+def _bom_tries(bench, base, role):
+    q = bench.stated("artifact.bom_current")
+    if q is not None:     # first the recipe the project's own requirement states, so the mutant is judged by the same one
+        yield (lambda c: c.export("bom", "schematic", q.get("fields") or kicad_cli.BOM_FIELDS, q.get("labels") or kicad_cli.BOM_LABELS,
+                                  q.get("group_by") or "Value,Footprint,${DNP},MPN", tuple(q.get("bom_options") or ()))), _tail_eol
     heads = [c.strip() for c in csv_rows(base)[0]]
     fields = ",".join(_FIELD_OF.get(h.lower(), h) for h in heads)
     every = ",".join(f for f in fields.split(",") if f not in ("Reference", "${QUANTITY}"))
@@ -702,7 +787,10 @@ def _bom_tries(bench, base):
             yield (lambda c, g=group, e=extra: c.export("bom", "schematic", fields, ",".join(heads), g, e), _tail_eol)
 
 
-def _pos_tries(bench, base):
+def _pos_tries(bench, base, role):
+    q = bench.stated("artifact.placement_current", role=("placement", role))
+    if q is not None:
+        yield lambda c: c.export("positions", "board", tuple(q.get("placement_options") or ())), _tail_eol
     for extra in ((), ("--exclude-dnp",), ("--smd-only",), ("--exclude-fp-th",), ("--exclude-dnp", "--exclude-fp-th"),
                   ("--exclude-dnp", "--smd-only")):
         for origin in ((), ("--use-drill-file-origin",)):
@@ -762,7 +850,9 @@ def _patch_bom(copy: "Copy") -> bytes:
     for ref, edits in changed.items():
         i = t.row_of(ref)
         if i is None:
-            continue
+            if "property:exclude_from_bom" in before.parts.get(ref, {}) or "property:dnp" in before.parts.get(ref, {}):
+                continue      # rightly absent
+            raise Unavailable(f"{ref} was not found in the BOM, so its row cannot be changed")
         others = [x for x in t.refs(i) if x != ref]
         if others:
             cells = list(t.rows[i])
@@ -793,6 +883,7 @@ def _dir_recipe(bench: Bench, role: str):
     old = _listing(here)
     drills = {n: d for n, d in old.items() if n.lower().endswith(".drl")}
     plots = {n: d for n, d in old.items() if re.search(r"\.(g\w+|gbr)\Z", n.lower()) and not n.lower().endswith(".gbrjob")}
+    jobs = {n: d for n, d in old.items() if n.lower().endswith(".gbrjob")}
     layers = _layers(sorted(plots))
 
     def find(kind: str, want: dict, options):
@@ -802,7 +893,7 @@ def _dir_recipe(bench: Bench, role: str):
             except Invalid:
                 continue
             if all(n in got and _tail_eol(_restamp(got[n], d), d) == d for n, d in want.items()):
-                return extra
+                return extra, got
         raise Unavailable(f"the {role} files could not be reproduced with kicad-cli from the board, so they cannot be exported "
                           f"again for a consistent mutant")
 
@@ -810,17 +901,22 @@ def _dir_recipe(bench: Bench, role: str):
               ("--subtract-soldermask", "--no-netlist"), ("--subtract-soldermask", "--no-protel-ext"))
     plot_opts = [(*e, "--layers", layers) for e in common] + list(common) if layers else list(common)
     sep = ("--excellon-separate-th",)
-    drill_opts = (sep, (), (*sep, "--drill-origin", "plot"), ("--drill-origin", "plot"), (*sep, "--generate-map", "--map-format", "gerberx2"))
+    drill_opts = [sep, (), (*sep, "--drill-origin", "plot"), ("--drill-origin", "plot"), (*sep, "--generate-map", "--map-format", "gerberx2")]
+    q = bench.stated("artifact.fabrication_current")
+    if q is not None:      # first as the project's own requirement states it
+        plot_opts.insert(0, (*(q.get("gerber_options") or ()), *(("--layers", q["layers"]) if q.get("layers") else ())))
+        drill_opts.insert(0, tuple(w for o in (q.get("drill_options") or sep) for w in o.split()))
     bench.how[role] = "exported again with kicad-cli"
     if not plots and not drills:
         raise Unavailable(f"the {role} directory holds no Gerber or Excellon file")
-    plot_extra = find("gerbers", plots, plot_opts) if plots else None
-    drill_extra = find("drill", drills, drill_opts) if drills else None
+    plot_extra, got = find("gerbers", plots, plot_opts) if plots else (None, {})
+    drill_extra, _ = find("drill", drills, drill_opts) if drills else (None, {})
+    jobs = {n: d for n, d in jobs.items() if n in got and _tail_eol(_restamp(got[n], d), d) == d}
 
     def make(copy: "Copy") -> dict:
         out = {}
-        for kind, extra, want in (("gerbers", plot_extra, plots), ("drill", drill_extra, drills)):
-            if want:
+        for kind, extra, want in (("gerbers", plot_extra, {**plots, **jobs}), ("drill", drill_extra, drills)):
+            if extra is not None:
                 got = _listing(copy.run(kind, copy.path("board"), extra))
                 for n, d in want.items():
                     if n not in got:
@@ -887,10 +983,14 @@ def edit_footprint(copy: Copy, ref: str, fn) -> None:
     copy.edit_board(lambda doc: fn(doc, footprints(doc)[ref]) if ref in footprints(doc) else None)
 
 
-def set_net(doc: Doc, pad: Node, name: str) -> None:
+def net_table(doc: Doc) -> dict:
+    """net name -> number of a board in the notation of KiCad 9 and older; empty for boards that use names only."""
+    return {n.value(2): n.value(1) for n in doc.root.children("net") if len(n.items) == 3}
+
+
+def set_net(doc: Doc, pad: Node, name: str, table: dict) -> None:
     """Give a pad a net, in the notation of the file (by name, or by number and name with a net table)."""
     old = pad.child("net")
-    table = {n.value(2): n.value(1) for n in doc.root.children("net") if len(n.items) == 3}
     if old is not None and len(old.items) == 3 or table:
         if name not in table:
             raise Invalid(f"net {name!r} is not in the board's net table")
@@ -901,6 +1001,43 @@ def set_net(doc: Doc, pad: Node, name: str) -> None:
         doc.replace(old, text)
     else:
         doc.append_child(pad, " " + text)
+
+
+def net_of(n: Node, names: dict) -> str:
+    """Net name of a pad, track, via or zone. ``names`` maps numbers to names (empty for boards that use names only)."""
+    x = n.child("net")
+    a = x.items[-1] if x is not None and len(x.items) > 1 else None
+    if not isinstance(a, Atom):
+        return ""
+    return names.get(a.text, a.text) if names and len(x.items) == 2 else a.text
+
+
+def copper_nets(doc: Doc) -> dict:
+    """net name -> number of tracks, arcs, vias and zones on it."""
+    names = {v: k for k, v in net_table(doc).items()}
+    out: dict = {}
+    for n in doc.root.children():
+        if n.head in ("segment", "arc", "via", "zone"):
+            a = net_of(n, names)
+            out[a] = out.get(a, 0) + 1
+    out.pop("", None)
+    return out
+
+
+def moved_pins(base: Facts, now: Facts) -> list:
+    """Pins that are on another net; where only net names tell nothing, all pins whose connections differ."""
+    pins, old, new = diff_pins(base, now), base.pin_net(), now.pin_net()
+    return [p for p in pins if new.get(p) != old.get(p)] or pins
+
+
+def layout_again(copy: "Copy", now: Facts) -> str:
+    """Why the board cannot follow a change of connectivity by its pad nets alone, or "": copper on a net concerned."""
+    if not copy.bench.has("board"):
+        return ""
+    old, new = copy.bench.facts.pin_net(), now.pin_net()
+    nets = {x.get(p) for p in moved_pins(copy.bench.facts, now) for x in (old, new)}
+    hit = sorted(nets & set(copper_nets(Doc(copy.base_file(copy.path("board"))))))
+    return f"{LAYOUT_AGAIN} (copper on {', '.join(hit[:4])})" if hit else ""
 
 
 def rename_nets(doc: Doc, names: dict) -> None:
@@ -929,13 +1066,19 @@ def sync_board_nets(copy: Copy) -> None:
 
     def fn(doc: Doc) -> None:
         rename_nets(doc, renamed)
-        for ref, f in footprints(doc).items():
-            for pad in f.children("pad"):
-                pin = (ref, pad.value(1))
-                if pin in old and pin in new and old[pin] != new[pin] and old[pin] not in renamed:
-                    set_net(doc, pad, new[pin])
-                elif pin in old and pin not in new and pad.child("net") is not None:
-                    doc.delete(pad.child("net"))
+        pads = [(pad, (ref, pad.value(1))) for ref, f in footprints(doc).items() for pad in f.children("pad")]
+        to = {pin: new[pin] for _, pin in pads if pin in old and pin in new and old[pin] != new[pin] and old[pin] not in renamed}
+        table = {renamed.get(k, k): v for k, v in net_table(doc).items()}
+        more = sorted(set(to.values()) - set(table)) if table else []
+        if more:      # a net the board did not have gets the next number, as KiCad does
+            n = max(int(v) for v in table.values()) + 1
+            table.update({name: str(n + i) for i, name in enumerate(more)})
+            doc.insert_after(doc.root.children("net")[-1], "".join(f" (net {table[x]} {quote(x)})" for x in more))
+        for pad, pin in pads:
+            if pin in to:
+                set_net(doc, pad, to[pin], table)
+            elif pin in old and pin not in new and pad.child("net") is not None:
+                doc.delete(pad.child("net"))
     copy.edit_board(fn)
 
 
@@ -1011,24 +1154,198 @@ def check_roles(copy: Copy, allowed, required=()) -> Witness | None:
     return None
 
 
-def derived(copy: Copy, *more) -> tuple:
-    return (*more, *(r for r in DERIVED if copy.bench.has(r)))
+def design_roles(copy: Copy, *more, ref: str | None = None, required=()) -> Witness | None:
+    """The roles a change that starts in the schematic must and may change. The netlist always states it; the board does
+    when the part ``ref`` is on it. If the board is left out, nothing of it may have changed."""
+    has = copy.bench.has
+    must = {"schematic", *required} | ({"netlist"} if has("netlist") else set())
+    if copy.left_out:
+        return check_roles(copy, ("schematic", *more, *(r for r in SCHEMATIC_DERIVED if has(r))), must - set(BOARD_ROLES))
+    if ref is not None and has("board") and ref in footprints(Doc(copy.base_file(copy.path("board")))):
+        must.add("board")
+    return check_roles(copy, ("schematic", "board", *more, *(r for r in DERIVED if has(r))), must)
 
 
-def in_bom(copy: Copy, ref: str) -> bool:
-    return copy.bench.has("bom") and Table(copy.base_file(copy.path("bom"))).row_of(ref) is not None
+def fresh(copy: Copy, roles=DERIVED) -> Witness | None:
+    """Every derived file equals an export made now from the copy's own sources (missing propagation, and changes of a derived
+    file that have no cause in its source). Tables that KiCad cannot reproduce are compared row by row instead."""
+    for role in roles:
+        if not copy.bench.has(role) or copy.left_out and role in BOARD_DERIVED:
+            continue
+        for path, data in copy.bench.recipe(role)(copy).items():
+            if not os.path.exists(path) or read_input(path) != data:
+                return Witness("invalid", f"{os.path.basename(path)} is not what KiCad exports from this copy's own sources")
+        if "edited in place" in copy.bench.how.get(role, ""):
+            w = bom_agrees(copy) if role == "bom" else placement_agrees(copy, role)
+            if w:
+                return w
+    return None
 
 
-def board_lines(copy: Copy, ref: str, gone: int, came: int) -> Witness | None:
-    """The board file differs in exactly that many raw lines (0 and 0 when the part is not on the board)."""
+def _by_ref(data: bytes, names) -> tuple:
+    """({reference: {lower-case heading: cell}}, heading of the references) with the csv module alone."""
+    rows = csv_rows(data)
+    head = [h.strip().lower() for h in rows[0]]
+    ref = next((h for h in names if h in head), None)
+    out: dict = {}
+    for r in rows[1:]:
+        cells = dict(zip(head, r))
+        for x in split_refs(cells.get(ref, "")):
+            out.setdefault(x, []).append(cells)
+    return {k: v[0] if len(v) == 1 else None for k, v in out.items()}, ref
+
+
+_REFS = ("reference", "references", "reference(s)", "ref", "refs", "designator", "designators")
+
+
+def bom_agrees(copy: Copy) -> Witness | None:
+    """Part by part, the BOM differs from the original exactly in the facts that KiCad's netlist export shows changed."""
+    (a, ref), (b, _) = _by_ref(copy.base_file(copy.path("bom")), _REFS), _by_ref(copy.read("bom"), _REFS)
+    base, now = copy.bench.facts, copy.read_facts()
+    facts = {"value": "value", "val": "value", "comment": "value", "footprint": "footprint", "package": "footprint"}
+    skip = {ref, "quantity", "qty", "count", "quantity per pcb"}
+    for r in sorted(set(a) | set(b)):
+        p, q = base.parts.get(r, {}), now.parts.get(r, {})
+        gone = "property:dnp" in q and "property:dnp" not in p
+        if r not in b and r in a and gone and not ({"dnp", "do not populate"} & set(a[r] or ())):
+            continue
+        if a.get(r) is None or b.get(r) is None:
+            return Witness("invalid", f"the BOM does not list {r} exactly once before and after")
+        for h in a[r]:
+            if h in skip:
+                continue
+            old, new = a[r][h], b[r].get(h)
+            key = facts.get(h, "field:" + next((k[6:] for k in p if k.startswith("field:") and k[6:].lower() == h), h))
+            if h in ("dnp", "do not populate") and ("property:dnp" in p) != ("property:dnp" in q):
+                ok = bool(new) == gone and new != old
+            elif p.get(key) != q.get(key):
+                ok = new == q.get(key)
+            else:
+                ok = new == old
+            if not ok:
+                return Witness("invalid", f"the BOM row of {r} shows {h} {new!r}, which is not what changed in the schematic")
+    return None
+
+
+def placement_agrees(copy: Copy, role: str) -> Witness | None:
+    """Part by part, the placement table moved by exactly what KiCad's own position export of the board moved."""
+    (a, _), (b, _) = _by_ref(copy.base_file(copy.path(role)), _REFS), _by_ref(copy.read(role), _REFS)
+    (p, _), (q, _) = _by_ref(copy.bench.positions, _REFS), _by_ref(copy.export("positions", "board"), _REFS)
+    board = footprints(Doc(copy.read("board")))
+    cols = {"posx": ("posx", "mid x", "x", "center-x(mm)"), "posy": ("posy", "mid y", "y", "center-y(mm)"), "rot": ("rot", "rotation")}
+    for r in sorted(set(a) | set(b)):
+        if r not in b and r in a and (r not in board or "dnp" in _attr(board[r])):
+            continue
+        if not a.get(r) or not b.get(r):
+            return Witness("invalid", f"the placement table does not list {r} exactly once before and after")
+        for h, old in a[r].items():
+            new = b[r].get(h, "")
+            axis = next((k for k, names in cols.items() if h in names), None)
+            if axis and p.get(r) and q.get(r):
+                want, have = float(q[r][axis]) - float(p[r][axis]), _num(new) - _num(old) if new != old else 0.0
+                ok = abs(want - have) < 2e-3 or axis == "rot" and abs((want - have + 180) % 360 - 180) < 2e-3
+            else:
+                ok = new == old or h in ("val", "value", "comment", "package", "footprint") and bool(q.get(r)) and new in q[r].values()
+            if not ok:
+                return Witness("invalid", f"the placement row of {r} shows {h} {new!r}, which is not what changed on the board")
+    return None
+
+
+def board_facts(data: bytes) -> Counter:
+    """The board as lines ``/footprint[R1]/pad[1]/net "GND"`` with multiplicity: what a change touched, and nothing hidden."""
+    def label(n: Node) -> str:
+        if n.head == "footprint":
+            a = prop(n, "Reference")
+            return f"footprint[{a.text if a else ''}]"
+        return f"{n.head}[{n.value(1)}]" if n.head in ("pad", "property", "fp_text") else n.head
+    out: Counter = Counter()
+    stack = [(n, "") for n in Doc(data).root.children()]
+    while stack:
+        n, path = stack.pop()
+        here = f"{path}/{label(n)}"
+        out[f"{here} {' '.join(x.raw for x in n.items[1:] if isinstance(x, Atom))}".rstrip()] += 1
+        stack += [(c, here) for c in n.children()]
+    return out
+
+
+def board_delta(copy: Copy) -> tuple:
+    """(lines removed, lines added) of ``board_facts``; ([], []) if the project names no board."""
+    if not copy.bench.has("board"):
+        return [], []
+    a, b = board_facts(copy.base_file(copy.path("board"))), board_facts(copy.read("board"))
+    return sorted((a - b).elements()), sorted((b - a).elements())
+
+
+def board_changed(copy: Copy, expect: dict) -> Witness | None:
+    """The board differs in exactly ``expect`` {(reference, property): new text}, where the board has that property."""
     if not copy.bench.has("board"):
         return None
-    minus, plus = line_diff(copy.base_file(copy.path("board")), copy.read("board"))
-    if ref not in footprints(Doc(copy.base_file(copy.path("board")))):
-        gone = came = 0
-    if (len(minus), len(plus)) != (gone, came):
-        return Witness("invalid", f"the board differs in {len(minus)} removed and {len(plus)} added lines, claimed {gone} and {came}")
-    return None
+    gone, came = board_delta(copy)
+    fps = footprints(Doc(copy.base_file(copy.path("board"))))
+    want = []
+    for (ref, name), new in expect.items():
+        a = prop(fps[ref], name) if ref in fps else None
+        if a is not None and a.text != new:
+            want.append((ref, name, a.raw, like(a, new)))
+
+    def line(x, ref, name, raw) -> bool:
+        head = f"/footprint[{ref}]/"
+        return x.lower().startswith((f"{head}property[{name}] ".lower(), f"{head}fp_text[{name}] ".lower())) and x.endswith(raw)
+    ok = len(gone) == len(came) == len(want) and all(
+        sum(line(x, ref, name, new) for x in came) == sum(line(x, ref, name, old) for x in gone) == 1 for ref, name, old, new in want)
+    return None if ok else Witness("invalid", f"the board differs in {gone[:2]} -> {came[:2]}, claimed {[w[:2] + w[3:] for w in want]}")
+
+
+def pads_follow(copy: Copy, now: Facts) -> Witness | None:
+    """On the board, exactly the pads of the changed pins have another net, namely the schematic's; copper kept the net it
+    had, or its net was merely renamed; nothing else differs."""
+    if not copy.bench.has("board"):
+        return None
+    a, b = Doc(copy.base_file(copy.path("board"))), Doc(copy.read("board"))
+    na, nb = ({v: k for k, v in net_table(d).items()} for d in (a, b))
+
+    def pads(d, names):
+        out: dict = {}
+        for ref, f in footprints(d).items():
+            for p in f.children("pad"):
+                out.setdefault((ref, p.value(1)), []).append(net_of(p, names))
+        return out
+
+    def rest(d):
+        out = board_facts(d.original.encode())
+        return Counter({k: v for k, v in out.items() if not re.search(r"/(net|net_name)( |\Z)", k)})
+
+    def copper(d, names):
+        return [(n.head, d.span(n.child("uuid")) if n.child("uuid") else "", net_of(n, names)) for n in d.root.children()
+                if n.head in ("segment", "arc", "via", "zone")]
+    old, new = copy.bench.facts.pin_net(), now.pin_net()
+    pa, pb = pads(a, na), pads(b, nb)
+    for pin in sorted(set(pa) | set(pb), key=str):
+        want = [new.get(pin, "")] * len(pa.get(pin, ())) if pin in old and old.get(pin) != new.get(pin) else pa.get(pin)
+        if pb.get(pin) != want:
+            return Witness("invalid", f"pad {'.'.join(map(str, pin))} is on {pb.get(pin)} on the board, the schematic says {want}")
+    ca, cb = copper(a, na), copper(b, nb)
+    renamed = {(x, y) for (_, _, x), (_, _, y) in zip(ca, cb) if x != y}
+    if [x[:2] for x in ca] != [x[:2] for x in cb] or any(x in now.nets or y in copy.bench.facts.nets or y not in now.nets for x, y in renamed):
+        return Witness("invalid", f"tracks, vias or zones changed: {sorted(renamed)[:2]}")
+    if rest(a) != rest(b):
+        return Witness("invalid", "the board differs in more than nets")
+    if any(nb.get(p.child("net").value(1)) != p.child("net").value(2) for f in footprints(b).values() for p in f.children("pad")
+           if p.child("net") is not None and len(p.child("net").items) == 3):
+        return Witness("invalid", "a pad's net number and name disagree with the board's net table")
+    return pads_agree(copy, now)
+
+
+def lazily(*checks) -> Witness:
+    """The first witness that objects, else the last; later checks (exports, which take time) run only if needed."""
+    last = None
+    for c in checks:
+        w = c()
+        if w is not None:
+            last = w
+            if w.state != "valid":
+                return w
+    return last or Witness("valid", "every check agreed")
 
 
 def first(*ws) -> Witness:
@@ -1064,9 +1381,11 @@ class Operator:
         d = self.make(bench, target)
         key = d.pop("key", target if isinstance(target, str) else "-".join(map(str, target)))
         aspects = d.pop("aspects", self.aspects)
-        if self.category == "inconsistency" and "freshness" not in aspects:
+        current = d.pop("current", self.category == "design")
+        if self.category == "inconsistency" and "freshness" not in aspects and not current:
             aspects = (*aspects, "freshness")     # one artifact that differs from its source is also not current
-        return Mutation(f"{self.name}:{key}", self.name, self.category, self.defect_class, d.pop("text"), aspects, where=d.pop("where", self.where), **d)
+        return Mutation(f"{self.name}:{key}", self.name, self.category, self.defect_class, d.pop("text"), aspects, where=d.pop("where", self.where),
+                        current=current, **d)
 
 
 OPERATORS: list = []
@@ -1115,19 +1434,10 @@ def _value_op(factor: str):
         def check(copy):
             if abs(plain_number(new) / plain_number(old) - Decimal(factor)) > Decimal("1e-9"):
                 return Witness("invalid", f"{old} -> {new} is not x{factor}")
-            return first(check_roles(copy, derived(copy, "schematic", "board"), ("schematic",)), board_lines(copy, ref, 1, 1),
-                         check_bom_value(copy, ref, new), check_fields(copy, {(ref, "value"): new}))
+            return lazily(lambda: design_roles(copy, ref=ref), lambda: board_changed(copy, {(ref, "Value"): new}), lambda: fresh(copy),
+                          lambda: check_fields(copy, {(ref, "value"): new}))
         return {"text": f"{ref} value {old} -> {new} in every artifact", "edit": edit, "check": check, "parts": (ref,)}
     return make
-
-
-def check_bom_value(copy: Copy, ref: str, new: str) -> Witness | None:
-    """The propagated BOM row of ``ref`` carries the new value (csv module)."""
-    if not in_bom(copy, ref):
-        return None
-    rows = [r for r in csv_rows(copy.read("bom")) if ref in [x.strip() for c in r for x in c.split(",")]]
-    ok = len(rows) == 1 and new in rows[0]
-    return None if ok else Witness("invalid", f"the re-exported BOM does not show {ref} = {new}")
 
 
 for _name, _f, _cls in (("value_x10", "10", "value wrong by a decade"), ("value_div10", "0.1", "value wrong by a decade"),
@@ -1137,7 +1447,7 @@ for _name, _f, _cls in (("value_x10", "10", "value wrong by a decade"), ("value_
 
 def _swap_targets(bench) -> list:
     refs = rlc(bench)
-    v = {r: bench.facts.parts[r]["value"] for r in refs}
+    v = {r: normalise_quantity(bench.facts.parts[r]["value"]).value for r in refs}      # 0.1uF and 100nF are the same value
     return [(a, b) for i, a in enumerate(refs) for b in refs[i + 1:] if a[0] == b[0] and v[a] != v[b]]
 
 
@@ -1152,8 +1462,10 @@ def _value_swap(bench, t):
         copy.propagate()
 
     def check(copy):
-        return first(check_roles(copy, derived(copy, "schematic", "board"), ("schematic",)), check_bom_value(copy, a, vb),
-                     check_bom_value(copy, b, va), check_fields(copy, {(a, "value"): vb, (b, "value"): va}))
+        if plain_number(va) == plain_number(vb):
+            return Witness("equivalent", f"{va} and {vb} are the same value")
+        return lazily(lambda: design_roles(copy, ref=a), lambda: board_changed(copy, {(a, "Value"): vb, (b, "Value"): va}), lambda: fresh(copy),
+                      lambda: check_fields(copy, {(a, "value"): vb, (b, "value"): va}))
     return {"text": f"values of {a} ({va}) and {b} ({vb}) exchanged in every artifact", "edit": edit, "check": check, "parts": t}
 
 
@@ -1187,33 +1499,13 @@ def _footprint(bench, t):
 
     def edit(copy):
         edit_symbol(copy, ref, lambda d, s: set_prop(d, s, "Footprint", new))
-
-        def fn(doc, f):
-            g = footprints(doc)[donor]
-            doc.set_text(f.atom(1), new)
-            a, b = numbers(f.child("at")), numbers(g.child("at"))
-            turn = (a[2] if len(a) > 2 else 0.0) - (b[2] if len(b) > 2 else 0.0)
-            for n, p in _pads(f).items():       # pad positions and sizes of the other footprint
-                q = _pads(g)[n]
-                v = numbers(q.child("at"))
-                set_at(doc, p.child("at"), x=v[0], y=v[1], rot=((v[2] if len(v) > 2 else 0.0) + turn) % 360)
-                doc.replace(p.child("size"), doc.span(q.child("size")))
-        edit_footprint(copy, ref, fn)
-        copy.propagate()
+        copy.left_out = f"{LAYOUT_AGAIN} (another footprint)"
+        copy.propagate(SCHEMATIC_DERIVED)
 
     def check(copy):
-        board = read_back(copy)
-        if board.get(ref) != new or {r: f for r, f in board.items() if r != ref} != {r: f for r, f in read_back(bench.base).items() if r != ref}:
-            return Witness("invalid", "KiCad's position export does not show the claimed package")
-        return first(check_roles(copy, derived(copy, "schematic", "board"), ("schematic", "board")),
-                     check_fields(copy, {(ref, "footprint"): new}))
-
-    def read_back(copy):
-        names = {r: f.value(1) for r, f in footprints(Doc(copy.read("board"))).items()}
-        pkg = {row[0]: row[2] for row in csv_rows(copy.export("positions", "board"))[1:]}
-        return {r: (n if r not in pkg or n.split(":")[-1] == pkg[r] else f"? {pkg[r]}") for r, n in names.items()}
-    return {"text": f"{ref} footprint {old} -> {new} in every artifact", "edit": edit, "check": check, "parts": (ref,), "key": ref,
-            "notes": ("pads take the geometry of the other footprint; silkscreen, courtyard and 3D model are unchanged",)}
+        return lazily(lambda: design_roles(copy), lambda: fresh(copy), lambda: check_fields(copy, {(ref, "footprint"): new}))
+    return {"text": f"{ref} footprint {old} -> {new} in schematic, netlist and BOM", "edit": edit, "check": check, "parts": (ref,), "key": ref,
+            "notes": ("the board is left out: another footprint cannot be placed without laying the board out again",)}
 
 
 def _populated(bench) -> list:
@@ -1242,8 +1534,18 @@ def _dnp(bench, ref):
         saw(copy, str(d))
         if [(x[0], x[1]) for x in d] != [(ref, "property:dnp")] or diff_pins(bench.facts, now):
             return Witness("invalid", f"KiCad's netlist export shows {d[:3]}")
-        return first(check_roles(copy, derived(copy, "schematic", "board"), ("schematic",)),
-                     Witness("valid", "KiCad's XML netlist export differs in the DNP flag of this part only"))
+        return lazily(lambda: design_roles(copy, ref=ref), lambda: board_dnp(copy), lambda: fresh(copy),
+                      lambda: Witness("valid", "KiCad's XML netlist export differs in the DNP flag of this part only"))
+
+    def board_dnp(copy):
+        if not bench.has("board"):
+            return None
+        fps = footprints(Doc(bench.base.read("board")))
+        was = _attr(fps[ref])[1:] if ref in fps else ["dnp"]
+        gone, came = board_delta(copy)
+        head = f"/footprint[{ref}]/attr"
+        ok = not gone and not came if "dnp" in was else came == [f"{head} {' '.join([*was, 'dnp'])}"] and gone == ([f"{head} {' '.join(was)}"] if was else [])
+        return None if ok else Witness("invalid", f"the board differs in {gone[:2]} -> {came[:2]}, claimed the DNP attribute of {ref}")
     return {"text": f"{ref} marked do-not-populate in every artifact", "edit": edit, "check": check, "parts": (ref,)}
 
 
@@ -1265,7 +1567,8 @@ def _rating(bench, ref):
         copy.propagate()
 
     def check(copy):
-        return first(check_roles(copy, derived(copy, "schematic", "board"), ("schematic",)), check_fields(copy, {(ref, "field:" + name): new}))
+        return lazily(lambda: design_roles(copy), lambda: board_changed(copy, {(ref, name): new}), lambda: fresh(copy),
+                      lambda: check_fields(copy, {(ref, "field:" + name): new}))
     return {"text": f"{ref} {name} {old} -> {new} in every artifact", "edit": edit, "check": check, "parts": (ref,)}
 
 
@@ -1278,7 +1581,7 @@ def _items(bench, heads) -> list:
     """[(sheet path relative to the copy, index in the sheet, text)] of items that can be edited one by one."""
     out = []
     for p in bench.base.sheets():
-        rel = os.path.relpath(p, bench.base_dir)
+        rel = os.path.relpath(p, bench.base_dir).replace(os.sep, "/")
         for i, n in enumerate(Doc(read_input(p)).root.children()):
             if n.head in heads:
                 out.append((rel, i, n.value(1)))
@@ -1289,30 +1592,43 @@ def _power(bench) -> list:
     """Placed power symbols (their value is the net name)."""
     out = []
     for p in bench.base.sheets():
-        rel = os.path.relpath(p, bench.base_dir)
+        rel = os.path.relpath(p, bench.base_dir).replace(os.sep, "/")
         for i, n in enumerate(Doc(read_input(p)).root.children()):
             if n.head == "symbol" and (prop(n, "Reference") or n).__class__ is Atom and prop(n, "Reference").text.startswith("#PWR"):
                 out.append((rel, i, prop(n, "Value").text))
     return out
 
 
-def _sheet_edit(rel, fn):
+def follow(copy: Copy, *, copper: bool = False) -> None:
+    """Carry an edited schematic into everything derived from it. Where the board would have to be laid out again it is left
+    out, unless the point is (``copper``) that the pads follow and the copper does not."""
+    now = copy.read_facts()
+    why = layout_again(copy, now)
+    if copper and not why:
+        raise Invalid("no copper on the nets concerned, so nothing would be left as it was")
+    if why and not copper:
+        copy.left_out = why
+        copy.propagate(SCHEMATIC_DERIVED)
+        return
+    sync_board_nets(copy)
+    copy.propagate()
+
+
+def _sheet_edit(rel, fn, *, copper=False):
     def edit(copy):
         path = os.path.join(copy.root, rel)
         doc = Doc(read_input(path))
         fn(doc, doc.root.children())
         copy.write_file(path, doc.data())
-        sync_board_nets(copy)
-        copy.propagate()
+        follow(copy, copper=copper)
     return edit
 
 
-def _connectivity(bench, rel, i, what, fn, key):
+def _connectivity(bench, rel, i, what, fn, key, *, copper=False):
     """A mutation whose claim is: connectivity of at least one pin changed and no part or field did."""
     def check(copy):
-        bad = check_roles(copy, derived(copy, "schematic", "board"), ("schematic",))
-        if bad:
-            return bad
+        if not copy.changed_roles():
+            return Witness("equivalent", "no file changed")
         now = copy.read_facts()
         pins, fields = diff_pins(bench.facts, now), diff_fields(bench.facts, now)
         if fields:
@@ -1320,17 +1636,18 @@ def _connectivity(bench, rel, i, what, fn, key):
         if not pins:
             return Witness("equivalent", "KiCad's netlist export shows the same connectivity (net names may differ)")
         new, old = now.pin_net(), bench.facts.pin_net()
-        went = [p for p in pins if new.get(p) != old.get(p)] or pins
+        went = moved_pins(bench.facts, now)
         copy.touched = tuple(sorted({r for r, _ in went}))
         saw(copy, "; ".join(f"{r}.{n}: {old.get((r, n))} -> {new.get((r, n))}" for r, n in went[:6]))
-        if bench.has("board"):
-            w = pads_agree(copy, now)
-            if w:
-                return w
-        return Witness("valid", f"KiCad's XML netlist export shows changed connectivity of {len(went)} pin(s) and no other difference")
-
-    notes = ("pad nets on the board follow the schematic; tracks, vias and zones keep the net they had",) if bench.has("board") else ()
-    return {"text": what, "edit": _sheet_edit(rel, fn), "check": check, "key": key, "notes": notes}
+        if bool(copy.left_out) != bool(layout_again(copy, now) and not copper):
+            return Witness("invalid", "whether the board is part of this mutant does not agree with the copper on it")
+        if copper and not layout_again(copy, now):
+            return Witness("equivalent", "no copper on the nets concerned")
+        on_board = bench.has("board") and any(r in footprints(Doc(bench.base.read("board"))) for r, _ in went)
+        return lazily(lambda: design_roles(copy, required=("board",) if on_board else ()), lambda: None if copy.left_out else pads_follow(copy, now),
+                      lambda: fresh(copy), lambda: Witness("valid", f"KiCad's XML netlist export shows changed connectivity of {len(went)} "
+                                                           "pin(s) and no other difference" + ("; pads follow, copper does not" if copper else "")))
+    return {"text": what, "edit": _sheet_edit(rel, fn, copper=copper), "check": check, "key": key}
 
 
 def pads_agree(copy: Copy, now: Facts) -> Witness | None:
@@ -1353,7 +1670,7 @@ def _label_targets(bench):
 @operator("label_deleted", "design", "connection removed", "connectivity", "schematic kicad", _label_targets)
 def _label_deleted(bench, t):
     rel, i, text = t
-    return _connectivity(bench, rel, i, f"one label {text!r} deleted from the schematic", lambda d, c: d.delete(c[i]), f"{text}-{i}")
+    return _connectivity(bench, rel, i, f"one label {text!r} deleted from the schematic", lambda d, c: d.delete(c[i]), f"{rel}:{text}-{i}")
 
 
 @operator("label_renamed", "design", "connected to the wrong net", "connectivity", "schematic kicad", lambda b: [
@@ -1361,19 +1678,39 @@ def _label_deleted(bench, t):
 def _label_renamed(bench, t):
     rel, i, text, other = t
     return _connectivity(bench, rel, i, f"one label {text!r} changed to {other!r}", lambda d, c: d.set_text(c[i].atom(1), other),
-                         f"{text}-{i}-to-{other}")
+                         f"{rel}:{text}-{i}-to-{other}")
 
 
 @operator("power_symbol_deleted", "design", "connection removed", "connectivity", "schematic kicad", _power)
 def _power_deleted(bench, t):
     rel, i, text = t
-    return _connectivity(bench, rel, i, f"one power symbol {text!r} deleted from the schematic", lambda d, c: d.delete(c[i]), f"{text}-{i}")
+    return _connectivity(bench, rel, i, f"one power symbol {text!r} deleted from the schematic", lambda d, c: d.delete(c[i]), f"{rel}:{text}-{i}")
 
 
 @operator("wire_deleted", "design", "connection removed", "connectivity", "schematic kicad", lambda b: _items(b, ("wire",)))
 def _wire_deleted(bench, t):
     rel, i, _ = t
-    return _connectivity(bench, rel, i, f"wire {i} deleted from the schematic", lambda d, c: d.delete(c[i]), f"{i}")
+    return _connectivity(bench, rel, i, f"wire {i} deleted from the schematic", lambda d, c: d.delete(c[i]), f"{rel}:{i}")
+
+
+def _copper_targets(bench) -> list:
+    """Labels and power symbols that could be deleted, and labels that could be renamed, on a board that has copper."""
+    if not copper_nets(Doc(bench.base.read("board"))):
+        return []
+    names = sorted({x[2] for x in _label_targets(bench)})
+    return [(rel, i, text, "") for rel, i, text in _label_targets(bench) + _power(bench)] + [
+        (rel, i, text, o) for rel, i, text in _label_targets(bench) for o in [x for x in names if x != text][:1]]
+
+
+@operator("copper_not_updated", "inconsistency", "copper not updated after a schematic change", "layout", "schematic board kicad",
+          _copper_targets, "board")
+def _copper_left(bench, t):
+    rel, i, text, other = t
+    what = f"label {text!r} changed to {other!r}" if other else f"label or power symbol {text!r} deleted"
+    d = _connectivity(bench, rel, i, f"one {what} in the schematic, pads updated, copper left as it was", (
+        lambda doc, c: doc.set_text(c[i].atom(1), other)) if other else (lambda doc, c: doc.delete(c[i])),
+        f"{rel}:{text}-{i}" + (f"-to-{other}" if other else ""), copper=True)
+    return {**d, "current": True, "notes": ("an engineering change that was carried into pads and exports, but not into the tracks",)}
 
 
 def turn_symbol(copy, ref):
@@ -1397,17 +1734,25 @@ def check_exchanged(copy: Copy, ref: str) -> Witness:
     return Witness("valid", "KiCad's XML netlist export shows the two pins exchanged and nothing else")
 
 
+def checked_exchange(copy: Copy, ref: str) -> Witness:
+    if not copy.changed_roles():
+        return Witness("equivalent", "no file changed")
+    now = copy.read_facts()
+    if bool(copy.left_out) != bool(layout_again(copy, now)):
+        return Witness("invalid", "whether the board is part of this mutant does not agree with the copper on it")
+    return lazily(lambda: design_roles(copy, ref=ref), lambda: None if copy.left_out else pads_follow(copy, now), lambda: fresh(copy),
+                  lambda: check_exchanged(copy, ref))
+
+
 @operator("polarity_reversed", "design", "polarised part reversed", "connectivity orientation", "schematic kicad", polarised)
 def _polarity(bench, ref):
     def edit(copy):
         turn_symbol(copy, ref)
-        sync_board_nets(copy)
-        copy.propagate()
+        follow(copy)
 
     def check(copy):
-        return first(check_roles(copy, derived(copy, "schematic", "board"), ("schematic",)), check_exchanged(copy, ref))
-    return {"text": f"{ref} (polarised) connected the other way round in every artifact", "edit": edit, "check": check, "parts": (ref,),
-            "notes": ("pad nets on the board follow the schematic; tracks keep the net they had",)}
+        return checked_exchange(copy, ref)
+    return {"text": f"{ref} (polarised) connected the other way round in every artifact", "edit": edit, "check": check, "parts": (ref,)}
 
 
 # board geometry (exports follow the board, so only checks of the geometry itself can notice)
@@ -1425,21 +1770,47 @@ def _edges(doc: Doc) -> list:
     return pts
 
 
-@operator("part_off_board", "design", "part beyond the board edge", "position geometry", "board kicad",
-          lambda b: _placed(b) if _edges(Doc(b.base.read("board"))) else [])
-def _off_board(bench, ref):
-    doc = Doc(bench.base.read("board"))
-    x = numbers(footprints(doc)[ref].child("at"))[0]
-    dx = max(p[0] for p in _edges(doc)) + 5.0 - x
+def _off_targets(copper: bool):
+    def targets(bench):
+        doc = Doc(bench.base.read("board"))
+        names, nets = {v: k for k, v in net_table(doc).items()}, set(copper_nets(doc))
+        fps = footprints(doc)
+        return [r for r in _placed(bench) if any(net_of(p, names) in nets for p in fps[r].children("pad")) == copper] if _edges(doc) else []
+    return targets
 
-    def edit(copy):
-        edit_footprint(copy, ref, lambda d, f: move(d, f, dx=dx))
-        copy.propagate(BOARD_DERIVED)
 
-    def check(copy):
-        bad = check_roles(copy, derived(copy, "board"), ("board",))
-        return first(bad, check_moved(copy, {ref: dx}))
-    return {"text": f"{ref} moved {dx:.3f} mm, beyond the board edge; board exports follow", "edit": edit, "check": check, "parts": (ref,)}
+def _off_op(name, category, defect, aspects, copper, where, note):
+    def make(bench, ref):
+        doc = Doc(bench.base.read("board"))
+        x = numbers(footprints(doc)[ref].child("at"))[0]
+        dx = max(p[0] for p in _edges(doc)) + 5.0 - x
+
+        def edit(copy):
+            edit_footprint(copy, ref, lambda d, f: move(d, f, dx=dx))
+            copy.propagate(BOARD_DERIVED)
+
+        def check(copy):
+            return lazily(lambda: check_roles(copy, derived_of_board(copy), ("board",)), lambda: only_moved(copy, ref),
+                          lambda: fresh(copy, BOARD_DERIVED), lambda: check_moved(copy, {ref: dx}))
+        return {"text": f"{ref} moved {dx:.3f} mm, beyond the board edge{note}; board exports follow", "edit": edit, "check": check, "parts": (ref,),
+                "current": True}
+    operator(name, category, defect, aspects, "board kicad", _off_targets(copper), where)(make)
+
+
+def derived_of_board(copy: Copy) -> tuple:
+    return ("board", *(r for r in BOARD_DERIVED if copy.bench.has(r)))
+
+
+def only_moved(copy: Copy, ref: str) -> Witness | None:
+    gone, came = board_delta(copy)
+    ok = len(gone) == len(came) == 1 and all(x.startswith(f"/footprint[{ref}]/at ") for x in gone + came)
+    return None if ok else Witness("invalid", f"the board differs in {gone[:2]} -> {came[:2]}, claimed the position of {ref}")
+
+
+# tracks cannot follow a part without laying the board out again, so on a routed net this is a mistake of its own
+_off_op("part_off_board", "design", "part beyond the board edge", "position geometry", False, "design", "")
+_off_op("part_off_board_routed", "inconsistency", "part beyond the board edge, copper left behind", "position geometry layout", True, "board",
+        " while its tracks stay")
 
 
 def check_moved(copy: Copy, dx: dict) -> Witness:
@@ -1456,16 +1827,12 @@ def check_moved(copy: Copy, dx: dict) -> Witness:
 
 def _segments(bench) -> list:
     doc = Doc(bench.base.read("board"))
-    return [(i, _seg_net(n)) for i, n in enumerate(doc.root.children()) if n.head == "segment"
+    names = {v: k for k, v in net_table(doc).items()}
+    return [(i, net_of(n, names)) for i, n in enumerate(doc.root.children()) if n.head == "segment"
             and numbers(n.child("start")) != numbers(n.child("end"))]
 
 
-def _seg_net(n: Node) -> str:
-    a = n.child("net").items[-1] if n.child("net") is not None else None
-    return a.text if isinstance(a, Atom) else ""
-
-
-@operator("track_deleted", "design", "copper track removed", "connectivity geometry", "board kicad", _segments)
+@operator("track_deleted", "design", "copper track removed", "connectivity geometry layout", "board kicad", _segments)
 def _track(bench, t):
     i, net = t
 
@@ -1480,8 +1847,8 @@ def _track(bench, t):
             return Witness("invalid", "the board differs in more than the deleted segment")
         if pos_change(copy) != []:
             return Witness("invalid", "part positions changed")
-        return first(check_roles(copy, derived(copy, "board"), ("board",)),
-                     Witness("valid", "the board file lacks exactly this segment and KiCad still loads it"))
+        return lazily(lambda: check_roles(copy, derived_of_board(copy), ("board",)), lambda: fresh(copy, BOARD_DERIVED),
+                      lambda: Witness("valid", "the board file lacks exactly this segment and KiCad still loads it"))
     return {"text": f"one track segment of net {net!r} deleted from the board; board exports follow", "edit": edit, "check": check,
             "key": f"{i}-{net}", "notes": ("a segment can be redundant: the witness shows that copper is missing, not that the net is open",)}
 
@@ -1491,7 +1858,7 @@ def _track(bench, t):
 def _single(role: str, edit, check, **kw) -> dict:
     """A mutation of one artifact, whose witness first requires that nothing else changed."""
     def whole(copy):
-        return first(check_roles(copy, (role,), (role,)), check(copy))
+        return lazily(lambda: check_roles(copy, (role,), (role,)), lambda: check(copy))
     return {"edit": edit, "check": whole, **kw}
 
 
@@ -1521,7 +1888,7 @@ def _stale_net(bench, t):
             return Witness("invalid", "part data changed too")
         saw(copy, f"pins affected: {pins[:4]}")
         return Witness("valid", "KiCad's XML netlist export shows changed connectivity") if pins else Witness("equivalent", "same connectivity")
-    return _single("schematic", edit, check, key=f"{text}-{i}", text=f"one label {text!r} deleted in the schematic only; nothing was exported again")
+    return _single("schematic", edit, check, key=f"{rel}:{text}-{i}", text=f"one label {text!r} deleted in the schematic only; nothing was exported again")
 
 
 def _table(bench, role) -> Table:
@@ -1719,7 +2086,7 @@ def _pad_targets(bench) -> list:
     return out
 
 
-@operator("board_pad_net", "inconsistency", "board pad on the wrong net", "connectivity freshness", "board kicad", _pad_targets, "board")
+@operator("board_pad_net", "inconsistency", "board pad on the wrong net", "connectivity layout freshness", "board kicad", _pad_targets, "board")
 def _pad_net(bench, t):
     ref, num, new = t
 
@@ -1729,17 +2096,17 @@ def _pad_net(bench, t):
         saw(copy, str([(k[0], k[1], x, y) for k, x, y in d][:2]))
         ok = len(d) == 1 and d[0][0][:2] == (ref[:6], num[:4]) and d[0][2] == new[:14].strip()
         return Witness("valid" if ok else "invalid", "KiCad's IPC-D-356 export shows exactly this pad on the other net" if ok else f"IPC-D-356 shows {d[:2]}")
-    return _single("board", lambda c: c.edit_board(lambda d: set_net(d, _pads(footprints(d)[ref])[num], new)), check, key=f"{ref}.{num}",
+    return _single("board", lambda c: c.edit_board(lambda d: set_net(d, _pads(footprints(d)[ref])[num], new, net_table(d))), check, key=f"{ref}.{num}",
                    parts=(ref,), text=f"board pad {ref}.{num} put on net {new!r} on the board only")
 
 
-@operator("board_part_moved", "inconsistency", "board changed after export", "freshness position geometry", "board kicad", _placed, "board")
+@operator("board_part_moved", "inconsistency", "board changed after export", "freshness position geometry layout", "board kicad", _placed, "board")
 def _moved(bench, ref):
     return _single("board", lambda c: edit_footprint(c, ref, lambda d, f: move(d, f, dx=2.0)), lambda c: check_moved(c, {ref: 2.0}),
                    parts=(ref,), text=f"{ref} moved by 2 mm on the board; nothing was exported again")
 
 
-@operator("board_part_rotated", "inconsistency", "board changed after export", "freshness orientation geometry", "board kicad", _placed, "board")
+@operator("board_part_rotated", "inconsistency", "board changed after export", "freshness orientation geometry layout", "board kicad", _placed, "board")
 def _rotated(bench, ref):
     def check(copy):
         d = pos_change(copy) or []
@@ -1961,7 +2328,8 @@ def _spelling(bench, ref):
     def check(copy):
         if plain_number(old) != plain_number(new):
             return Witness("invalid", f"{old} and {new} are different numbers")
-        return first(check_roles(copy, derived(copy, "schematic", "board"), ("schematic",)), check_fields(copy, {(ref, "value"): new}))
+        return lazily(lambda: design_roles(copy, ref=ref), lambda: board_changed(copy, {(ref, "Value"): new}), lambda: fresh(copy),
+                      lambda: check_fields(copy, {(ref, "value"): new}))
     return {"text": f"{ref} value written {new} instead of {old} in every artifact", "edit": edit, "check": check, "parts": (ref,)}
 
 
@@ -1991,18 +2359,14 @@ def _net_renamed(bench, name):
         saw(copy, f"{gone} -> {came}")
         if not gone:
             return Witness("equivalent", "no net name changed")
-        return first(check_roles(copy, derived(copy, "schematic", "board"), ("schematic",)), Witness(
+        return lazily(lambda: design_roles(copy), lambda: pads_follow(copy, now), lambda: fresh(copy), lambda: Witness(
             "valid", "KiCad's XML netlist export shows the same connectivity under another net name"))
     return {"text": f"net {name} renamed to {new} in every artifact", "edit": edit, "check": check}
 
 
 def _symmetric(bench) -> list:
     """Resistors whose two nets carry no copper yet, so exchanging the pins changes nothing physical."""
-    nets = set()
-    if bench.has("board"):
-        doc = Doc(bench.base.read("board"))
-        names = {n.value(1): n.value(2) for n in doc.root.children("net") if len(n.items) == 3}
-        nets = {names.get(_seg_net(n), _seg_net(n)) for n in doc.root.children() if n.head in ("segment", "arc", "via", "zone")}
+    nets = set(copper_nets(Doc(bench.base.read("board")))) if bench.has("board") else set()
     pn = bench.facts.pin_net()
     return [r for r in rlc(bench) if r.startswith("R") and not ({pn.get(p) for p in pn if p[0] == r} & nets)
             and len([p for p in pn if p[0] == r]) == 2]
@@ -2016,7 +2380,7 @@ def _r_pins(bench, ref):
         copy.propagate()
 
     def check(copy):
-        return first(check_roles(copy, derived(copy, "schematic", "board"), ("schematic",)), check_exchanged(copy, ref))
+        return checked_exchange(copy, ref)
     return {"text": f"pins of resistor {ref} exchanged in every artifact", "edit": edit, "check": check, "parts": (ref,),
             "notes": ("electrically the same; a pin-specific specification will object",)}
 
@@ -2216,10 +2580,16 @@ def _spec_follows(bench, ref):
         d = yaml_leaf_diff(copy.base_file(copy.path("spec")), copy.read("spec"))
         if [(p, b) for p, _, b in d] != [(("parts", ref, "value"), new)]:
             return Witness("invalid", f"specification entries that differ: {d[:3]}")
-        return first(check_roles(copy, derived(copy, "schematic", "board", "spec", "intent"), ("schematic", "spec")),
-                     check_fields(copy, {(ref, "value"): new}))
+        return lazily(lambda: design_roles(copy, "spec", "intent", ref=ref, required=("spec",)), lambda: intent_agrees(copy),
+                      lambda: board_changed(copy, {(ref, "Value"): new}), lambda: fresh(copy), lambda: check_fields(copy, {(ref, "value"): new}))
+
+    def intent_agrees(copy):
+        p = copy.project.intent_path
+        d = yaml_leaf_diff(copy.base_file(p), read_input(p)) if p else []
+        bad = [x for x in d if x[0][-1] != "expect_value" or ref not in x[0] or x[1:] != (old, new)]
+        return Witness("invalid", f"intent entries that differ: {bad[:3]}") if bad else None
     return {"text": f"{ref} value {old} -> {new} in every artifact, and the specification agrees", "edit": edit, "check": check, "parts": (ref,),
-            "based_on": base}
+            "based_on": base, "current": True}
 
 
 @operator("evidence_old_revision", "infrastructure", "evidence of an earlier design revision", "evidence freshness", "",
@@ -2372,7 +2742,7 @@ def _stream(seed: int, name: str) -> Rng:
 
 
 def plan(bench: Bench, *, seed: int = 0, cap: int = 4, categories=None, operators=None) -> Plan:
-    out = Plan(bench)
+    out, ids = Plan(bench), set()
     problems = bench.prime()
     out.recipes = {**bench.how, **problems}
     for op in OPERATORS:
@@ -2404,20 +2774,25 @@ def plan(bench: Bench, *, seed: int = 0, cap: int = 4, categories=None, operator
         out.sampled.append({"operator": op.name, "made": len(picked), "targets": len(targets)})
         for t in picked:
             try:
-                out.mutations.append(op.build(bench, t))
+                m = op.build(bench, t)
+                if m.id in ids:
+                    raise Invalid("the same change as another target")
+                ids.add(m.id)
+                out.mutations.append(m)
             except (Invalid, Unavailable, ValueError) as e:
                 out.inapplicable.append({"operator": op.name, "reason": f"{t}: {e}"[:300]})
-    ids = [m.id for m in out.mutations]
-    if len(set(ids)) != len(ids):
-        raise RuntimeError(f"two mutations share an id: {sorted(i for i in ids if ids.count(i) > 1)[:3]}")
     return out
 
 
 def generate(project: Project, *, workdir: str, seed: int = 0, cap: int = 4, categories=None, operators=None, tools=None,
-             timeout: float = 120.0) -> Plan:
+             timeout: float = 120.0, skip=(), cancel: threading.Event | None = None) -> Plan:
     """The mutations of ``project``. ``workdir`` is a scratch directory the caller owns; ``cap`` limits the targets per
     operator (0: no limit), chosen by ``seed``. ``tools`` maps external tool names to the executables in use."""
-    bench = Bench(project, workdir, timeout=timeout)
+    bench = Bench(project, workdir, timeout=timeout, skip=skip, cancel=cancel)
     bench.tools = dict(tools or {})
     bench.tools.setdefault("kicad-cli", bench.exe)
-    return plan(bench, seed=seed, cap=cap, categories=categories, operators=operators)
+    try:
+        return plan(bench, seed=seed, cap=cap, categories=categories, operators=operators)
+    except Interrupted as e:      # nothing has been judged yet, so there is nothing to report but this
+        raise LoadError(f"the unmutated project could not be read before the first mutant: {e}; raise --timeout or try again when the "
+                        "machine is less busy") from e
