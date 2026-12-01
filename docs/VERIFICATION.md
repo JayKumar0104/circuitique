@@ -1,0 +1,108 @@
+# Requirement verification
+
+`check` compares connectivity. `verify` answers a wider question: which of the requirements I wrote down does the actual design meet, and which of them has nothing really evaluated? It runs several engines, some of them external programs, and keeps their answers apart.
+
+## Files
+
+A project is described by two YAML files. `project.yaml` names the actual design files:
+
+```yaml
+circuitique_project: 1
+name: rc_filter
+intent: requirements.yaml
+artifacts:
+  spec: spec.yaml            # connectivity specification (see METHODOLOGY.md)
+  schematic: rc.kicad_sch
+  netlist: rc.net
+  board: rc.kicad_pcb
+  bom: fab/bom.csv
+  kicad_pos: fab/pos.csv     # KiCad's position export
+  placement: fab/assembly.csv   # the file the assembler receives
+  gerbers: fab/gerbers       # directory; add drill: if the drill files are elsewhere
+  ipc356: fab/board.ipc
+```
+
+`requirements.yaml` states what the design should do. Like the specification, it has to be written without reading the design, otherwise it repeats whatever mistakes the design contains.
+
+```yaml
+circuitique_intent: 1
+source: design notes, section 2
+models:
+  J*: {expect_symbol: "Connector_Generic:*", open: true}
+scenarios:
+  bode:
+    ground: J1.2
+    sources: {VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 0 V, ac: 1 V}}
+    analysis: {type: ac, start: 10 Hz, stop: 100 kHz, points_per_decade: 50}
+requirements:
+  - {id: S1, kind: structure.netlist, text: connections and values}
+  - {id: F1, kind: sim.ac_cutoff, scenario: bode, at: R1.2, reference_frequency: 10 Hz,
+     direction: low_pass, min: 150 Hz, max: 170 Hz, text: "cutoff 1/(2 pi 10k 100n) = 159 Hz"}
+```
+
+```sh
+circuitique engines                                   # what can be evaluated on this machine
+circuitique verify project.yaml --json r.json --html r.html
+circuitique status project.yaml r.json                # is that report still about these files?
+```
+
+Exit status of `verify`: 0 all requirements pass, 1 at least one fails, 2 input error, 3 nothing fails but something was not verified.
+
+## Verdicts
+
+| Verdict | Meaning |
+|---|---|
+| pass | the engine ran to completion on the current files and the requirement holds |
+| fail | it was evaluated and does not hold |
+| indeterminate | it was evaluated, but the result doesn't decide it (too close to the limit for the numerical uncertainty, a model outside its stated range, a rule switched off in the project) |
+| not verified | nothing evaluated it: the tool is missing, an input is missing, a part has no model, the output was incomplete |
+| not applicable | the requirement doesn't apply |
+
+Engine status, verdict and evidence validity are separate fields in the report. An engine exiting with 0 isn't a pass: the runner downgrades any pass whose job didn't complete or whose evidence isn't valid, and withdraws passes that rest on an exported file (netlist, BOM, placement, fabrication set) found not to match its source.
+
+## Engines and requirement kinds
+
+| Engine | Kinds | Needs |
+|---|---|---|
+| structural | `structure.netlist`, `structure.board` | nothing |
+| kicad | `erc.clean`, `drc.clean`, `drc.connected`, `drc.parity`, `artifact.netlist_current`, `artifact.bom_current`, `artifact.placement_current`, `artifact.fabrication_current` | KiCad (`kicad-cli`) |
+| ngspice | `sim.voltage`, `sim.current`, `sim.power`, `sim.ac_gain`, `sim.ac_cutoff`, `sim.tran_value`, `sim.tran_bounds`, `sim.settling_time`, `sim.overshoot`, `sim.dc_sweep_bounds`, `rating.voltage`, `rating.power`, `rating.current`, `sim.deck_matches_kicad` | ngspice |
+| manufacturing | `mfg.bom_consistency`, `mfg.bom_intent`, `mfg.placement_rows`, `mfg.placement_position`, `mfg.orientation`, `mfg.edge`, `mfg.board_size`, `mfg.keepout`, `mfg.fab_files` | nothing |
+| statistics | `stat.violation_rate`, `stat.corners`, `fault.response`, `fault.coverage` | ngspice, and spicefault for sampling |
+
+The two examples use most of them; [`examples/sensor_frontend/requirements.yaml`](../examples/sensor_frontend/requirements.yaml) is the best reference for how each kind is written. Unknown or misspelled parameters are errors.
+
+### KiCad
+
+ERC, DRC and parity are KiCad's. A finding fails the requirement unless the requirement waives it with a reason (`waive: [{type, match, reason}]`). An exclusion or an ignored rule in the KiCad project is not a waiver: exclusions still count, and a rule that was switched off makes a clean result indeterminate. The `artifact.*` kinds export again and compare, with the same export options stated in the requirement.
+
+### Simulation
+
+The circuit that is simulated comes from the netlist, never from the specification. Resistors, capacitors and inductors from KiCad's `Device` library are taken with their actual values. Every other part needs a binding in `models`, and the binding applies only if the actual part is the one it expects:
+
+```yaml
+models:
+  U1:
+    expect_value: MCP6001-OT
+    include: models/opamp.lib
+    subckt: GENERIC_OPAMP
+    pins: ["3", "4", "5", "2", "1"]     # actual pin numbers in the order of the model's ports
+    source: behavioural model, not a vendor model
+    fidelity: single pole, no slew limit
+    valid_range: {voltage: [{between: ["5", "2"], min: 1.8 V, max: 6 V}]}
+    assumes: [E1]                       # requirements this model is simply given the answer to
+```
+
+A part without a matching binding makes every requirement of the scenario not verified. A model outside its `valid_range` gives an indeterminate result, and so does a pass of a requirement the model `assumes`. Each analysis is run a second time with a finer step to estimate the numerical error, and a value closer to its limit than that error is indeterminate. Pin order in a binding can't be checked by the tool, so it has to come from the data sheet.
+
+Scenarios state the ground pin, sources, loads and one analysis (`op`, `ac`, `tran` or `dc`). Anchors are pins (`J1.2`) of the actual design.
+
+Ratings compare a simulated stress with data you supply: an entry in `components` with its source, or a field of the actual part (`rating_from: field`). Without that data the requirement isn't verified.
+
+### Manufacturing
+
+Coordinates mean nothing without a convention, so `manufacturing.placement` has to state the origin, axis direction, units, rotation sense and which point of the part is meant. Through-hole connectors are the usual trap: KiCad's position file gives the anchor (pin 1 for most headers), while assemblers normally want the body centre. Overhang, orientation and keep-outs are checked against what the requirement file states. None of this shows that a board can be assembled or that a connector is mechanically supported.
+
+## Evidence
+
+Each engine's results carry an identity: hashes of every file it read, of the files those were exported from, of the requirement, project and model files, the engine version, its configuration and Circuitique's own code. `status` compares that with the files as they are now. Any difference makes the evidence stale; nothing is reused because a change looks local.
