@@ -81,7 +81,7 @@ def _limit(v, unit="") -> str:
     return show(float(v), unit) if _num(v) is not None else ", ".join(map(str, v)) if isinstance(v, list) else json.dumps(v) if isinstance(v, dict) else str(v)
 
 
-def limit_bar(value, lo, hi) -> str:
+def limit_bar(value, lo, hi, decided: bool = True) -> str:
     """Where a value lies relative to its limits. The numbers are printed beside it; this is never the only carrier."""
     if value is None or (lo is None and hi is None):
         return ""
@@ -98,8 +98,8 @@ def limit_bar(value, lo, hi) -> str:
     inside = (lo is None or value >= lo) and (hi is None or value <= hi)
     m = x(value)
     mark = (f'<path class="lb-off" d="M4 8l7 -4v8z"/>' if value < a else f'<path class="lb-off" d="M156 8l-7 -4v8z"/>' if value > b else
-            f'<circle class="lb-in" cx="{m}" cy="8" r="4"/>' if inside else f'<path class="lb-off" d="M{m} 3l5 5l-5 5l-5 -5z"/>')
-    return (f'<svg class="limitbar" viewBox="0 0 160 16" role="img" aria-label="{"inside" if inside else "outside"} the limits">'
+            f'<circle class="{"lb-in" if decided else "lb-open"}" cx="{m}" cy="8" r="4"/>' if inside else f'<path class="lb-off" d="M{m} 3l5 5l-5 5l-5 -5z"/>')
+    return (f'<svg class="limitbar" viewBox="0 0 160 16" role="img" aria-label="{"inside" if inside else "outside"} the limits{"" if decided else ", but the requirement is not decided by it"}">'
             f'<rect class="lb-track" x="4" y="6" width="152" height="4"/><rect class="lb-ok" x="{x0}" y="6" width="{round(max(x1 - x0, 1), 1)}" height="4"/>{ticks}{mark}</svg>')
 
 
@@ -113,7 +113,8 @@ def _measured(r: dict) -> str:
             aside.append(text)
             continue
         out.append(f'<div class="meas">{text}' + (f' <span class="dim">{esc(m["detail"])}</span>' if m.get("detail") else "")
-                   + limit_bar(_num(m.get("value")), _quantity(limits.get("min"), unit), _quantity(limits.get("max"), unit)) + "</div>")
+                   + limit_bar(_num(m.get("value")), _quantity(limits.get("min"), unit), _quantity(limits.get("max"), unit),
+                               r.get("verdict") in ("pass", "fail")) + "</div>")
     unit = ms[0].get("unit") or "" if ms else ""
     if limits:
         out.append('<div class="lims">limits ' + ", ".join(f'{esc(k)}&nbsp;<span class="num">{esc(_limit(v, unit if k in ("min", "max") else ""))}</span>'
@@ -504,6 +505,9 @@ def render(report: dict, coverage: dict | None = None) -> str:
     """The whole report as one HTML page."""
     css, js = _static("report.css"), _static("charts.js") + "\ncircuitiqueCharts(document);\n"
     secs = sections(report, coverage)
+    if coverage and (coverage.get("snapshot") != report.get("snapshot") or coverage.get("code") != report.get("code")):
+        note = '<ul class="warns"><li>this coverage campaign was made on other files, or with another version of Circuitique, than the verification report.</li></ul>'
+        secs = [(i, t, note + h if i == "coverage" else h) for i, t, h in secs]
     csp = f"default-src 'none'; style-src {_csp_hash(css)}; script-src {_csp_hash(js)}; base-uri 'none'; form-action 'none'"
     name = (report.get("project") or {}).get("name")
     nav = "".join(f'<a href="#{i}">{esc(t)}</a>' for i, t, _ in secs)

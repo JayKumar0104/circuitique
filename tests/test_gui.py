@@ -14,7 +14,7 @@ from circuitique.netlist import load_netlist
 from circuitique.verify.engines.base import Engine
 from circuitique.verify.engines.structural import StructuralEngine
 from circuitique.verify.gui import kinds, spec_tools
-from circuitique.verify.gui.server import MAX_BODY, STATIC, App, Server, requirements_csv
+from circuitique.verify.gui.server import MAX_BODY, STATIC, App, Refused, Server, requirements_csv
 from circuitique.verify.model import Capability, EngineResult, RequirementResult, Status, Validity, Verdict
 from circuitique.verify.registry import all_engines
 from helpers import make_net
@@ -646,3 +646,53 @@ def test_command_line_arguments():
     assert (a.path, a.port, a.no_browser) == ("x", 8080, True)
     with pytest.raises(SystemExit):
         p.parse_args(["gui", "--port", "70000"])
+
+
+# ---- found by review
+
+EMPTY = "circuitique_intent: 1\nrequirements: []\n"
+
+
+def two_projects(tmp_path):
+    for n in ("a", "b"):
+        (tmp_path / f"{n}.yaml").write_text(f"circuitique_project: 1\nname: {n}\nintent: {n}_req.yaml\nartifacts: {{}}\n")
+        (tmp_path / f"{n}_req.yaml").write_text(EMPTY)
+    return App(str(tmp_path / "a.yaml"))
+
+
+def test_file_changed_between_comparison_and_replacement(tmp_path):
+    app = two_projects(tmp_path)
+    r, real = app.do_read({"which": "intent"}), app._store
+
+    def slow(make=True):
+        (tmp_path / "a_req.yaml").write_text(EMPTY + "# by another program\n")
+        return real(make)
+    app._store = slow
+    with pytest.raises(Refused, match="changed on disk"):
+        app.do_save({"which": "intent", "text": EMPTY + "# in the browser\n", "etag": r["etag"]})
+    assert "another program" in (tmp_path / "a_req.yaml").read_text()
+
+
+def test_save_from_a_tab_that_shows_another_project(tmp_path):
+    app = two_projects(tmp_path)
+    r = app.do_read({"which": "intent"})
+    app.do_open({"path": "b.yaml"})
+    with pytest.raises(Refused, match="another project"):
+        app.do_save({"which": "intent", "text": EMPTY + "# for a\n", "etag": r["etag"], "project": r["project"]})
+    assert (tmp_path / "b_req.yaml").read_text() == EMPTY
+
+
+def test_intent_outside_the_directory_is_not_read(tmp_path):
+    (tmp_path / "in").mkdir()
+    (tmp_path / "secret.yaml").write_text("circuitique_intent: 1\ntitle: TOPSECRET\nrequirements: []\n")
+    (tmp_path / "in" / "p.yaml").write_text("circuitique_project: 1\nname: p\nintent: ../secret.yaml\nartifacts: {}\n")
+    app = App(str(tmp_path / "in"))
+    seen = str(app.do_state({})) + str(app.do_check({"which": "project", "text": "circuitique_project: 1\nname: p\nintent: ../secret.yaml\nartifacts: {}\n"}))
+    assert "TOPSECRET" not in seen and "outside" in seen
+
+
+def test_broken_links_do_not_stop_the_directory_listing(tmp_path):
+    two_projects(tmp_path)
+    (tmp_path / "broken.yaml").symlink_to(tmp_path / "nowhere.yaml")
+    (tmp_path / "escape.yaml").symlink_to("/etc/hosts")
+    assert {f["path"] for f in App(str(tmp_path)).do_files({})["files"]} >= {"a.yaml", "b.yaml"}

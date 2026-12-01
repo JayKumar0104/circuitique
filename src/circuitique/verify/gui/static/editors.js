@@ -14,7 +14,7 @@ class Draft {
   async reload() {
     const r = await api("read", {which: this.which});
     const start = r.exists ? r.text : {intent: "circuitique_intent: 1\nrequirements: []\n", spec: "# Specification, written independently of the design files.\n"}[this.which] || "";
-    Object.assign(this, {path: r.path, etag: r.etag, saved: r.text, exists: r.exists, lost: [], note: ""});
+    Object.assign(this, {path: r.path, etag: r.etag, project: r.project, saved: r.text, exists: r.exists, lost: [], note: ""});
     this.bar = this.bar || h("div", {class: "savebar"});
     await this.set(start, []);
   }
@@ -45,7 +45,7 @@ class Draft {
   }
   async save(anyway) {
     try {
-      const r = await api("save", {which: this.which, text: this.text, etag: this.etag, anyway});
+      const r = await api("save", {which: this.which, text: this.text, etag: this.etag, project: this.project, anyway});
       Object.assign(this, {etag: r.etag, saved: this.text, exists: true, lost: [], note: r.backup ? `Saved. The previous content is in ${r.backup}.` : "Saved."});
       this.paint(); this.onchange();
     } catch (e) {
