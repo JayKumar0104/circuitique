@@ -100,6 +100,7 @@ class Deck:
     mild: int = 0                                      # which of FINE is used
     rests: list = field(default_factory=list)          # times of a transient at which it is compared with the point it would come to rest at
     outputs: list = field(default_factory=list)        # (ref, pin, above, below): driving pins of models, and on which side of the supply they may not lie
+    unranged: list = field(default_factory=list)       # parts whose binding does not state the supply range the model was made for: no pass rests on it
     unfed: list = field(default_factory=list)          # why a pin of a model is fed by nothing but the model itself: no pass rests on it
 
     @property
@@ -530,6 +531,7 @@ def build_deck(design, project, scenario, overrides: dict | None = None, *, dnp=
     if d.simulatable:
         _check_fed(d, design)
         _outputs(d, design)
+        _check_ranges(d, design)
     d.spots = sorted({parse(r.params["frequency"], r.id, "Hz") for r in (project.intent.requirements if requirements is None else requirements)
                       if r.kind == "sim.ac_gain" and r.scenario == sc.name})
     if sc.analysis.type == "tran":
@@ -717,7 +719,7 @@ def _add_part(d, design, project, ref, overrides, probed, name, file_of, defined
     for x, y, lo, hi in b.voltages:
         if x not in have or y not in have:
             raise _Unbound(f"model binding {b.key}: valid_range names a pin the part does not have")
-        d.ranges.append((ref, x, y, lo, hi))
+        d.ranges.append((ref, x, y, lo, hi) if hi >= 0 else (ref, y, x, -hi, -lo))      # a supply is stated the other way round
 
 
 def _pin_node(d: Deck, ref: str, pin: str) -> str:
@@ -959,7 +961,8 @@ def _check_fed(d: Deck, design) -> None:
     paths of its own between all its pins, so it gives such a pin a voltage and may work on as if it were connected. A pin counts
     as fed if a DC path leads from its net to ground that does not enter a part through one of its supply or input pins; from a
     supply pin, a diode is crossed only in the direction the pin's current has, and the part's own output not at all. An input may be fed by its own part's output, or
-    by a divider inside the model (``held``) where something is connected to it."""
+    by a divider inside the model (``held``) where something is connected to it, and a pin that nothing says the purpose of by whatever
+    else is on its net. A model that leaves out a supply pin would not notice that it is open either."""
     parts = {e.ref: e for e in d.elements if e.letter == "X" and e.ref in d.terminals}
     role = {(ref, pin): _pin_role(d, design, ref, pin) for ref in parts for pin in d.terminals[ref]}
     on: dict = {}
@@ -1003,20 +1006,46 @@ def _check_fed(d: Deck, design) -> None:
                         queue.append(n)
         return False
 
+    members: dict = {}
+    for (ref, pin), raw in design.pins.items():
+        if ref not in d.dnp:
+            members.setdefault(raw, set()).add((ref, pin))
+    flows = {n for e in d.sources.values() if e.letter == "I" and (e.value or any(s.name == e.ref and s.shape for s in d.scenario.sources)) for n in e.nodes}
+    for ref in sorted(parts):
+        for pin in sorted(_pins_of(design, ref) - set(d.terminals[ref])):
+            if (ref, pin) not in design.pins or design.pins[(ref, pin)] in d.isolated:
+                if _pin_role(d, design, ref, pin) in ("feed", "return", "power"):
+                    d.unfed.append(f"{ref}.{pin} is a supply pin that is not connected, and the model of {ref} does without it")
     for (ref, pin), kind in sorted(role.items()):
         if kind == "drive":
             continue
         node, own = d.pins[(ref, pin)], parts[ref]
         others = [e for e, _ in at.get(node, ()) if e is not own]
         if kind:
-            fed = grounded(node, ref, kind)
+            fed = grounded(node, ref, kind) or (kind != "return" and node in flows)
         else:
-            fed = any(e.letter != "C" for e in others) or len(on[(ref, node)]) > 1
-        if not fed and kind in ("", "input") and others and _pin_types(design, ref, pin):
+            fed = any(e.external for e in others) or len(members.get(design.pins.get((ref, pin)), ())) > 1
+        if not fed and kind == "input" and others:
             fed = any(h and inner.get(n, n) == node for n, h in zip(own.nodes, own.held))
         if not fed:
             d.unfed.append(f"{ref}.{pin} is connected to nothing that gives it a voltage (net {d.labels.get(node, node)}); the model of {ref} "
                            "would supply it itself. If the pin is meant to be open, the binding has to say so")
+
+
+def _check_ranges(d: Deck, design) -> None:
+    """A model only answers for the supply it was made for, and only a stated range that excludes 0 V shows that the design supplies it
+    at all. Parts whose symbol and binding do not tell the supply pins are not asked for one."""
+    stated = {(r, p) for r, x, y, lo, _ in d.ranges if lo > 0 for p in (x, y)}
+    for ref in sorted({e.ref for e in d.elements if e.letter == "X" and e.ref in d.terminals}):
+        role = {p: _pin_role(d, design, ref, p) for p in d.terminals[ref]}
+        supply = sorted((p for p in role if role[p] in ("feed", "return", "power")), key=lambda p: (role[p] == "return", p))
+        bare = [p for p in supply if (ref, p) not in stated]
+        if bare:
+            a = next((p for p in bare if role[p] != "return"), None) or next((p for p in supply if role[p] != "return"), "VIN pin")
+            b = next((p for p in [*bare[::-1], *supply[::-1]] if p != a), "GND pin")
+            d.unranged.append(f"{ref}: the model's supply range is not stated for pin {' and '.join(bare)}, so it is not known whether the design supplies it as the model "
+                              "needs. State in its binding the supply range the model was made for (0 V excluded): valid_range: {voltage: "
+                              f"[{{between: [\"{a}\", \"{b}\"], min: ..., max: ...}}]}}")
 
 
 def _label(d: Deck, n: str) -> str:

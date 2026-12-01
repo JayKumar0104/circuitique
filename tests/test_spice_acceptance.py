@@ -126,7 +126,7 @@ def test_open_return_pin(tmp_path, nets, parts, models, rng):
 def test_open_return_pin_is_named(tmp_path):
     b = bench(tmp_path, OPEN_NEG[-1][1], LED, models=LEDM, rng=False, reqs=[{"kind": "sim.voltage", "at": "J1.4", "max": "5.1 V"}])
     assert "U1.2 is connected to nothing that gives it a voltage (net RET)" in b.one().reason
-    assert [f.kind for f in b.res.findings] == ["sim.unfed_pin"]
+    assert [f.kind for f in b.res.findings] == ["sim.unfed_pin", "sim.no_supply_range"]
 
 
 @needs_ngspice
@@ -197,12 +197,12 @@ def test_fed_circuits_stay_decided(tmp_path, nets, parts, models, types):
 def test_parts_that_bias_their_own_pins_stay_decided(tmp_path):
     """A timer's control pin (2/3 of the supply by its own divider) and a charge pump's flying capacitor are wired to capacitors only."""
     nets = {"VP": ["J1.1", "U1.5"], "GND": ["J1.3", "U1.2", "R1.2", "C9.2"], "CV": ["U1.3", "C9.1"], "OUT": ["U1.1", "R1.1", "J1.4"], "IN": ["J1.2", "R2.1"], "X": ["R2.2", "J1.5"]}
-    r = bench(tmp_path, nets, {"U1": U("555"), "C9": C("10nF"), "R2": R("1k")}, models={"U1": part("555", "TIMER", ["5", "2", "3", "1"])},
+    r = bench(tmp_path, nets, {"U1": U("555"), "C9": C("10nF"), "R2": R("1k")}, models={"U1": part("555", "TIMER", ["5", "2", "3", "1"], [{"between": ["5", "2"], "min": "4.5 V", "max": "16 V"}])},
               types={"U1": {**PINS, "3": ("CV", "input")}}, reqs=[{"kind": "sim.voltage", "at": "J1.4", "min": "3.2 V", "max": "3.4 V"}]).one()
     assert r.verdict is PASS and abs(value(r) - 5 * 10 / 15 * 10e3 / 10100) < 1e-3, r.reason
     (tmp_path / "p").mkdir()
     nets = {"VP": ["J1.1", "U1.5"], "GND": ["J1.3", "U1.2", "R1.2"], "C+": ["U1.3", "C9.1"], "C-": ["U1.4", "C9.2"], "OUT": ["U1.1", "R1.1", "J1.4"], "IN": ["J1.2", "R2.1"], "X": ["R2.2", "J1.5"]}
-    r = bench(tmp_path / "p", nets, {"U1": U("PMP"), "C9": C("10nF"), "R2": R("1k")}, models={"U1": part("PMP", "PUMP", ["5", "2", "3", "4", "1"])},
+    r = bench(tmp_path / "p", nets, {"U1": U("PMP"), "C9": C("10nF"), "R2": R("1k")}, models={"U1": part("PMP", "PUMP", ["5", "2", "3", "4", "1"], [*RANGE["voltage"], {"between": ["1", "2"], "min": "0 V", "max": "12 V"}])},
               types={"U1": {**PINS, "3": ("C1+", "passive"), "4": ("C1-", "passive")}}, reqs=[{"kind": "sim.voltage", "at": "J1.4", "min": "9.8 V", "max": "10 V"}]).one()
     assert r.verdict is PASS and abs(value(r) - 10 * 10e3 / 10100) < 1e-3, r.reason
 
@@ -311,23 +311,23 @@ def test_zero_by_the_kind_of_analysis(tmp_path):
 # ---- 5: an output outside the supply
 
 @needs_ngspice
-@pytest.mark.parametrize("dc,an,want", [("1 V", ACA, IND), ("1 V", OPA, IND), ("20 mV", ACA, PASS), ("20 mV", OPA, PASS)])
+@pytest.mark.parametrize("dc,an,want", [("0.5 V", ACA, IND), ("0.5 V", OPA, IND), ("20 mV", ACA, PASS), ("20 mV", OPA, PASS)])
 def test_output_outside_the_supply(tmp_path, dc, an, want):
-    # gain 100, no rails in the model: 1 V in would need 100 V out of a 5 V part; 20 mV gives 2 V
+    # gain 100, no rails in the model: 0.5 V in would need 50 V out of a 5 V part; 20 mV gives 2 V
     nets = {"VP": ["J1.1", "U1.5"], "GND": ["J1.3", "U1.2", "R1.2"], "IN": ["J1.2", "U1.3"], "FB": ["R1.1", "R2.1", "U1.4"], "OUT": ["R2.2", "U1.1", "J1.4"]}
     req = {"kind": "sim.ac_gain", "at": "J1.4", "input": "VS", "frequency": "1 kHz", "unit": "dB", "min": "39 dB", "max": "41 dB"} if an is ACA else \
         {"kind": "sim.voltage", "at": "J1.4", "min": "1.9 V", "max": "101 V"}
     r = bench(tmp_path, nets, {"R1": R("1k"), "R2": R("99k")}, sub="IDEAL", an=an, src={"dc": dc, "ac": "1 V"}, reqs=[req]).one()
     assert r.verdict is want, r.reason
     if want is IND:
-        assert "its output pin 1 lies 9" in r.reason and "above its supply" in r.reason
+        assert "its output pin 1 lies 4" in r.reason and "state a range for pin 1" in r.reason and "above its supply" in r.reason
 
 
 @needs_ngspice
 def test_an_integrator_without_dc_feedback_that_runs_into_nowhere(tmp_path):
-    # 10 mV at DC with an open loop gain of 1e5: -1000 V at the output; the gain of 1/(2 pi f R C) = 1 at 1 kHz is computed there
+    # 0.2 mV at DC with an open loop gain of 1e5: -20 V at the output; the gain of 1/(2 pi f R C) = 1 at 1 kHz is computed there
     nets = {"VP": ["J1.1", "U1.5"], "GND": ["J1.3", "U1.2", "U1.3", "R9.2"], "IN": ["J1.2", "R1.1"], "FB": ["R1.2", "C1.1", "U1.4"], "OUT": ["C1.2", "U1.1", "J1.4", "R9.1"]}
-    r = bench(tmp_path, nets, {"C1": C("15.9nF"), "R9": R("10k")}, sub="IDEAL", an=ACA, src={"dc": "10 mV", "ac": "1 V"},
+    r = bench(tmp_path, nets, {"C1": C("15.9nF"), "R9": R("10k")}, sub="IDEAL", an=ACA, src={"dc": "0.2 mV", "ac": "1 V"},
               reqs=[{"kind": "sim.ac_gain", "at": "J1.4", "input": "VS", "frequency": "1 kHz", "unit": "dB", "min": "-1 dB", "max": "1 dB"}]).one()
     assert r.verdict is IND and "below its supply" in r.reason
 
@@ -466,3 +466,179 @@ def test_a_long_temporary_path_does_not_end_the_simulator(tmp_path):
     deep.mkdir(parents=True)
     plot, status, message, _ = run_text("* t\nV1 a 0 DC 1\nR1 a 0 1k\n.save v(a)\n.op\n.end\n", "op", NGSPICE, str(deep), 20)
     assert plot is not None and plot.data["v(a)"][0] == 1.0, (status, message)
+
+
+@needs_ngspice
+@pytest.mark.parametrize("vin,ok", [("0.02 V", True), ("1 V", False)])
+def test_an_untyped_amplifier_far_beyond_its_sources_is_no_operating_point(tmp_path, vin, ok):
+    """Ideal amplifier without limits, inverting gain 100 (40 dB) on +/-5 V: 20 mV rests at -2 V, 1 V would rest at -100 V."""
+    ideal = ".subckt OPA p m vp vn out\nrid p m 1e12\nrq vp vn 50k\nr1 vp vm 1k\nr2 vm vn 1k\ne1 out vm p m 1e5\n.ends\n"
+    b = Bench(tmp_path, {"J1": J(), "J2": J(), "U1": ("X", "Y", "Z"), "R1": R("1k"), "R2": R("100k")},
+              {"VP": ["J1.1", "U1.5"], "VN": ["J1.2", "U1.2"], "GND": ["J1.3", "U1.3"], "IN": ["J1.4", "R1.1"], "M": ["R1.2", "R2.1", "U1.4"], "OUT": ["R2.2", "U1.1", "J2.1"]},
+              models={"J*": {"expect_value": "Conn", "open": True}, "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "OPA", "pins": ["3", "4", "5", "2", "1"], "source": "t",
+                                                                                "valid_range": {"voltage": [{"between": ["5", "2"], "min": "4 V", "max": "12 V"}]}}},
+              scenarios={"s": {"ground": "J1.3", "stability": "assumed", "analysis": {"type": "ac", "start": "1 Hz", "stop": "1 kHz", "points_per_decade": 10},
+                               "sources": {"P": {"kind": "V", "plus": "J1.1", "minus": "J1.3", "dc": "5 V"}, "N": {"kind": "V", "plus": "J1.2", "minus": "J1.3", "dc": "-5 V"},
+                                           "S": {"kind": "V", "plus": "J1.4", "minus": "J1.3", "dc": vin, "ac": "1 V"}}}},
+              requirements=[{"kind": "sim.ac_gain", "at": "U1.1", "input": "S", "frequency": "10 Hz", "unit": "dB", "min": "39.5 dB", "max": "40.5 dB"}], files={"m.lib": ideal})
+    r = b.one()
+    assert r.verdict is (PASS if ok else IND), r.reason
+
+
+# ---- the supply range a model was made for
+
+OUTPUT = [{"kind": "sim.voltage", "at": "J1.4", "max": "5.1 V"}]
+NAMED = {"U1": {p: (n, "passive") for p, (n, _) in PINS.items()}}
+
+
+@needs_ngspice
+@pytest.mark.parametrize("rng,types,want", [
+    (None, {}, IND),                                                                # supply pins by their types
+    (None, NAMED, IND),                                                             # by their names
+    ([{"between": ["5", "2"], "min": "0 V", "max": "6 V"}], {}, IND),               # a range that 0 V is part of
+    ([{"between": ["5", "2"], "min": "-6 V", "max": "6 V"}], {}, IND),
+    ([{"between": ["5", "3"], "min": "0.5 V", "max": "6 V"}], {}, IND),             # says nothing about pin 2
+    ([{"between": ["3", "2"], "min": "0.5 V", "max": "6 V"}], {}, IND),             # says nothing about pin 5
+    (RANGE["voltage"], {}, PASS),
+    ([{"between": ["2", "5"], "min": "-6 V", "max": "-1.8 V"}], {}, PASS),          # the same, the other way round
+    ([{"between": ["2", "5"], "min": "-6 V", "max": "-5.5 V"}], {}, IND),           # 5 V is outside it
+    (None, {"U1": {p: ("", "passive") for p in PINS}}, PASS),                       # nothing tells the supply pins
+])
+def test_a_part_with_supply_pins_needs_a_range_that_excludes_zero(tmp_path, rng, types, want):
+    b = bench(tmp_path, SUPPLY, models={"U1": {**amp(False), **({"valid_range": {"voltage": rng}} if rng else {})}}, types=types, reqs=SMALL)
+    r = b.one()
+    assert r.verdict is want, r.reason
+    if want is IND and rng is None:
+        assert 'State in its binding' in r.reason and 'valid_range: {voltage: [{between: ["5", "2"], min: ..., max: ...}]}' in r.reason
+        assert [f.kind for f in b.res.findings] == ["sim.no_supply_range"]
+
+
+@needs_ngspice
+def test_without_a_supply_range_a_failure_stays_one(tmp_path):
+    assert bench(tmp_path, SUPPLY, rng=False, reqs=[{"kind": "sim.voltage", "at": "J1.4", "max": "0.9 V"}]).one().verdict is FAIL
+
+
+@needs_ngspice
+def test_statistics_need_the_supply_range_too(tmp_path):
+    from circuitique.verify.engines.base import Context
+    from circuitique.verify.spice import simulate as simmod
+    from circuitique.verify.spice.deck import netlist_flags
+    from circuitique.verify.stats import evaluate as ev
+    for rng, want in ((True, ev.OK), (False, ev.UNKNOWN)):
+        d = tmp_path / str(rng)
+        (d / "work").mkdir(parents=True)
+        b = bench(d, SUPPLY, rng=rng, reqs=SMALL)
+        run = ev.Bench(Context(b.project, design=b.design, workdir=str(d / "work"), timeout=30), simmod.find(), *netlist_flags(b.project), 1, 60)
+        reqs = b.project.intent.requirements
+        assert run.evaluate(run.deck("s", reqs), reqs)["Q1"].state == want
+
+
+@needs_ngspice
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_supply_pin_the_model_leaves_out(tmp_path, listed):
+    # the model has no port for pin 5 (V+), which is open: a follower that works without its supply
+    model = ".subckt NOVP inp inn vn out\nrid inp inn 1e9\ne1 x vn inp inn 1e5\nr1 x out 1\n.ends\n"
+    nets = {"GND": ["J1.3", "U1.2", "R1.2"], "IN": ["J1.2", "U1.3"], "OUT": ["U1.1", "U1.4", "J1.4", "R1.1"], "VP": ["J1.1", "R2.1"], "X": ["R2.2", "J1.5"]}
+    nets.update({"unconnected-(U1-V+-Pad5)": ["U1.5"]} if listed else {})
+    b = bench(tmp_path, nets, {"R2": R("1k")}, reqs=SMALL, models={"U1": part("OPA", "NOVP", ["3", "4", "2", "1"], [{"between": ["3", "2"], "min": "0.5 V", "max": "2 V"}])})
+    (b.path / "m.lib").write_text(model)
+    r = b.one()
+    assert r.verdict is IND and "U1.5 is a supply pin that is not connected" in r.reason, r.reason
+
+
+@needs_ngspice
+def test_an_input_resistance_given_by_an_expression_is_no_bias(tmp_path):
+    f = read_model(b".subckt A a b params: r=1e9\nr1 a b {r}\n.ends\n.subckt B a b\nr1 a b {2*3}\n.ends")
+    assert f.held_ports("A") == f.held_ports("B") == [False, False]
+    b = bench(tmp_path, {**SUPPLY, "IN": ["J1.2", "C9.1"], "INP": ["C9.2", "U1.3"]}, {"C9": C("1uF")}, reqs=OUTPUT)
+    (b.path / "m.lib").write_text(AMP.replace("rid inp inn 1e12\nricm inp vn 1e12", "rid inp inn {1e12}\nricm inp vn {1e12}"))
+    r = b.one()
+    assert r.verdict is IND and "U1.3 is connected to nothing" in r.reason
+
+
+# ---- zero by the kind of analysis, one element away
+
+@needs_ngspice
+@pytest.mark.parametrize("kind", ["op", "dc"])
+def test_zero_one_element_away(tmp_path, kind):
+    """R1 ends at a capacitor, R2 is parallel to an inductor: both carry nothing at DC. R3 carries 5 V / 110 ohm = 45.5 mA, L1 and R4 as well."""
+    parts = {"J1": J(), "R1": R("10"), "C1": C("1uF"), "L1": L("1mH"), "R2": R("1k"), "R3": R("100"), "R4": R("10")}
+    nets = {"IN": ["J1.1", "R1.1", "L1.1", "R2.1"], "A": ["R1.2", "C1.1"], "B": ["L1.2", "R2.2", "R4.1"], "OUT": ["R4.2", "R3.1", "J1.2"], "GND": ["C1.2", "R3.2", "J1.3"]}
+    comp = {f"R{i}": {"expect_value": parts[f"R{i}"][2], "source": "ds", "power": {"absolute_maximum": "0.3 W"}, "current": {"absolute_maximum": "60 mA"},
+                      "voltage": {"absolute_maximum": "6 V"}} for i in (1, 2, 3, 4)}
+    comp["L1"] = {"expect_value": "1mH", "source": "ds", "current": {"absolute_maximum": "60 mA"}}
+    rating = [{"id": f"{k}_R{i}", "kind": f"rating.{k}", "part": f"R{i}", "basis": "absolute_maximum"} for k in ("power", "current", "voltage") for i in (1, 2, 3, 4)]
+    extra = [{"id": "L1", "kind": "rating.current", "part": "L1", "basis": "absolute_maximum"}]
+    if kind == "op":
+        extra += [{"id": "v_R1", "kind": "sim.voltage", "at": "R1.1", "ref": "R1.2", "max": "0.1 V"}, {"id": "v_R2", "kind": "sim.voltage", "at": "R2.1", "ref": "R2.2", "max": "0.1 V"},
+                  {"id": "v_R4", "kind": "sim.voltage", "at": "R4.1", "ref": "R4.2", "max": "0.5 V"}, {"id": "i_R1", "kind": "sim.current", "through": "R1", "max": "1 mA"},
+                  {"id": "i_R2", "kind": "sim.current", "through": "R2", "max": "1 mA"}, {"id": "p_R2", "kind": "sim.power", "part": "R2", "max": "1 mW"}]
+    else:
+        extra += [{"id": "v_R1", "kind": "sim.dc_sweep_bounds", "from": "0 V", "to": "5 V", "at": "R1.1", "ref": "R1.2", "max": "0.1 V"}]
+    by = Bench(tmp_path, parts, nets, scenarios=op("5 V") if kind == "op" else source(DCA, dc="5 V"), requirements=[*rating, *extra], components=comp).run()
+    for rid, r in by.items():
+        want = IND if rid.endswith(("R1", "R2")) else PASS
+        assert r.verdict is want, (rid, r.reason)
+        assert want is PASS or "only capacitors are connected" in r.reason or "parallel to" in r.reason
+
+
+@needs_ngspice
+def test_what_is_zero_because_of_the_design_is_decided(tmp_path):
+    # an AC coupled output with a bleeder is at 0 V; a resistor above a lower limit still fails
+    nets = {"IN": ["J1.1", "C1.1"], "OUT": ["C1.2", "R1.1", "J1.2"], "GND": ["R1.2", "J1.3"]}
+    r = Bench(tmp_path, {"J1": J(), "C1": C("1uF"), "R1": R("1M")}, nets, scenarios=op(),
+              requirements=[{"kind": "sim.voltage", "at": "R1.1", "ref": "C1.1", "min": "-5.1 V", "max": "-4.9 V"}]).one()
+    assert r.verdict is PASS, r.reason
+    r = rc(tmp_path, [{"kind": "sim.current", "through": "R1", "min": "1 uA"}], op()).one()
+    assert r.verdict is FAIL, r.reason
+
+
+# ---- the current of a source against its limit
+
+@needs_ngspice
+@pytest.mark.parametrize("limit,want", [("1 uA", PASS), ("10 A", IND)])
+def test_a_small_current_is_judged_against_the_limit(tmp_path, limit, want):
+    # 5 V over 10 Gohm: 0.5 nA, against 1 uA a factor of 2000 below it, against 10 A a factor of 2e10
+    nets = {"IN": ["J1.1", "R1.1"], "GND": ["J1.3", "R1.2"]}
+    r = Bench(tmp_path, {"J1": J(), "R1": R("10G")}, nets, scenarios=op(), requirements=[{"kind": "sim.current", "through": "VIN", "max": limit}]).one()
+    assert r.verdict is want and ("practically no current flows" in r.reason) == (want is IND), r.reason
+
+
+# ---- what is no defect
+
+BARE = {"U1": {p: ("", "passive") for p in PINS}}
+
+
+@needs_ngspice
+def test_an_untyped_pin_with_something_else_on_its_net(tmp_path):
+    for name, out, want in (("connector", ["U1.1", "J1.4"], PASS), ("alone", ["U1.1"], IND)):
+        (tmp_path / name).mkdir()
+        nets = {"VP": ["J1.1", "U1.5"], "GND": ["J1.3", "U1.2", "R2.2"], "IN": ["J1.2", "U1.3", "U1.4"], "OUT": out, "X": ["R2.1", "J1.5"]}
+        b = bench(tmp_path / name, nets, {"R1": R("1k"), "R2": R("1k")}, types=BARE, reqs=[{"kind": "sim.voltage", "at": "U1.2", "ref": "U1.5", "min": "-5.1 V", "max": "-4 V"}])
+        d = deck_of(b)
+        assert any("U1.1 is connected to nothing" in w for w in d.unfed) == (want is IND), d.unfed
+
+
+@needs_ngspice
+@pytest.mark.parametrize("current,want", [("10 uA", PASS), ("0 A", IND)])
+def test_a_current_source_feeds_an_input(tmp_path, current, want):
+    # a photodiode at the inverting input, with a capacitor only as feedback (a charge amplifier)
+    nets = {"VP": ["J1.1", "U1.5"], "GND": ["J1.3", "U1.2", "U1.3"], "IN": ["J1.2", "U1.4", "C9.1"], "OUT": ["U1.1", "J1.4", "R1.1", "C9.2"], "X": ["R1.2"]}
+    b = bench(tmp_path, nets, {"C9": C("10p")}, sources={"VP": {"kind": "V", "plus": "J1.1", "minus": "J1.3", "dc": "5 V"}, "ID": {"kind": "I", "plus": "J1.3", "minus": "J1.2", "dc": current}},
+              types={"U1": {**PINS, "1": ("OUT", "bidirectional")}}, reqs=OUTPUT)
+    assert any("U1.4" in w for w in deck_of(b).unfed) == (want is IND)
+
+
+@needs_ngspice
+def test_a_supply_fed_by_a_current_loop(tmp_path):
+    # 1.1 mA into the supply net, where the amplifier's 50 kohm and 5 kohm divide: 1.1 mA * 4545 ohm = 5.0 V less what the output takes
+    nets = {"VP": ["J1.1", "U1.5", "R2.1"], "GND": ["J1.3", "U1.2", "R1.2", "R2.2"], "IN": ["J1.2", "U1.3"], "OUT": ["U1.1", "U1.4", "J1.4", "R1.1"]}
+    b = bench(tmp_path, nets, {"R2": R("5k")}, sources={"IP": {"kind": "I", "plus": "J1.1", "minus": "J1.3", "dc": "1.1 mA"}, "VS": {"kind": "V", "plus": "J1.2", "minus": "J1.3", "dc": "1 V"}}, reqs=SMALL)
+    assert b.one().verdict is PASS
+
+
+@needs_ngspice
+def test_an_output_beyond_the_supply_does_not_hide_a_failure(tmp_path):
+    nets = {"VP": ["J1.1", "U1.5"], "GND": ["J1.3", "U1.2", "R1.2"], "IN": ["J1.2", "U1.3"], "FB": ["R1.1", "R2.1", "U1.4"], "OUT": ["R2.2", "U1.1", "J1.4"]}
+    r = bench(tmp_path, nets, {"R1": R("1k"), "R2": R("99k")}, sub="IDEAL", src={"dc": "0.5 V"}, reqs=[{"kind": "sim.voltage", "at": "J1.4", "max": "5 V"}]).one()
+    assert r.verdict is FAIL

@@ -41,7 +41,7 @@ class Subckt:
     params: dict = field(default_factory=dict)
     nodes: set = field(default_factory=set)
     dc: list = field(default_factory=list)        # (node, node) pairs joined by something that conducts at DC
-    firm: list = field(default_factory=list)      # those of them that give a node a voltage: no junctions, and no resistor above FIRM_OHM
+    firm: list = field(default_factory=list)      # those of them that give a node a voltage: no junctions, and no resistor that is not known to be at most FIRM_OHM
     calls: list = field(default_factory=list)     # (subckt name, nodes)
     names: list = field(default_factory=list)     # element name of each call
     computed: list = field(default_factory=list)  # R, C, L elements whose value is an expression: read back after parsing
@@ -240,7 +240,7 @@ def _element(toks, sub: Subckt, pend_models: list, pend_calls: list, pend_v: lis
             raise ModelError(f"{toks[0]}: value must be positive")
         if k != "C":
             sub.dc.append(tuple(nd))
-            if not _SIGNED.match(rest[0]) or _number(rest[0]) <= FIRM_OHM:
+            if _SIGNED.match(rest[0]) and _number(rest[0]) <= FIRM_OHM:      # what an expression comes to is not known here
                 sub.firm.append(tuple(nd))
     elif k in "VI":
         nd = _nodes(toks, 2)

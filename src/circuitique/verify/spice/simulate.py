@@ -54,6 +54,7 @@ class Sim:
     found: list = field(default_factory=list)     # (value of a swept source or None, the evidence)
     unsure: list = field(default_factory=list)    # (time of a transient, value of a swept source, or None; why its stability could not be established)
     notes: list = field(default_factory=list)     # caveats of this run
+    beyond: list | None = None        # outputs of models that lie outside their supply (see measure.beyond_supply)
     runtime_s: float = 0.0
     log: list = field(default_factory=list)
 
