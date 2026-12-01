@@ -104,10 +104,13 @@ Some kinds need more than a limit:
 - `sim.current` judges the magnitude unless a `pin` or `sign: signed` is stated.
 - `sim.ac_cutoff` is measured against the response at `reference_frequency`, which has to be in a flat part of the passband and at most 60 dB below the source (`min_reference` lowers that).
 - `rating.voltage` of a polarised capacitor also fails on more than 0.5 V of reverse voltage (`reverse_max`).
-- `sim.tran_bounds`, `rating.*` and `sim.dc_sweep_bounds` take a window as `from` / `to`; `sim.settling_time` and `sim.overshoot` take `after` / `until`.
+- `sim.tran_bounds`, `rating.*` and `sim.dc_sweep_bounds` take a window as `from` / `to`. A sweep requirement without one can't pass, because shortening the sweep would otherwise quietly shorten the requirement.
+- `sim.settling_time` and `sim.overshoot` take `after` / `until`.
 - A fault or sample is only compared with requirements that pass nominally, and a timed fault needs an `until` unless the requirement also holds with the fault present from the start.
 
 Operating points and transient states are disturbed slightly to see whether the circuit returns to them, so an op-amp with swapped inputs isn't judged at an equilibrium it would never hold. A state is called unstable only if the disturbance grows; if stability can't be established either way, the requirements that rest on it are indeterminate. That only sees the dynamics the models contain. `stability: assumed` in a scenario switches the check off for circuits that are meant to oscillate or latch, and says so in every result. Model files are read strictly: `.include`, `.lib`, `.control` and shell access, POLY sources and LTspice extensions are refused, because ngspice would misread some of them without a word.
+
+A source has to do what the scenario says: a sine, pulse or pwl in an analysis that isn't a transient needs an explicit `dc`, a pulse has to reach its level and a sine complete a period before the end, and a `dc` value may not contradict the shape or lie outside the sweep. Otherwise the scenario's requirements aren't verified. Quantities that an analysis makes zero (capacitor current, inductor voltage at an operating point) never pass, and neither does a result with a model's output outside its supply, unless the binding states a range for that pin.
 
 Scenarios state the ground pin, sources, loads and one analysis (`op`, `ac`, `tran` or `dc`). Anchors are pins (`J1.2`) of the actual design.
 
@@ -159,7 +162,7 @@ circuitique coverage project.yaml --max-per-operator 1 --workers 2 --json covera
 
 `mutate` tests the structural comparison on in-memory copies. `coverage` goes further: it makes defects in copies of the actual files, carries design defects through every export, confirms each one with a check that doesn't use the engines being judged, and runs all engines on it. The result is a matrix of what each check detects, misses, can't evaluate or is blind to, together with false alarms on harmless changes, defects nothing detected, requirements that never failed on any defect, and facts about the design whose change nothing noticed. A check that merely stops vouching for a result is listed as withheld, not as a detection. Whether a check is in scope is decided before the run, from what it declares to examine and which files it reads, so a check that happens to react to something else is counted apart. A requirement that doesn't pass on the unmutated project can't detect anything, and the report starts by listing those. A connectivity or footprint defect can't be carried into a routed board without laying it out again, so for those the board and everything made from it are left out rather than credited. Exit status: 0 done, 3 done but some requirement didn't pass to begin with, nothing ran or the run was cancelled, 1 the project changed during the run, 2 not started.
 
-The counts depend on which operators apply to the project. They say what happened to those mutants and nothing about defects that weren't tried. A campaign takes minutes to tens of minutes; `--checkpoint` lets it be resumed.
+The counts depend on which operators apply to the project. They say what happened to those mutants and nothing about defects that weren't tried. A campaign takes minutes to tens of minutes; `--checkpoint` lets it be resumed. A checkpoint is trusted like the program's own memory, so don't use one that came with somebody else's project; the interface keeps its own and drops it when it stops.
 
 ## Interface
 
