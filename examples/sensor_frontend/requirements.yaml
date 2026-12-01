@@ -325,6 +325,8 @@ requirements:
     kind: sim.dc_sweep_bounds
     scenario: sweep
     at: J3.2
+    from: 0 V              # the range the text names: a shorter sweep does not answer the requirement
+    to: 5 V
     max: 5.10 V
   - id: E11
     text: "LED current"
@@ -357,7 +359,7 @@ requirements:
     scenario: high_line
     part: C2
     rating_from: field
-    derating: 80 %
+    derating: 78.4 %     # 80 % at the 5.10 V that E1 allows on this rail; the regulator model gives 5.00 V (80 x 5.00 / 5.10)
   - id: RV_C5
     text: "C5 used to at most 80 % of its rated voltage"
     source: "DESCRIPTION.md section 4, ratings"
@@ -365,7 +367,7 @@ requirements:
     scenario: full_scale
     part: C5
     rating_from: field
-    derating: 80 %
+    derating: 78.4 %     # 80 % at the 5.10 V that E1 allows on this rail; the regulator model gives 5.00 V (80 x 5.00 / 5.10)
   - id: RV_C3
     text: "C3 used to at most 80 % of its rated voltage"
     source: "DESCRIPTION.md section 4, ratings"
@@ -373,7 +375,7 @@ requirements:
     scenario: full_scale
     part: C3
     rating_from: field
-    derating: 80 %
+    derating: 78.4 %     # 80 % at the 5.10 V that E1 allows on this rail; the regulator model gives 5.00 V (80 x 5.00 / 5.10)
   - id: RV_C4
     text: "C4 used to at most 80 % of its rated voltage"
     source: "DESCRIPTION.md section 4, ratings"
@@ -381,7 +383,7 @@ requirements:
     scenario: full_scale
     part: C4
     rating_from: field
-    derating: 80 %
+    derating: 78.4 %     # 80 % at the 5.10 V that E1 allows on this rail; the regulator model gives 5.00 V (80 x 5.00 / 5.10)
   - id: RV_D1
     text: "D1 reverse voltage at most 80 % of its rating"
     source: "DESCRIPTION.md section 4, ratings"
