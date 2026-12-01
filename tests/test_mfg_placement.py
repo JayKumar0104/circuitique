@@ -8,7 +8,7 @@ HEAD = "Ref,Val,Package,PosX,PosY,Rot,Side\n"
 
 
 def pos(tmp, rows, brd, conv=CONV, params=None, kind="mfg.placement_position", head=HEAD, **kw):
-    text = rows if isinstance(rows, str) else head + "".join(f"{r},v,p,{x},{y},{a},{s}\n" for r, x, y, a, s in rows)
+    text = rows if isinstance(rows, str) else head + "".join(f"{r},v,X,{x},{y},{a},{s}\n" for r, x, y, a, s in rows)
     return one(tmp, kind, {"placement": conv} if conv is not None else {}, params, placement=text, board=brd, **kw)
 
 
@@ -292,3 +292,19 @@ def test_sensor_frontend_body_centres_as_tabulated(tmp_path):
     """DESCRIPTION.md section 5 tabulates J1 (4.90, 18.46), J2 (14.54, 3.50) and J3 (58.86, 19.46)."""
     rows = {x.split(",")[0]: x.split(",") for x in (SENSOR / "fab/assembly_pos.csv").read_text().replace('"TerminalBlock_Phoenix_MKDS-1,5', '"T').split("\n") if x}
     assert [(float(rows[r][3]), float(rows[r][4])) for r in ("J1", "J2", "J3")] == [(4.90, 18.46), (14.54, 3.50), (58.86, 19.46)]
+
+
+def test_rows_value_and_package(tmp_path):
+    head = HEAD + "".join(f"{r},{{v}},{{p}},{x},{y},{a},{s}\n" for r, x, y, a, s in ROWS)
+    for v, p, want in (("v", "X", "pass"), ("v", "lib:X", "pass"), ("10k", "X", "fail"), ("v", "SOT-23", "fail")):
+        r, found, _ = rows_check(tmp_path, head.format(v=v, p=p))
+        assert r["verdict"] == want, found
+
+
+@pytest.mark.parametrize("name,cell,want", [("DNP", "", "pass"), ("DNP", "DNP", "indeterminate"), ("Populate", "no", "indeterminate"), ("Feeder", "3", "pass")])
+def test_rows_other_columns(tmp_path, name, cell, want):
+    text = HEAD.strip() + f",{name}\n" + "".join(f"{r},v,X,{x},{y},{a},{s},{cell}\n" for r, x, y, a, s in ROWS)
+    r, _, _ = rows_check(tmp_path, text)
+    assert r["verdict"] == want
+    if cell == "3":
+        assert any("Feeder" in c and "not compared" in c for c in r["caveats"])

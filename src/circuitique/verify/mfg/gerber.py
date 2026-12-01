@@ -1,6 +1,6 @@
 """A strict reader for the Gerber X2 subset that PCB tools plot, and for IPC-D-356 records.
 
-It reads what the checks need (attributes, flashes, draws of the profile) and refuses what it does not interpret, instead of
+It reads what the checks need (attributes, flashes, draws, regions and the shapes of apertures) and refuses what it does not interpret, instead of
 skipping it. A file without a format, without units or without its end is incomplete, never "empty"."""
 from __future__ import annotations
 
@@ -8,8 +8,9 @@ from dataclasses import dataclass, field
 import math
 import re
 
-from .common import Incomplete, Unsupported
-from .geometry import arc_points, bbox, rotate
+from .common import Incomplete, Unreadable, Unsupported
+from .geometry import arc_points
+from .shapes import Piece, box, macro, standard, stroke
 
 _EXT = re.compile(r"%([^%]*)%", re.S)
 _FS = re.compile(r"FSLAX([1-6])([1-6])Y([1-6])([1-6])\Z")
@@ -17,6 +18,7 @@ _AD = re.compile(r"ADD([1-9][0-9]{1,8})([A-Za-z_.$][A-Za-z0-9_.$]*)(?:,(.*))?\Z"
 _WORD = re.compile(r"(?:X([-+]?[0-9]{1,12}))?(?:Y([-+]?[0-9]{1,12}))?(?:I([-+]?[0-9]{1,12}))?(?:J([-+]?[0-9]{1,12}))?D0?([123])\Z")
 _ATTR = re.compile(r"T([FAOD])([.A-Za-z_$][.A-Za-z0-9_$]*)?(?:,(.*))?\Z", re.S)
 _UNI = re.compile(r"\\u([0-9A-Fa-f]{4})")
+_NEUTRAL = ("LMN", "LR0", "LR0.0", "LS1", "LS1.0", "IPPOS", "OFA0B0", "SFA1.0B1.0", "ASAXBY", "MIA0B0", "IR0", "SFA1B1")
 MAX_BYTES = 64 * 1024 * 1024
 
 
@@ -30,6 +32,26 @@ class Flash:
     comp: str | None          # TO.C
     dark: bool
     function: str             # aperture function
+    seq: int = 0              # place in the order of drawing
+
+
+@dataclass
+class Draw:
+    points: list              # two ends, or the points of an arc
+    ap: int
+    net: str | None
+    dark: bool
+    seq: int
+    arc: bool = False
+
+
+@dataclass
+class Region:
+    contours: list
+    p: tuple | None
+    net: str | None
+    dark: bool
+    seq: int
 
 
 @dataclass
@@ -37,10 +59,9 @@ class Gerber:
     attrs: dict = field(default_factory=dict)         # file attributes, name -> text
     apertures: dict = field(default_factory=dict)     # code -> (template, [numbers], function)
     flashes: list = field(default_factory=list)
-    segments: list = field(default_factory=list)      # draws as point lists (kept for profiles only)
-    region_pads: set = field(default_factory=set)     # pads drawn as regions
-    draws: int = 0
-    regions: int = 0
+    lines: list = field(default_factory=list)         # draws
+    areas: list = field(default_factory=list)         # regions
+    shapes: dict = field(default_factory=dict)        # code -> shape, or None if the aperture is not interpreted
     clear: int = 0                                    # objects drawn in clear polarity: they erase what is below
 
     @property
@@ -49,23 +70,44 @@ class Gerber:
 
     @property
     def objects(self) -> int:
-        return len(self.flashes) + self.draws + self.regions
+        return len(self.flashes) + len(self.lines) + len(self.areas)
+
+    @property
+    def draws(self) -> int:
+        return len(self.lines)
+
+    @property
+    def regions(self) -> int:
+        return len(self.areas)
+
+    @property
+    def segments(self) -> list:
+        return [d.points for d in self.lines]
+
+    def drawn(self, o) -> list | None:
+        """Absolute shape of a flash, draw or region; None if its aperture is not interpreted. A draw with another aperture than
+        a circle is given the larger round stroke that encloses it."""
+        if isinstance(o, Flash):
+            s = self.shapes[o.ap]
+            return None if s is None else [Piece(tuple((x + o.x, y + o.y) for x, y in p.points), p.radius, p.dark) for p in s]
+        if isinstance(o, Draw):
+            s = self.shapes[o.ap]
+            r = None if s is None or not any(p.dark for p in s) else max(math.hypot(x, y) + p.radius for p in s for x, y in p.points)
+            return None if r is None else stroke(o.points, r)
+        return [Piece(tuple(c)) for c in o.contours]
+
+    def width(self, d: Draw) -> float | None:
+        """Width of a draw made with a round aperture."""
+        kind, v, _ = self.apertures[d.ap]
+        return v[0] if kind == "C" and len(v) == 1 else None
 
     def size(self, code: int) -> tuple | None:
-        """Extent (w, h) of a flash, or None if the aperture is not one of the known shapes."""
-        kind, v, _ = self.apertures[code]
-        if kind == "C" and len(v) == 1:
-            return v[0], v[0]
-        if kind in ("R", "O") and len(v) == 2:
-            return v[0], v[1]
-        if kind == "RoundRect" and len(v) in (9, 10):
-            r, xs, ys = v[0], v[1:9:2], v[2:9:2]
-            return max(xs) - min(xs) + 2 * r, max(ys) - min(ys) + 2 * r
-        if kind == "RotRect" and len(v) == 3:
-            pts = [rotate(sx * v[0] / 2, sy * v[1] / 2, v[2]) for sx, sy in ((1, 1), (1, -1), (-1, 1), (-1, -1))]
-            x1, y1, x2, y2 = bbox(pts)
-            return x2 - x1, y2 - y1
-        return None
+        """Extent (w, h) of a flash, or None if the aperture is not interpreted or has a hole."""
+        s = self.shapes.get(code)
+        if not s or not all(p.dark for p in s):
+            return None
+        x1, y1, x2, y2 = box(s)
+        return x2 - x1, y2 - y1
 
 
 def unescape(s: str) -> str:
@@ -100,7 +142,9 @@ class _Reader:
         self.region = False
         self.ta: dict = {}
         self.to: dict = {}
-        self.points: list = []
+        self.macros: dict = {}
+        self.contours: list = []
+        self.seq = 0
         self.ended = False
 
     def bad(self, what: str):
@@ -145,7 +189,11 @@ class _Reader:
         if not block.endswith("*"):
             raise self.bad(f"an extended command has no '*': {block[:40]!r}")
         if block.startswith("AM"):
-            return                               # macro bodies are not evaluated; sizes of known macros come from the parameters
+            name, *body = (x.strip() for x in block[2:-1].split("*"))
+            if name in self.macros or not re.match(r"[A-Za-z_.$][A-Za-z0-9_.$]*\Z", name):
+                raise self.bad(f"the aperture macro {name[:40]!r} is defined twice or has no proper name")
+            self.macros[name] = [" ".join(x.split()) for x in body if x]
+            return
         for cmd in block[:-1].split("*"):
             self.command(cmd.strip())
 
@@ -163,8 +211,8 @@ class _Reader:
             self.mm = 1.0 if cmd == "MOMM" else 25.4
         elif cmd in ("LPD", "LPC"):
             self.dark = cmd == "LPD"
-        elif cmd in ("LMN", "LR0", "LR0.0", "LS1", "LS1.0", "IPPOS", "OFA0B0", "SFA1.0B1.0"):
-            pass
+        elif cmd in _NEUTRAL or cmd.startswith("LN"):
+            pass                                 # no effect on the image
         elif cmd.startswith("AD"):
             m = _AD.match(cmd)
             if m is None:
@@ -181,8 +229,18 @@ class _Reader:
             kind = m.group(2)
             if not all(math.isfinite(t) for t in v):
                 raise self.bad(f"an aperture parameter is not a number: {cmd[:40]!r}")
-            lengths = v[:2] if kind == "RotRect" else v[:9] if kind == "RoundRect" else v
-            v = [t * self.mm for t in lengths] + v[len(lengths):]
+            if kind not in self.macros and kind not in ("C", "R", "O", "P"):
+                raise self.bad(f"aperture D{code} uses the macro {kind!r}, which is not defined before it")
+            try:
+                if kind in self.macros:
+                    self.g.shapes[code] = macro(self.macros[kind], v, self.mm)
+                else:
+                    v = v[:1] + v[1:3] + [t * self.mm for t in v[3:]] if kind == "P" else [t * self.mm for t in v]
+                    if kind == "P" and v:
+                        v[0] *= self.mm
+                    self.g.shapes[code] = standard(kind, v)
+            except (ValueError, IndexError) as e:
+                raise self.bad(f"aperture D{code}: the macro {kind!r} is malformed") from e
             self.g.apertures[code] = (kind, v, self.ta.get("AperFunction", ""))
         elif cmd[:1] == "T":
             self.attribute(cmd)
@@ -227,17 +285,21 @@ class _Reader:
         elif w == "G36":
             if self.region:
                 raise self.bad("a region inside a region")
-            self.region = True
-            self.g.regions += 1
-            if "P" in self.to:
-                self.g.region_pads.add(self.pad())
+            self.region, self.contours = True, []
         elif w == "G37":
             if not self.region:
                 raise self.bad("G37 without G36")
             self.region = False
+            self.contours = [c for c in self.contours if len(c) > 1]
+            if any(math.dist(c[0], c[-1]) > 1e-6 for c in self.contours):
+                raise self.no("a region contour that is not closed")
+            if self.contours:
+                self.seq += 1
+                self.g.clear += not self.dark
+                self.g.areas.append(Region([c[:-1] for c in self.contours], self.pad() if "P" in self.to else None, self.net(), self.dark, self.seq))
         elif w == "M02":
             self.ended = True
-        elif w in ("G90", "G71") or (w == "G70" and self.mm == 25.4) or w == "":
+        elif w in ("G90", "") or (w == "G71" and self.mm == 1.0) or (w == "G70" and self.mm == 25.4):
             pass
         elif re.match(r"(?:G54)?D[1-9][0-9]+\Z", w):
             self.ap = int(w[w.index("D") + 1:])
@@ -249,6 +311,9 @@ class _Reader:
     def pad(self) -> tuple:
         ref, _, rest = self.to["P"].partition(",")
         return unescape(ref), unescape(rest.split(",")[0])
+
+    def net(self) -> str | None:
+        return unescape(self.to["N"]) if "N" in self.to else None
 
     def operation(self, w: str) -> None:
         m = _WORD.match(w)
@@ -266,15 +331,21 @@ class _Reader:
         if op == 3:
             if self.region:
                 raise self.bad("a flash inside a region")
-            self.g.flashes.append(Flash(x, y, self.ap, self.pad() if "P" in self.to else None,
-                                        unescape(self.to["N"]) if "N" in self.to else None,
-                                        unescape(self.to["C"]) if "C" in self.to else None, self.dark, self.g.apertures[self.ap][2]))
+            self.seq += 1
+            self.g.flashes.append(Flash(x, y, self.ap, self.pad() if "P" in self.to else None, self.net(),
+                                        unescape(self.to["C"]) if "C" in self.to else None, self.dark, self.g.apertures[self.ap][2], self.seq))
+        elif op == 2 and self.region:
+            self.contours.append([(x, y)])
         elif op == 1:
-            if not self.region:
-                self.g.draws += 1
-                if self.g.function.startswith("Profile"):
-                    self.g.segments.append(self.segment(x, y, m))
-        if op != 2 and not self.dark:
+            pts = self.segment(x, y, m)
+            if self.region:
+                if not self.contours:
+                    self.contours.append([(self.x, self.y)])
+                self.contours[-1] += pts[1:]
+            else:
+                self.seq += 1
+                self.g.lines.append(Draw(pts, self.ap, self.net(), self.dark, self.seq, self.mode != 1))
+        if op != 2 and not self.dark and not self.region:
             self.g.clear += 1
         self.x, self.y = x, y
 
@@ -300,10 +371,28 @@ class Record:
     net: str
     ref: str
     pin: str
+    x: float = 0.0             # mm, in the file's own frame
+    y: float = 0.0
+    hole: float | None = None  # mm
+    side: str = ""             # 00 both, 01 top, 02 bottom
+    plated: bool | None = None
+    line: int = 0
 
 
-def read_ipc356(data: bytes, name: str) -> list:
-    """Pad records (317, 327, 367) of an IPC-D-356(A) file. Vias are left out."""
+class Records(list):
+    """Pad records; the via records, the resolution of positions in mm and names that were too long are beside them."""
+
+    def __init__(self, items, vias, step, upper):
+        super().__init__(items)
+        self.vias, self.step, self.upper = vias, step, upper
+
+
+_POS = re.compile(r"X([-+][0-9]{6})Y([-+][0-9]{6})")
+_UNITS = {"CUST 0": 0.00254, "CUST": 0.00254, "CUST 1": 0.001, "SI": 0.001}
+
+
+def read_ipc356(data: bytes, name: str) -> Records:
+    """Pad records (317, 327, 367) of an IPC-D-356(A) file, with the names behind its NNAME aliases. Vias are kept apart."""
     if not data.strip():
         raise Incomplete(f"{name}: the file is empty")
     try:
@@ -314,24 +403,44 @@ def read_ipc356(data: bytes, name: str) -> list:
         lines.pop()
     if lines[-1].strip() != "999":
         raise Incomplete(f"{name}: does not end with 999, so it is cut off")
-    alias, out = {}, []
+    alias: dict = {}
+    step = None
+    for i, ln in enumerate(lines, 1):
+        m = re.match(r"P  NNAME(\S+)\s+(\S.*?)\s*\Z", ln)
+        if m:
+            for key in (m.group(1), "NNAME" + m.group(1)):      # the records give the alias with or without its prefix
+                if alias.setdefault(key, m.group(2)) != m.group(2):
+                    raise Unreadable(f"{name}: line {i}: the alias {key} stands for two net names")
+        elif ln.startswith("P  UNITS"):
+            unit = " ".join(ln[8:].split())
+            if unit not in _UNITS:
+                raise Unsupported(f"{name}: line {i}: the unit {unit!r} is not interpreted")
+            if step not in (None, _UNITS[unit]):
+                raise Unreadable(f"{name}: the unit is given twice")
+            step = _UNITS[unit]
+    out, vias = [], []
     for i, ln in enumerate(lines[:-1], 1):
         code = ln[:3]
-        m = re.match(r"P  (NNAME\S+)\s+(\S.*?)\s*\Z", ln)
-        if m:
-            alias[m.group(1)] = m.group(2)
-        elif code[:1] in ("P", "C") or not ln.strip():
+        if code[:1] in ("P", "C") or not ln.strip():
             continue
         elif code in ("317", "327", "367"):
             if len(ln) < 42 or ln[26] not in " -" or not re.match(r"[ 0-9A-Za-z]", ln[31]):
                 raise Incomplete(f"{name}: line {i} is damaged")
             net, ref, pin = ln[3:17].strip(), ln[20:26].strip(), ln[27:31].strip()
-            if not re.search(r"X[-+][0-9]{6}Y[-+][0-9]{6}", ln):
+            at = _POS.search(ln)
+            if not at:
                 raise Incomplete(f"{name}: line {i} has no position")
-            if ref != "VIA" and pin:
-                out.append(Record(alias.get(net, net), ref, pin))
+            k = step or _UNITS["CUST 0"]
+            h = re.match(r"D([0-9]{4})([PU ])", ln[32:38])
+            side = re.match(r"A([0-9]{2})", ln[38:41])
+            r = Record(alias.get(net, net), ref, pin, int(at.group(1)) * k, int(at.group(2)) * k, int(h.group(1)) * k if h else None,
+                       side.group(1) if side else "", {"P": True, "U": False}.get(h.group(2)) if h else None, i)
+            if ref == "VIA":
+                vias.append(r)
+            elif pin:
+                out.append(r)
         elif code in ("017", "027", "067", "378", "379", "078", "079", "389", "390", "099"):
             continue
         else:
             raise Unsupported(f"{name}: line {i}: record {code!r} is not interpreted")
-    return out
+    return Records(out, vias, step, set(alias))

@@ -143,3 +143,58 @@ def test_sensor_frontend_bom(tmp_path):
         assert old in bom
         r, found, _ = check(tmp_path, bom.replace(old, new), net=net)
         assert r["verdict"] == "fail" and (kind, items) in found
+
+
+# ---- columns that nothing is compared with (review finding 2)
+
+def column(head, cell, bom=GOOD, first="C1"):
+    rows = bom.strip().split("\n")
+    return "\n".join([rows[0] + f',"{head}"'] + [r + (f',"{cell[0]}"' if f'"{first}"' in r else f',"{cell[1]}"') for r in rows[1:]]) + "\n"
+
+
+MARKS = [("DNI", ("DNI", "")), ("Populate", ("No", "Yes")), ("Fitted?", ("no", "yes")), ("Do Not Place", ("x", "")), ("Mount", ("N", "Y")), ("NM", ("NM", "")),
+         ("Stuff", ("0", "1")), ("Is Populated", ("No", "Yes")), ("DoNotFit", ("1", "")), ("Assembly", ("no", "yes")), ("Config", ("No", "Yes")), ("no_stuff", ("X", "")),
+         ("Variant", ("B", "A")), ("Installed", ("no", "yes")), ("Exclude from BOM", ("1", "")), ("Remarks", ("DNP", "")), ("Notes", ("Do not fit, customer supplied", "")),
+         ("Comment 2", ("not to be populated", ""))]
+
+
+@pytest.mark.parametrize("head,cell", MARKS, ids=[m[0] for m in MARKS])
+def test_a_column_that_may_say_what_is_fitted_is_never_ignored(tmp_path, head, cell):
+    r, found, _ = check(tmp_path, column(head, cell))
+    assert r["verdict"] == "indeterminate" and ("bom.population_column", (head,)) in found and "manufacturing.bom.columns" in r["reason"]
+    r, found, _ = one(tmp_path, "mfg.bom_intent", {"parts": {"C1": {"value": "100nF"}}}, bom=column(head, cell), netlist=NET)
+    assert r["verdict"] == "indeterminate" and ("bom_intent.population_column", (head,)) in found
+
+
+@pytest.mark.parametrize("head", ["Tolerance", "Voltage", "JLCPCB Part #", "LCSC", "Description", "Height", "Mounting Type", "Assembly Notes", "Supplier", "Quantity (total)", "RoHS"])
+def test_other_columns_are_named(tmp_path, head):
+    r, _, _ = check(tmp_path, column(head, ("7", "8")))
+    assert r["verdict"] == "pass" and any("not compared" in c and head in c for c in r["caveats"])
+    r, _, _ = one(tmp_path, "mfg.bom_intent", {"parts": {"C1": {"value": "100nF"}}}, bom=column(head, ("7", "8")), netlist=NET)
+    assert r["verdict"] == "pass" and any("not compared" in c and head in c for c in r["caveats"])
+
+
+@pytest.mark.parametrize("head,fitted,not_fitted", [("Populate", "Yes", "No"), ("Mount", "Y", "N"), ("DNI", "", "DNI"), ("Do Not Place", "", "x"), ("Fitted?", "fitted", "not fitted")])
+def test_a_configured_population_column_is_used(tmp_path, head, fitted, not_fitted):
+    bom = GOOD.replace('"DNP"', f'"{head}"', 1).replace('"DNP","RC', f'"{not_fitted}","RC')
+    bom = bom.replace('"2","",', f'"2","{fitted}",').replace('"1","",""', f'"1","{fitted}",""')
+    assert check(tmp_path, bom, {"columns": {"dnp": head}})[0]["verdict"] == "pass"
+    wrong = bom.replace(f'"1","{fitted}",""', f'"1","{not_fitted}",""')
+    assert wrong != bom and ("bom.populated_dnp", ("C1",)) in check(tmp_path, wrong, {"columns": {"dnp": head}})[1]
+
+
+def test_a_value_that_says_dnp_is_not_taken_as_fitted(tmp_path):
+    net = netlist([("R1", "DNP", "Lib:R", {}, [])])
+    r, _, _ = check(tmp_path, '"Reference","Value","Footprint","Quantity"\n"R1","DNP","Lib:R","1"\n', net=net)
+    assert r["verdict"] == "indeterminate"
+
+
+def test_a_stated_part_number_on_an_unfitted_line_is_not_enough(tmp_path):
+    bom = GOOD.replace('"2","","RC-10K"', '"2","DNP","RC-10K"')
+    for stated, want in (({"mpn": "RC-10K"}, "indeterminate"), ({"mpn": "RC-10K", "populated": True}, "fail"), ({"mpn": "RC-10K", "populated": False}, "pass")):
+        assert one(tmp_path, "mfg.bom_intent", {"parts": {"R1": stated}}, bom=bom, netlist=NET)[0]["verdict"] == want
+
+
+def test_a_part_number_only_the_bom_gives_is_named(tmp_path):
+    r, _, _ = check(tmp_path, GOOD.replace('"1","",""', '"1","","WRONG-1"'))
+    assert r["verdict"] == "pass" and any("no mpn for C1" in c for c in r["caveats"])

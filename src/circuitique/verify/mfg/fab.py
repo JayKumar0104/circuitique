@@ -11,8 +11,10 @@ from ...model import LoadError, read_input, strip_net
 from .board_geometry import BoardGeometry, build_outline
 from .common import EPS, Check, Incomplete, Unreadable, choice, keys, length, texts
 from .excellon import read_excellon
-from .geometry import area, bbox, edges
-from .gerber import read_gerber, read_ipc356
+from .copper import check_copper, check_openings, erased, flash_differs
+from .geometry import bbox
+from .gerber import read_gerber
+from .shapes import SLIP, outline_gap
 
 CHECKS = ("layers", "set", "job", "pads", "mask", "paste", "drill", "outline", "ipc356")
 DEFAULT_CHECKS = ("layers", "set", "job", "pads", "mask", "paste", "drill", "outline")
@@ -121,6 +123,7 @@ class Files:
     drills: dict = field(default_factory=dict)       # relative name -> Drill
     jobs: dict = field(default_factory=dict)         # relative name -> parsed JSON
     damaged: dict = field(default_factory=dict)      # relative name -> (message, incomplete?)
+    claims: dict = field(default_factory=dict)       # relative name of an unreadable file -> the file function it states
     ignored: list = field(default_factory=list)
 
     def layers(self) -> dict:
@@ -185,6 +188,8 @@ def load_files(paths) -> Files:
             else:
                 out.ignored.append(name)
         except Unreadable as e:
+            m = re.search(rb"TF\.FileFunction,([^*\r\n]{1,80})", data)
+            out.claims[name] = m.group(1).decode("utf-8", "replace") if m else ""
             out.damaged[name] = (str(e), isinstance(e, Incomplete))
         except (ValueError, RecursionError) as e:
             out.damaged[name] = (f"{name}: not a readable job file ({e})", True)
@@ -204,6 +209,21 @@ class Fab:
     origin: tuple | None = None
     ipc_error: str | None = None
     ipc_incomplete: bool = False
+    board_error: str | None = None
+
+    def unread(self, layer: str | None = None, drill: str | None = None) -> list:
+        """Files that are there but not interpreted, and may well be what is looked for. A damaged file is not one of them."""
+        out = []
+        for n, (_, incomplete) in self.files.damaged.items():
+            claim = self.files.claims.get(n, "")
+            is_drill = os.path.splitext(n)[1].lower() in DRILL_EXT or claim.split(",")[0] in ("Plated", "NonPlated", "MixedPlating")
+            if incomplete:
+                continue
+            if layer and not is_drill and (layer_of(claim, None) == layer or (not layer_of(claim, None) and (layer in layer_by_name(n) or not layer_by_name(n)))):
+                out.append(n)
+            if drill and is_drill and (not claim or {"plated": "Plated", "nonplated": "NonPlated"}[drill] == claim.split(",")[0] or claim.startswith("Mixed")):
+                out.append(n)
+        return out
 
     def pos(self, x: float, y: float) -> tuple:
         return x - self.origin[0], self.origin[1] - y
@@ -213,13 +233,18 @@ def check_fab(c: Check, params: dict, cfg: FabConfig, files: Files, geo, board_e
               ipc_incomplete=False) -> None:
     checks = texts(params["checks"], "checks", CHECKS) if params.get("checks") is not None else list(
         DEFAULT_CHECKS + (("ipc356",) if ipc is not None or ipc_error else ()))
-    f = Fab(c, cfg, files, geo, nets, ipc, None, ipc_error, ipc_incomplete)
+    f = Fab(c, cfg, files, geo, nets, ipc, None, ipc_error, ipc_incomplete, board_error)
     if checks != ["ipc356"]:
         if not files.gerbers and not files.drills and not files.damaged:
             c.need("there are no Gerber or drill files")
             return
         for name, (msg, incomplete) in sorted(files.damaged.items()):
             (c.fail if incomplete else c.unsure)("fab.damaged" if incomplete else "fab.unsupported", msg, name)
+    if "ipc356" in checks and geo is not None and cfg.origin is not None and cfg.tolerance is not None:
+        try:
+            f.origin = geo.origin(cfg.origin)
+        except LoadError:
+            pass
     if any(k in checks for k in ("pads", "mask", "paste", "drill")):
         if geo is None:
             c.need(f"the board file cannot be used: {board_error}")
@@ -243,8 +268,8 @@ def check_fab(c: Check, params: dict, cfg: FabConfig, files: Files, geo, board_e
         c.caveat(f"not fabrication files this check reads, ignored: {', '.join(sorted(files.ignored)[:10])}")
     c.config["fabrication"] = {"origin": cfg.origin, "origin_mm": f.origin, "tolerance_mm": cfg.tolerance, "checks": checks}
     if checks != ["ipc356"]:
-        c.caveat("pads are compared by position, net and (for known apertures) size; traces, pours, silkscreen and custom pad shapes are not "
-                 "compared, and no board house's capabilities are assessed")
+        c.caveat("silkscreen is not compared, shapes are compared by their hull and at sample points, and no board house's capabilities are "
+                 "assessed")
 
 
 def _layers(f: Fab, params: dict) -> None:
@@ -256,12 +281,17 @@ def _layers(f: Fab, params: dict) -> None:
     for name in params["layers"]:
         c.compared += 1
         got = have.get(name, [])
-        if not got:
+        if not got and f.unread(layer=name):
+            c.unsure("fab.layer_unread", f"{name} may be in {f.unread(layer=name)[0]}, which is not interpreted", name)
+        elif not got:
             hint = [n for n in f.files.damaged if name in layer_by_name(n)]
             c.fail("fab.layer_missing", f"no file has the X2 file function of layer {name}" +
                    (f" ({hint[0]} could not be read)" if hint else ""), name)
         elif len(got) > 1:
             c.fail("fab.layer_twice", f"layer {name} is in {len(got)} files: {', '.join(got)}", name)
+    other = sorted(n for n, g in f.files.gerbers.items() if g.function and not layer_of(g.function, None))
+    if other:
+        c.caveat(f"Gerber files of another function are not compared with anything: {', '.join(other[:10])}")
     for n, g in f.files.gerbers.items():
         layer = layer_of(g.function, None)
         if not g.function:
@@ -279,7 +309,10 @@ def _layers(f: Fab, params: dict) -> None:
         n_cu = len(f.geo.copper)
         listed = [x for x in have if x.endswith(".Cu")]
         c.compared += 1
-        if set(listed) != set(f.geo.copper):
+        lost = [x for x in f.geo.copper if x not in listed]
+        if set(listed) <= set(f.geo.copper) and lost and all(f.unread(layer=x) for x in lost):
+            c.unsure("fab.layer_unread", f"the copper layers {', '.join(lost)} may be in files that are not interpreted", *lost)
+        elif set(listed) != set(f.geo.copper):
             c.fail("fab.copper_layers", f"the board has the copper layers {', '.join(f.geo.copper)}, the files have {', '.join(sorted(listed))}",
                    *sorted(set(listed) ^ set(f.geo.copper)))
         for n, g in f.files.gerbers.items():
@@ -293,7 +326,9 @@ def _layers(f: Fab, params: dict) -> None:
     for kind in params["drill"]:
         c.compared += 1
         got = [n for n, d in f.files.drills.items() if d.plated is (kind == "plated")]
-        if not got and not mixed:
+        if not got and not mixed and f.unread(drill=kind):
+            c.unsure("fab.drill_unread", f"the {kind} holes may be in {f.unread(drill=kind)[0]}, which is not interpreted", kind)
+        elif not got and not mixed:
             c.fail("fab.drill_missing", f"no drill file is marked {kind} (X2 file function)", kind)
         if len(got) > 1:
             c.unsure("fab.drill_twice", f"{len(got)} drill files are marked {kind}: {', '.join(got)}", kind)
@@ -307,7 +342,7 @@ def _expected_content(f: Fab, layer: str) -> bool:
         return True
     if f.geo is None or layer.endswith(".SilkS"):
         return False
-    return any(p.on(layer) for fp in f.geo.footprints.values() for p in fp.pads)
+    return any(p.on(layer) and not (layer.endswith(".Cu") and p.type == "np_thru_hole") for fp in f.geo.footprints.values() for p in fp.pads)
 
 
 def _set(f: Fab, params: dict) -> None:
@@ -338,6 +373,21 @@ def _set(f: Fab, params: dict) -> None:
             c.unsure("fab.no_date", f"{n}: no readable creation date", n)
         else:
             stamps[n] = t
+    for n, job in f.files.jobs.items():
+        head = job.get("Header") if isinstance(job.get("Header"), dict) else {}
+        t = _stamp(head["CreationDate"]) if isinstance(head.get("CreationDate"), str) else None
+        if t is None:
+            c.caveat(f"{n} gives no readable creation date")
+        else:
+            stamps[n] = t
+        soft = head.get("GenerationSoftware")
+        if isinstance(soft, dict):
+            mine = ",".join(str(soft.get(k, "")) for k in ("Vendor", "Application", "Version")).lower()
+            c.compared += 1
+            if any(a.get("GenerationSoftware") and a["GenerationSoftware"].lower() != mine for a in gerb.values()):
+                c.fail("fab.mixed_set", f"{n} was written by {mine!r}, the Gerber files by another program or version", "GenerationSoftware", n)
+        else:
+            c.caveat(f"{n} does not name the program that wrote it")
     if len(stamps) > 1:
         spread = max(stamps.values()) - min(stamps.values())
         c.measure("creation_spread", spread, "s")
@@ -393,6 +443,11 @@ def _job(f: Fab, params: dict) -> None:
             if path not in f.files.damaged:
                 c.fail("fab.job_file_missing", f"{name} lists {e['Path']}, which is not there", e["Path"])
             continue
+        pol, own = e.get("FilePolarity"), f.files.gerbers[path].attrs.get("FilePolarity")
+        if pol is not None and own is not None and pol != own:
+            c.fail("fab.job_polarity", f"{e['Path']}: the job file says polarity {pol}, the file says {own}", e["Path"])
+        elif pol is not None and own is None and layer_of(e["FileFunction"], None) and pol != ("Negative" if e["FileFunction"].startswith("SolderMask") else "Positive"):
+            c.fail("fab.job_polarity", f"{e['Path']}: the job file says polarity {pol} for {e['FileFunction']}", e["Path"])
         a, b = layer_of(e["FileFunction"], None), layer_of(f.files.gerbers[path].function, None)
         if a != b:
             c.fail("fab.job_function", f"{e['Path']}: the job file says {e['FileFunction']}, the file says {f.files.gerbers[path].function}", e["Path"])
@@ -410,8 +465,39 @@ def _job(f: Fab, params: dict) -> None:
         size = specs["Size"]
         c.compared += 1
         for k, v in (("X", x2 - x1), ("Y", y2 - y1)):
-            if not isinstance(size.get(k), (int, float)) or not -0.01 <= size[k] - v <= 0.31:   # KiCad includes the outline's line width
+            if not isinstance(size.get(k), (int, float)) or not -0.01 <= size[k] - v <= max(f.geo.edge_width, 0.1) + 0.01:   # KiCad includes the line width
                 c.fail("fab.job_size", f"{name}: size {k} {size.get(k)!r}, the board measures {v:.4f} mm", k)
+    else:
+        c.caveat("the size in the job file was not compared with the board")
+    _job_stack(f, name, specs, job)
+
+
+def _job_stack(f: Fab, name: str, specs: dict, job: dict) -> None:
+    c = f.c
+    left = []
+    for key, want, kind in (("LayerNumber", None if f.geo is None else len(f.geo.copper), "fab.job_layers"),
+                            ("BoardThickness", None if f.geo is None else f.geo.thickness, "fab.job_thickness")):
+        have = specs.get(key)
+        if have is None:
+            c.caveat(f"the job file gives no {key}")
+        elif want is None:
+            left.append(key)
+        else:
+            c.compared += 1
+            if not isinstance(have, (int, float)) or abs(have - want) > 0.001 + EPS:
+                c.fail(kind, f"{name}: {key} {have!r}, the board has {want:g}", key)
+    stack = job.get("MaterialStackup")
+    names = [m.get("Name") for m in stack if isinstance(m, dict) and m.get("Type") == "Copper"] if isinstance(stack, list) else None
+    if names is not None and f.geo is not None:
+        c.compared += 1
+        if names != f.geo.copper:
+            c.fail("fab.job_stackup", f"{name}: the stackup has the copper layers {', '.join(map(str, names))}, the board {', '.join(f.geo.copper)}", "MaterialStackup")
+    known = ("ProjectId", "Size", "LayerNumber", "BoardThickness")
+    left += sorted(k for k in specs if k not in known) + sorted(k for k in job if k not in ("Header", "GeneralSpecs", "FilesAttributes", "MaterialStackup"))
+    if stack is not None:
+        left.append("MaterialStackup (thickness, material and colour of each layer)")
+    if left:
+        c.caveat(f"not compared in the job file: {', '.join(left)}")
 
 
 def _match(expected: list, actual: list, tol: float, differs=None) -> tuple:
@@ -459,7 +545,7 @@ def _inner(f: Fab, layer: str, name: str, g) -> None:
     """KiCad names no pads on inner layers: compare position, net and the fact that a pad is there."""
     c = f.c
     pads = _board_pads(f, layer)
-    act = [(fl.x, fl.y, fl) for fl in g.flashes if not fl.function.startswith("ViaPad")]
+    act = [(fl.x, fl.y, fl) for fl in g.flashes if not fl.function.startswith("ViaPad") and fl.dark]
     pairs, miss, extra = _match([(*f.pos(p.cx, p.cy), p) for p in pads], act, f.cfg.tolerance,
                                 lambda p, fl: fl.net not in (p.net, None, "", "N/C"))
     c.compared += len(pairs)
@@ -467,12 +553,17 @@ def _inner(f: Fab, layer: str, name: str, g) -> None:
         p = e[2]
         (c.unsure if p.partial or not p.regular else c.fail)("fab.pad_missing", f"{p.name} is not on {layer} in {name}", p.name, layer)
     for e, a in pairs:
+        why = flash_differs(f, g, a[2], e[2], "Cu")
+        if why and not e[2].partial:
+            c.fail("fab.pad_size", f"{e[2].name} on {layer} in {name}: {why}", e[2].name, layer)
         have = None if a[2].net in (None, "", "N/C") else a[2].net
-        if have != e[2].net and not (e[2].net or "").startswith("unconnected-"):
+        if a[2].net is None:
+            c.unsure("fab.no_net", f"{e[2].name} on {layer} carries no net attribute (X2 TO.N)", e[2].name, layer)
+        elif have != e[2].net and not (e[2].net or "").startswith("unconnected-"):
             c.fail("fab.pad_net", f"{e[2].name} on {layer}: net {have!r} in {name}, {e[2].net!r} on the board", e[2].name, layer)
     bare = [f.pos(p.cx, p.cy) for fp in f.geo.footprints.values() for p in fp.pads if p.type == "np_thru_hole"]
     for a in extra:
-        if not any(p.partial for p in pads) and not any(math.dist(a[:2], b) <= f.cfg.tolerance for b in bare):
+        if not any(math.dist(a[:2], b) <= f.cfg.tolerance for b in bare):
             c.fail("fab.pad_extra", f"{name} has a component pad at ({a[0]:.4f}, {a[1]:.4f}) that the board does not have", layer)
 
 
@@ -482,19 +573,25 @@ def _vias(f: Fab, layer: str, name: str, g) -> None:
     if len(vias) != len(f.geo.vias):
         c.unsure("fab.blind_vias", f"{layer}: blind, buried or micro vias are not interpreted", layer)
     exp = [(*f.pos(v.x, v.y), v) for v in vias if not v.partial]
-    act = [(fl.x, fl.y, fl) for fl in g.flashes if fl.p is None and fl.function.startswith("ViaPad")]
+    act = [(fl.x, fl.y, fl) for fl in g.flashes if fl.p is None and fl.function.startswith("ViaPad") and fl.dark]
     pairs, miss, extra = _match(exp, act, tol)
     c.compared += len(pairs)
     for e in miss:
         c.fail("fab.via_missing", f"{layer}: no via pad at ({e[0]:.4f}, {e[1]:.4f}), net {e[2].net}", layer, "via", e[2].net or "")
     for a in extra:
-        if not any(v.partial for v in f.geo.vias):
+        if not any(v.partial and math.dist(a[:2], f.pos(v.x, v.y)) <= tol + EPS for v in f.geo.vias):
             c.fail("fab.via_extra", f"{name} has a via pad at ({a[0]:.4f}, {a[1]:.4f}) that the board does not have", layer, "via")
     for e, a in pairs:
-        size = g.size(a[2].ap)
-        if size and abs(size[0] - e[2].size) > max(tol, 0.002) + EPS:
-            c.fail("fab.via_size", f"{layer}: the via at ({e[0]:.4f}, {e[1]:.4f}) is {size[0]:.4f} mm in {name}, {e[2].size:g} mm on the board",
-                   layer, "via", e[2].net or "")
+        size, v = g.size(a[2].ap), e[2]
+        shape = g.shapes[a[2].ap]
+        if size is None or len(shape) != 1 or len(shape[0].points) != 1 or abs(size[0] - v.size) > max(tol, SLIP) + EPS:
+            c.fail("fab.via_size", f"{layer}: the via at ({e[0]:.4f}, {e[1]:.4f}) is {f'{size[0]:.4f} mm' if size else 'not a plain disc'} in {name}, {v.size:g} mm on "
+                   "the board", layer, "via", v.net or "")
+        have = None if a[2].net in (None, "", "N/C") else a[2].net
+        if a[2].net is not None and have != v.net:
+            c.fail("fab.via_net", f"{layer}: the via at ({e[0]:.4f}, {e[1]:.4f}) is on net {have!r} in {name}, {v.net!r} on the board", layer, "via", v.net or "")
+        if erased(g, a[2]):
+            c.fail("fab.erased", f"{layer}: the via at ({e[0]:.4f}, {e[1]:.4f}) is erased by clear polarity in {name}", layer, "via", v.net or "")
 
 
 def _pads(f: Fab, params: dict) -> None:
@@ -505,14 +602,16 @@ def _pads(f: Fab, params: dict) -> None:
         if got is None:
             continue
         name, g = got
-        if not any(fl.p for fl in g.flashes) and (g.flashes or _board_pads(f, layer)):
+        outer = layer in ("F.Cu", "B.Cu")
+        if not any(fl.p for fl in g.flashes) and not any(r.p for r in g.areas) and (_board_pads(f, layer) or not outer):
             if g.clear:
                 c.unsure("fab.clear_polarity", f"{name} draws {g.clear} object(s) in clear polarity; that is not evaluated", layer)
-            if layer in ("F.Cu", "B.Cu"):
+            if outer:
                 c.need(f"{name} carries no pad attributes (X2 TO.P), so its pads cannot be compared", layer)
             else:
                 _inner(f, layer, name, g)
                 _vias(f, layer, name, g)
+                check_copper(f, layer, name, g)
             continue
         if g.clear:
             c.unsure("fab.clear_polarity", f"{name} draws {g.clear} object(s) in clear polarity, which may erase pads; that is not evaluated", layer)
@@ -527,13 +626,28 @@ def _pads(f: Fab, params: dict) -> None:
             label = f"{key[0]}.{key[1]}"
             got_ = flashes.pop(key, [])
             exp = [(*f.pos(p.cx, p.cy), p) for p in pads]
+            got_ = [fl for fl in got_ if fl.dark]
             pairs, miss, extra = _match(exp, [(fl.x, fl.y, fl) for fl in got_], tol)
+            areas = [r for r in g.areas if r.p == key and r.dark]     # pads drawn as regions
+            for e in list(miss):
+                said = [(flash_differs(f, g, r, e[2], "Cu"), r) for r in areas]
+                hit = next((r for why, r in said if why == ""), None)
+                if hit is None and len(miss) == len(areas) == 1 and not extra and said[0][0]:
+                    hit = said[0][1]
+                    c.fail("fab.pad_size", f"{label} on {layer} in {name}, drawn as a region: {said[0][0]}", label, layer)
+                elif hit is None and any(why is None for why, _ in said):
+                    hit = said[0][1]
+                    c.unsure("fab.pad_region", f"{label} is drawn as a region on {layer}; its shape was not compared", label, layer)
+                if hit is not None:
+                    c.compared += 1
+                    areas.remove(hit)
+                    miss.remove(e)
+            for r in areas:
+                c.fail("fab.pad_extra", f"{label} on {layer}: {name} draws a region for this pad that the board does not have", label, layer)
             for e in miss:
                 if e[2].partial:
                     c.unsure("fab.pad_unclear", f"{label}: unused layers of this pad are removed on the board; whether {layer} should have it is "
                              "not evaluated", label, layer)
-                elif key in g.region_pads:
-                    c.unsure("fab.pad_region", f"{label} is drawn as a region on {layer}; its position was not compared", label, layer)
                 elif extra:
                     a = min(extra, key=lambda t: math.dist(t[:2], e[:2]))
                     extra.remove(a)
@@ -552,55 +666,40 @@ def _pads(f: Fab, params: dict) -> None:
                     c.unsure("fab.no_net", f"{label} on {layer} carries no net attribute (X2 TO.N)", label, layer)
                 elif have != want and not (want or "").startswith("unconnected-"):
                     c.fail("fab.pad_net", f"{label} on {layer}: net {have!r} in {name}, {want!r} on the board", label, layer)
-                size = g.size(fl.ap)
-                if size is None or not p.regular or (p.shape == "oval" and p.angle % 90):
+                if erased(g, fl):
+                    c.fail("fab.erased", f"{label} on {layer} is erased by clear polarity in {name}", label, layer)
+                why = flash_differs(f, g, fl, p, "Cu")
+                if why is None:
                     unsized += 1
-                    continue
-                x1, y1, x2, y2 = p.extent()
-                sized += 1
-                if max(abs(size[0] - (x2 - x1)), abs(size[1] - (y2 - y1))) > max(tol, 0.002) + EPS:
-                    c.fail("fab.pad_size", f"{label} on {layer}: {size[0]:.4f} x {size[1]:.4f} mm in {name}, {x2 - x1:.4f} x {y2 - y1:.4f} mm on "
-                           "the board", label, layer)
-        bare = {(p.ref, p.num) for fp in f.geo.footprints.values() for p in fp.pads if p.type == "np_thru_hole"}
-        for key in flashes:
-            if key in bare:          # copper around an unplated hole: plotted if it is larger than the hole
-                continue
-            c.fail("fab.pad_unknown", f"{name} has a pad {key[0]}.{key[1]} that the board does not have on {layer}", f"{key[0]}.{key[1]}", layer)
+                    c.caveat(f"the copper shape of {label} was not compared on {layer}")
+                else:
+                    sized += 1
+                    if why:
+                        c.fail("fab.pad_size", f"{label} on {layer} in {name}: {why}", label, layer)
+        bare: dict = {}
+        for fp in f.geo.footprints.values():
+            for p in fp.pads:
+                if p.type == "np_thru_hole" and p.on(layer):
+                    bare.setdefault((p.ref, p.num), []).append(p)
+        for key, fls in flashes.items():
+            for fl in fls:           # copper around an unplated hole: plotted if it is larger than the hole
+                hit = [p for p in bare.get(key, ()) if math.dist(f.pos(p.cx, p.cy), (fl.x, fl.y)) <= tol + EPS]
+                if not hit or flash_differs(f, g, fl, hit[0], "Cu"):
+                    c.fail("fab.pad_unknown", f"{name} has a pad {key[0]}.{key[1]} that the board does not have on {layer}", f"{key[0]}.{key[1]}", layer)
+        for r in g.areas:
+            if r.p is not None and r.p not in boards:
+                c.fail("fab.pad_unknown", f"{name} has a pad {r.p[0]}.{r.p[1]} that the board does not have on {layer}", f"{r.p[0]}.{r.p[1]}", layer)
         _vias(f, layer, name, g)
+        check_copper(f, layer, name, g)
     c.scope.update(pad_sizes_compared=sized, pad_sizes_not_compared=unsized)
 
 
-def _openings(f: Fab, kind: str) -> None:
-    """Every pad that the board gives an opening on this layer has one at its position. (KiCad also opens other things.)"""
-    c = f.c
-    for side in ("F", "B"):
-        layer = f"{side}.{kind}"
-        pads = _board_pads(f, layer)
-        if not pads:
-            continue
-        got = _single(f, layer)
-        if got is None:
-            continue
-        name, g = got
-        exp = [(*f.pos(p.cx, p.cy), p) for p in pads]
-        pairs, miss, extra = _match(exp, [(fl.x, fl.y, fl) for fl in g.flashes if fl.dark], f.cfg.tolerance)
-        c.compared += len(pairs)
-        for e in miss:
-            p = e[2]
-            if g.regions or not p.regular or p.margins:
-                c.unsure("fab.opening_unclear", f"{p.name}: no flash on {layer} at its position, but the layer has regions or the pad is custom or has its own margins", p.name, layer)
-            else:
-                c.fail("fab.opening_missing", f"{p.name} has no {kind.lower()} opening on {layer} in {name}", p.name, layer)
-        for a in extra:
-            c.info("fab.opening_extra", f"{name}: an opening at ({a[0]:.4f}, {a[1]:.4f}) belongs to no pad", layer)
-
-
 def _mask(f: Fab, params: dict) -> None:
-    _openings(f, "Mask")
+    check_openings(f, "Mask")
 
 
 def _paste(f: Fab, params: dict) -> None:
-    _openings(f, "Paste")
+    check_openings(f, "Paste")
 
 
 def _drill(f: Fab, params: dict) -> None:
@@ -608,9 +707,15 @@ def _drill(f: Fab, params: dict) -> None:
     if not f.files.drills:
         c.need("there is no readable drill file")
         return
+    if f.unread(drill="plated") or f.unread(drill="nonplated"):
+        c.unsure("fab.drill_unread", "a drill file is not interpreted, so the holes were not compared", "drill")
+        return
     units = sorted({d.unit for d in f.files.drills.values()})
     c.scope["drill_units"] = units
     expected, actual = {True: [], False: []}, {True: [], False: []}
+    heat = {p.name for fp in f.geo.footprints.values() for p in fp.pads if p.heatsink}
+    if any(not h.function for d in f.files.drills.values() for h in d.holes):
+        c.caveat("the drill files do not say for every hole whether it is a via or a component hole")
     for fp in f.geo.footprints.values():
         for p in fp.pads:
             if p.drill is not None:
@@ -633,7 +738,8 @@ def _drill(f: Fab, params: dict) -> None:
                 c.unsure("fab.plating_unknown", f"{n}: tool T{h.tool} does not say whether it is plated", n)
                 continue
             actual[plated].append((h, n))
-    tol_d = max(tol, 0.01)
+    tol_d = max(tol, SLIP)                   # files in inches round the diameter to 0.0001 in
+    c.limits["drill_diameter_tolerance_mm"] = tol_d
     unmatched = {True: [], False: []}
     for plated in (True, False):
         word = "plated" if plated else "non-plated"
@@ -649,6 +755,9 @@ def _drill(f: Fab, params: dict) -> None:
             h, n = a[2]
             if abs(h.d - d) > tol_d + EPS:
                 c.fail("fab.drill_diameter", f"{label}: {h.d:.4f} mm in {n}, {d:g} mm on the board", label)
+            use = next((k for k in ("ViaDrill", "ComponentDrill") if k in h.function), None)
+            if use and (use == "ViaDrill") != (label == "via") and (label == "via" or label not in heat):
+                c.fail("fab.drill_function", f"{label}: {n} calls the hole a {use}", label)
             if len(q) != len(h.points):
                 c.fail("fab.drill_shape", f"{label}: {'a slot' if len(h.points) > 1 else 'a round hole'} in {n}, "
                        f"{'a slot' if len(q) > 1 else 'a round hole'} on the board", label)
@@ -700,6 +809,8 @@ def _outline(f: Fab, params: dict) -> None:
     if got is None:
         return
     name, g = got
+    if g.flashes or g.areas or g.clear:
+        c.unsure("fab.outline_extra", f"{name}: the outline layer has flashes, regions or clear objects, which are not interpreted", name)
     if not g.segments:
         c.fail("fab.no_outline", f"{name}: the outline layer draws nothing", name)
         return
@@ -721,23 +832,37 @@ def _outline(f: Fab, params: dict) -> None:
             c.compared += 1
             if abs(have - want) > tol + EPS:
                 c.fail("fab.outline_size", f"{name}: the outline {label} is {have:.4f} mm, required {want:g} +/- {tol:g} mm", label)
-    if f.geo is not None and not f.geo.outline.problems and f.cfg.origin is not None and f.cfg.tolerance is not None:
-        try:
-            o = f.geo.origin(f.cfg.origin)
-        except LoadError:
-            return
-        b = f.geo.outline.box
-        want = (b[0] - o[0], o[1] - b[3], b[2] - o[0], o[1] - b[1])
-        c.compared += 1
-        if max(abs(p - q) for p, q in zip(want, (x1, y1, x2, y2))) > max(f.cfg.tolerance, 0.002) + EPS:
-            c.fail("fab.outline_moved", f"{name}: the outline spans ({x1:.4f}, {y1:.4f}) to ({x2:.4f}, {y2:.4f}), the board's ({want[0]:.4f}, "
-                   f"{want[1]:.4f}) to ({want[2]:.4f}, {want[3]:.4f})", name)
-        perimeter = sum(math.dist(p, q) for p, q in edges(f.geo.outline.outer))
-        if abs(area(out.outer) - area(f.geo.outline.outer)) > max(f.cfg.tolerance, 0.002) * perimeter:
-            c.fail("fab.outline_shape", f"{name}: the outline has another shape than the board's (area {area(out.outer):.3f} and "
-                   f"{area(f.geo.outline.outer):.3f} mm2)", name)
-        if len(out.holes) != len(f.geo.outline.holes):
-            c.fail("fab.outline_cutouts", f"{name}: {len(out.holes)} cutouts, the board has {len(f.geo.outline.holes)}", name)
+    if f.geo is None:
+        c.need(f"the board file cannot be used, so the outline was not compared with it: {f.board_error}")
+        return
+    if f.geo.outline.problems:
+        c.unsure("fab.board_outline_unusable", f"the board's own outline cannot be used ({f.geo.outline.problems[0]}), so the file's was not compared with it", "Edge.Cuts")
+        return
+    if f.cfg.origin is None or f.cfg.tolerance is None:
+        c.need("the coordinate origin of the fabrication files is not stated (manufacturing.fabrication: origin, tolerance), so the outline "
+               "was not compared with the board's")
+        return
+    try:
+        o = f.geo.origin(f.cfg.origin)
+    except LoadError as e:
+        c.need(f"the stated origin cannot be used: {e}")
+        return
+    tol = max(f.cfg.tolerance, SLIP) + EPS
+    board = [[(x - o[0], o[1] - y) for x, y in p] for p in [f.geo.outline.outer, *f.geo.outline.holes]]
+    want = bbox(board[0])
+    c.compared += 1
+    if len(out.holes) != len(f.geo.outline.holes):
+        c.fail("fab.outline_cutouts", f"{name}: {len(out.holes)} cutouts, the board has {len(f.geo.outline.holes)}", name)
+    if max(abs(p - q) for p, q in zip(want, (x1, y1, x2, y2))) > tol:
+        c.fail("fab.outline_moved", f"{name}: the outline spans ({x1:.4f}, {y1:.4f}) to ({x2:.4f}, {y2:.4f}), the board's ({want[0]:.4f}, "
+               f"{want[1]:.4f}) to ({want[2]:.4f}, {want[3]:.4f})", name)
+        return
+    gap = outline_gap([out.outer], board[:1], tol + (SLIP if out.curved or f.geo.outline.curved else 0))
+    if gap:
+        c.fail("fab.outline_shape", f"{name}: the outline has another shape than the board's, first at ({gap[0]:.4f}, {gap[1]:.4f})", name)
+    gap = outline_gap(out.holes, board[1:], tol + (SLIP if out.curved or f.geo.outline.curved else 0))
+    if gap and len(out.holes) == len(f.geo.outline.holes):
+        c.fail("fab.outline_cutout_shape", f"{name}: a cutout differs from the board's, first at ({gap[0]:.4f}, {gap[1]:.4f})", name)
 
 
 def _ipc(f: Fab, params: dict) -> None:
@@ -753,9 +878,16 @@ def _ipc(f: Fab, params: dict) -> None:
     if f.nets is None:
         c.need("the netlist cannot be used, so the IPC-D-356 records were not compared")
         return
+    folded: dict = {}
+    for net in set(f.nets.values()):
+        folded.setdefault(_fold(net), set()).add(net)
+    alike = {k for k, v in folded.items() if len(v) > 1}
+    if alike:
+        c.unsure("fab.ipc_names", f"nets that differ only in case, which the IPC-D-356 file does not keep: "
+                 f"{'; '.join(', '.join(sorted(folded[k])) for k in sorted(alike))}", *sorted(n for k in alike for n in folded[k]))
     seen: dict = {}
     for r in f.ipc:
-        seen.setdefault((r.ref, r.pin), set()).add(strip_net(None if r.net in ("", "N/C") else r.net))
+        seen.setdefault((r.ref, r.pin), set()).add(_fold(strip_net(None if r.net in ("", "N/C") else r.net)))
     short: dict = {}
     for (ref, pin), net in f.nets.items():
         short.setdefault((ref[:6], pin[:4]), []).append(((ref, pin), net))
@@ -773,8 +905,106 @@ def _ipc(f: Fab, params: dict) -> None:
                 c.fail("fab.ipc_missing", f"{label} (net {net}) has no IPC-D-356 record", label)
         elif len(have) > 1:
             c.fail("fab.ipc_conflict", f"{label} is on several nets in the IPC-D-356 file: {sorted(map(str, have))}", label)
-        elif next(iter(have)) != net and not (net is None and (next(iter(have)) or "").startswith("unconnected-")):
+        elif next(iter(have)) != _fold(net) and not (net is None and (next(iter(have)) or "").startswith("unconnected-")):
             c.fail("fab.ipc_net", f"{label}: net {next(iter(have))!r} in the IPC-D-356 file, {net!r} in the netlist", label)
     for (ref, pin), nets in seen.items():
         if nets != {None}:
             c.fail("fab.ipc_unknown", f"the IPC-D-356 file has {ref}.{pin}, which the netlist does not connect", f"{ref}.{pin}")
+    _ipc_geometry(f)
+
+
+def _fold(net: str | None) -> str | None:
+    """KiCad writes short net names in upper case."""
+    return None if net is None else net.lower() if net.lower().startswith("unconnected-") else net.upper()
+
+
+def _ipc_geometry(f: Fab) -> None:
+    """Positions, sides and holes of the records against the board's pads and vias, and the nets of the vias."""
+    c = f.c
+    if f.geo is None or f.cfg.origin is None or f.cfg.tolerance is None or f.origin is None:
+        c.caveat("the positions of the IPC-D-356 records, and all of its via records, were not compared: that needs a usable board and "
+                 "manufacturing.fabrication (origin, tolerance)")
+        return
+    if f.ipc.step is None:
+        c.unsure("fab.ipc_units", "the IPC-D-356 file states no unit, so its positions were not compared", "ipc356")
+        return
+    tol = f.cfg.tolerance + f.ipc.step + EPS
+    pads: dict = {}
+    for fp in f.geo.footprints.values():
+        for p in fp.pads:
+            if p.num and p.type != "np_thru_hole" and any(p.on(x) for x in f.geo.copper):
+                pads.setdefault((p.ref[:6], p.num[:4]), []).append(p)
+    off: list = []
+    shift = _ipc_shift(f, pads, tol)
+    if shift:
+        c.caveat(f"all IPC-D-356 positions are shifted by ({shift[0]:+.4f}, {shift[1]:+.4f}) mm from the stated fabrication origin; they were "
+                 "compared with each other under that shift")
+    dx, dy = shift or (0.0, 0.0)
+
+    def at(x, y):
+        a, b = f.pos(x, y)
+        return a + dx, b + dy
+
+    matched: set = set()
+    for r in f.ipc:
+        label = f"{r.ref}.{r.pin}"
+        here = pads.get((r.ref, r.pin), [])
+        c.compared += 1
+        near = [p for p in here if min(math.dist(at(p.x, p.y), (r.x, r.y)), math.dist(at(p.cx, p.cy), (r.x, r.y))) <= tol * 1.5]
+        if not near:
+            if here:
+                off.append(label)
+                e = at(here[0].x, here[0].y)
+                c.fail("fab.ipc_position", f"{label}: the IPC-D-356 file has it at ({r.x:.4f}, {r.y:.4f}), the board at ({e[0]:.4f}, {e[1]:.4f})", label)
+            else:
+                c.fail("fab.ipc_unknown", f"the IPC-D-356 file has {label}, which the board does not have", label)
+            continue
+        matched.update(id(p) for p in near)
+        p = near[0]
+        drills = [d for q in near for d in (q.drill or ())]
+        if r.hole is not None and not any(abs(r.hole - d) <= f.ipc.step + EPS for d in drills):
+            c.fail("fab.ipc_hole", f"{label}: a hole of {r.hole:.4f} mm in the IPC-D-356 file, {'none' if not drills else f'{drills[0]:g} mm'} on the board", label)
+        elif r.hole is None and drills and len(near) == 1:
+            c.fail("fab.ipc_hole", f"{label}: no hole in the IPC-D-356 file, {drills[0]:g} mm on the board", label)
+        if r.plated is False and drills:
+            c.fail("fab.ipc_hole", f"{label}: not plated in the IPC-D-356 file, plated on the board", label)
+        sides = {"01": "F.Cu", "02": "B.Cu"}
+        if r.side in sides and not any(q.on(sides[r.side]) for q in near) or (r.side == "00" and not any(q.drill for q in near)):
+            c.fail("fab.ipc_side", f"{label}: access side {r.side} in the IPC-D-356 file does not fit the board", label)
+    listed = {(r.ref, r.pin) for r in f.ipc}
+    for key, ps in pads.items():
+        for p in ps:
+            if id(p) not in matched and key in listed and p.name not in off and not any(math.dist((p.x, p.y), (q.x, q.y)) < tol for q in ps if id(q) in matched):
+                c.fail("fab.ipc_pad_missing", f"one of the pads {p.name} has no IPC-D-356 record", p.name)
+    through = [v for v in f.geo.vias if v.through]
+    if len(through) != len(f.geo.vias):
+        c.unsure("fab.blind_vias", "blind, buried or micro vias are not interpreted", "via")
+    pairs, miss, extra = _match([(*at(v.x, v.y), v) for v in through], [(r.x, r.y, r) for r in f.ipc.vias], tol * 1.5)
+    c.compared += len(pairs)
+    if not f.ipc.vias and through:
+        c.fail("fab.ipc_via_missing", f"the IPC-D-356 file has no via records, the board has {len(through)} vias", "via")
+    else:
+        for e in miss:
+            c.fail("fab.ipc_via_missing", f"the via at ({e[0]:.4f}, {e[1]:.4f}), net {e[2].net}, has no IPC-D-356 record", "via", e[2].net or "")
+    for a in extra:
+        c.fail("fab.ipc_via_extra", f"the IPC-D-356 file has a via at ({a[0]:.4f}, {a[1]:.4f}) that the board does not have", "via")
+    for e, a in pairs:
+        have = _fold(strip_net(None if a[2].net in ("", "N/C") else a[2].net))
+        if have != _fold(strip_net(e[2].net)):
+            c.fail("fab.ipc_via_net", f"the via at ({e[0]:.4f}, {e[1]:.4f}) is on {have!r} in the IPC-D-356 file, {e[2].net!r} on the board", "via", e[2].net or "")
+        if a[2].hole is not None and abs(a[2].hole - e[2].drill) > f.ipc.step + EPS:
+            c.fail("fab.ipc_hole", f"the via at ({e[0]:.4f}, {e[1]:.4f}) has a hole of {a[2].hole:.4f} mm in the IPC-D-356 file, {e[2].drill:g} mm on the board", "via")
+    c.caveat("not compared in the IPC-D-356 file: feature sizes, rotations and solder mask codes, and records without a pin")
+
+
+def _ipc_shift(f: Fab, pads: dict, tol: float) -> tuple | None:
+    """A shift common to every record whose name is unique on the board; None if there is none, or the positions agree."""
+    d = []
+    for r in f.ipc:
+        here = pads.get((r.ref, r.pin), [])
+        if len(here) == 1:
+            p = f.pos(here[0].x, here[0].y)
+            d.append((r.x - p[0], r.y - p[1]))
+    if len(d) < 3 or max(math.hypot(*v) for v in d) <= tol * 1.5:
+        return None
+    return d[0] if math.hypot(*d[0]) > tol and all(math.dist(v, d[0]) <= tol * 1.5 for v in d) else None

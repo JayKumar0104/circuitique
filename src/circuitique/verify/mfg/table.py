@@ -5,7 +5,9 @@ import csv
 from dataclasses import dataclass
 import io
 
-from .common import Incomplete, Unreadable, choice, keys, text
+import re
+
+from .common import Check, Incomplete, Unreadable, choice, keys, text
 
 DELIMITERS = {",": ",", ";": ";", "tab": "\t", "comma": ",", "semicolon": ";"}
 
@@ -20,6 +22,70 @@ class Table:
     def cell(self, row, role: str) -> str:
         i = self.cols.get(role)
         return "" if i is None else row[1][i].strip()
+
+
+NEGATIVE = ("dnp", "dni", "dnf", "dnm", "dns", "nm", "ni", "nf", "np", "nc", "nofit", "nostuff", "nopop", "nomount", "nopopulate", "noload",
+            "unpopulated", "unfitted", "unmounted", "unstuffed", "omit", "omitted", "exclude", "excluded", "skip", "depopulate", "depopulated")
+POSITIVE = ("fit", "fitted", "populate", "populated", "population", "pop", "mount", "mounted", "mounting", "stuff", "stuffed", "stuffing", "install",
+            "installed", "place", "placed", "assemble", "assembled", "assembly", "load", "loaded", "solder", "soldered", "include", "included")
+OTHER = ("config", "configuration", "variant", "variants", "option", "options", "buildoption", "assemblyoption", "assemblyvariant", "fitting",
+         "populationstatus", "status", "bomstatus", "state")
+_NOT_WORDS = ("not", "no", "non", "un")
+_VERB = "(?:populate|place|fit|mount|install|stuff|assemble|solder|load)"
+NOT_FITTED_TEXT = re.compile(rf"\b(?:dnp|dni|dnf|dnm|dns|nofit|nostuff|unpopulated|unfitted|do not {_VERB}|don t {_VERB}|no (?:fit|pop|stuff|mount|load)|"
+                             r"not (?:to be )?(?:fitted|populated|mounted|placed|installed|assembled|stuffed))\b")
+
+
+def population(heading: str) -> str | None:
+    """Does a heading look as if its column says which parts are fitted? 'negative' (DNP ...), 'positive' (Fitted ...), 'other'."""
+    split = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", heading)
+    words = [w for w in re.split(r"[^a-z]+", split.lower()) if w]
+    joined = "".join(words)
+    if joined in NEGATIVE or joined.endswith("s") and joined[:-1] in NEGATIVE:
+        return "negative"
+    for i, w in enumerate(words):
+        if w in _NOT_WORDS and any(x in POSITIVE for x in words[i + 1:]):
+            return "negative"
+    if joined in POSITIVE:
+        return "positive"
+    if joined in OTHER:
+        return "other"
+    core = [w for w in words if w not in ("is", "to", "be", "part", "parts", "component", "components", "flag", "in", "this", "build", "pcba", "pcb",
+                                          "smt", "smd", "tht", "yes", "y", "n", "status", "option", "should", "or", "the", "on", "board", "for",
+                                          "do", "not", "no")]
+    if any(w in NEGATIVE for w in core):
+        return "negative"
+    if core and all(w in POSITIVE for w in core):
+        return "negative" if any(w in _NOT_WORDS for w in words) else "positive"
+    if core and all(w in POSITIVE + OTHER for w in core):
+        return "other"
+    return None
+
+
+def other_columns(c: Check, t: Table, section: str, kind: str, dnp_role: bool = True) -> None:
+    """Columns nothing is compared with are named; one that seems to say which parts are fitted leaves the result open."""
+    used = set(t.cols.values())
+    rest = []
+    for i, h in enumerate(t.header):
+        if i == t.cols.get("dnp") or i == t.cols.get("reference"):
+            continue
+        marks = sorted({(line, cells[i].strip()) for line, cells in t.rows if NOT_FITTED_TEXT.search(" ".join(re.split(r"[^a-z0-9]+", cells[i].lower())))})
+        if marks and i in used:
+            c.unsure(f"{kind}.population_text", f"line {marks[0][0]}: {marks[0][1]!r} in the column {h!r} may say that the part is not fitted; "
+                     "what is fitted must be said in the DNP column" if dnp_role else
+                     f"line {marks[0][0]}: {marks[0][1]!r} in the column {h!r} may say that the part is not fitted", h)
+        if i in used:
+            continue
+        if population(h) and any(cells[i].strip() for _, cells in t.rows):
+            how = f"name it under manufacturing.{section}.columns as dnp, or remove it" if dnp_role else "remove it"
+            c.unsure(f"{kind}.population_column", f"the column {h!r} may say which parts are fitted, and is not used; {how}", h)
+        elif marks:
+            how = f"name it under manufacturing.{section}.columns as dnp, or remove it" if dnp_role else "remove it"
+            c.unsure(f"{kind}.population_column", f"the column {h!r} marks a part as not fitted ({marks[0][1]!r}, line {marks[0][0]}), and is not used; {how}", h)
+        if any(cells[i].strip() for _, cells in t.rows):
+            rest.append(h.strip() or f"column {i + 1}")
+    if rest:
+        c.caveat(f"columns of the file that are not compared with anything: {', '.join(rest)}")
 
 
 def _columns(header: list, aliases: dict, stated: dict, what: str) -> dict:

@@ -309,7 +309,9 @@ def check_edge(c: Check, params: dict, bodies: dict, geo: BoardGeometry) -> None
     c.limits = {"clearance_mm": need, "max_overhang_mm": {r: {b.name: b.limits for b in bs} for r, bs in bodies.items() if any(b.limits for b in bs)}}
     worst = None
     supported = []
-    for ref, b, pts in _bodies(c, geo, bodies, others, only):
+    checked = _bodies(c, geo, bodies, others, only)
+    _unchecked(c, geo, {ref for ref, _, _ in checked}, only)
+    for ref, b, pts in checked:
         c.compared += 1
         name = f"{ref} {b.name}" if b.name != "body" else ref
         over, clear, irregular = overhang(pts, geo.outline.outer)
@@ -355,6 +357,20 @@ def check_edge(c: Check, params: dict, bodies: dict, geo: BoardGeometry) -> None
     c.caveat(SUPPORT)
 
 
+def _unchecked(c: Check, geo: BoardGeometry, checked: set, only) -> None:
+    """Parts whose body is not compared: named, and refused if not even their pads (or their origin) are on the board."""
+    rest = sorted(r for r in geo.footprints if r not in checked)
+    for ref in rest:
+        fp = geo.footprints[ref]
+        pts = [(p.x, p.y) for p in fp.pads] or ([(fp.x, fp.y)] if "exclude_from_pos_files" not in fp.attrs else [])
+        off = [p for p in pts if not inside(p, geo.outline.outer) and nearest(p, geo.outline.outer)[0] > JOIN]
+        if off and (only is None or ref in only):
+            c.fail("edge.off_board", f"{ref}: {len(off)} of {len(pts)} pad(s) lie outside the board; no body of it is stated", ref)
+    if rest:
+        c.caveat(f"no body is stated or derived for {', '.join(rest)}: only their pads were compared with the board edge"
+                 if only is None else f"only {', '.join(only)} were checked")
+
+
 # ---- board size
 
 SIZE_KEYS = ("width", "height", "tolerance", "rectangular")
@@ -371,6 +387,10 @@ def check_size(c: Check, params: dict, geo: BoardGeometry) -> None:
         c.measure(name, round(have, 6), "mm")
         if abs(have - want) > tol + EPS:
             c.fail("board_size", f"the board {name} is {have:.4f} mm, required {want:g} +/- {tol:g} mm", name)
+    if params.get("rectangular") is not True:
+        c.caveat("only the extents are compared, not the shape of the outline")
+    if geo.outline.holes:
+        c.caveat(f"the board has {len(geo.outline.holes)} cutout(s), which are not compared with anything here")
     if params.get("rectangular") is True:
         c.compared += 1
         box = rect_points(x1, y1, x2, y2)
@@ -483,7 +503,12 @@ def check_keepout(c: Check, params: dict, keepouts: dict, frame, bodies: dict, g
             c.caveat(f"{a.name}: {', '.join(a.allow)} may enter it, as stated")
     c.scope.update(areas=[a.name for a in areas], bodies=sorted(bodies), others=others)
     c.config["keepout"] = {"areas": [vars(a) for a in areas], "frame": frame, "others": others}
-    c.caveat(SUPPORT + "; tracks and silkscreen are not checked against keep-out areas")
+    c.caveat(SUPPORT + "; tracks, filled areas, via copper, drawings and silkscreen are not checked against keep-out areas")
+    left = sorted(r for r in geo.footprints if r not in bodies)
+    if any("bodies" in a.items for a in areas) and others is None and left:
+        c.caveat(f"no body is stated or derived for {', '.join(left)}: bodies of these parts were not checked")
+    if geo.rule_areas:
+        c.caveat(f"the board's own {geo.rule_areas} rule area(s) (KiCad keep-outs) are not checked here")
 
 
 def _keepout_items(c: Check, areas, bodies, others, geo: BoardGeometry) -> list:

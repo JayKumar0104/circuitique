@@ -231,7 +231,7 @@ def _fab(run: _Run, cfg: Config, params: dict, c: Check) -> None:
         files = fab.load_files(paths)
     geo, why = None, None
     try:
-        if list(checks) != ["ipc356"]:
+        if list(checks) != ["ipc356"] or run.named("board"):
             geo = run.board()
     except _Missing as e:
         why = str(e)
