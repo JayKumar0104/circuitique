@@ -1,4 +1,3 @@
-# Written for the day the repository is published; it has not been run on GitHub.
 name: tests
 on:
   push:

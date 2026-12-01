@@ -1,5 +1,6 @@
 """Review A10: the release scan covers trailers, its own history and local identifiers, and stores none of them."""
 import getpass
+import importlib.util
 import os
 import socket
 import subprocess
@@ -8,6 +9,11 @@ import sys
 import pytest
 
 SCAN = os.path.join(os.path.dirname(__file__), "..", "tools", "release_scan.py")
+
+# Account and host names that identify nobody (GitHub Actions runs as "runner"). The scanner has to spell them out in
+# order to skip them, so finding one in its source is not a leak. Written out here rather than imported, so that
+# widening the scanner's own list does not silently widen what these tests accept.
+GENERIC = frozenset({"root", "user", "runner", "localhost", "home", "admin", "ubuntu"})
 
 
 def run_git(repo, *args, env=None):
@@ -87,14 +93,47 @@ def test_extra_term_and_local_identifiers_are_searched_at_runtime(tmp_path):
     (repo / "b.txt").write_text(f"home of {getpass.getuser()}\n")
     run_git(repo, "add", "-A")
     run_git(repo, "commit", "-q", "-m", f"b\n\n{GOOD}")
-    assert scan(repo)[0] == 1 or getpass.getuser().lower() in {"root", "user", "runner", "admin", "ubuntu"}
+    assert scan(repo)[0] == 1 or getpass.getuser().lower() in GENERIC
+
+
+def scanner_source():
+    with open(SCAN, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def private_identifiers_in(source, identifiers):
+    """The identifiers (three characters or more, not generic) that occur in ``source``, ignoring case."""
+    source = source.lower()
+    return sorted(i for i in identifiers if len(i) >= 3 and i.lower() not in GENERIC and i.lower() in source)
 
 
 def test_the_scanner_does_not_contain_this_machine_s_identifiers():
-    src = open(SCAN, encoding="utf-8").read().lower()
-    for ident in {getpass.getuser(), os.path.basename(os.path.expanduser("~")), socket.gethostname().split(".")[0]}:
-        if len(ident) >= 3:
-            assert ident.lower() not in src
+    here = {getpass.getuser(), os.path.basename(os.path.expanduser("~")), socket.gethostname().split(".")[0]}
+    assert private_identifiers_in(scanner_source(), here) == []
+
+
+def test_source_check_allows_generic_names_but_still_finds_private_ones():
+    src = scanner_source()
+    assert "runner" in src  # the scanner's skip list: why the check failed on GitHub Actions
+    assert private_identifiers_in(src, GENERIC) == []
+    planted = src + "\n# written on Zebrafish-PC by zfisher\n"
+    assert private_identifiers_in(planted, {"runner", "zebrafish-pc", "ZFisher"}) == ["ZFisher", "zebrafish-pc"]
+
+
+@pytest.mark.parametrize("user, home, host, searched", [
+    ("runner", "runner", "localhost", []),
+    ("runner", "runner", "Zebrafish-PC.example", ["Zebrafish-PC"]),
+    ("zfisher", "zfisher-home", "Zebrafish-PC", ["Zebrafish-PC", "zfisher", "zfisher-home"]),
+    ("runnerbob", "Admin", "ubuntu-zed", ["runnerbob", "ubuntu-zed"]),  # only exact names are generic
+])
+def test_local_terms_skips_only_exactly_generic_identifiers(monkeypatch, user, home, host, searched):
+    spec = importlib.util.spec_from_file_location("release_scan", SCAN)
+    release_scan = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(release_scan)
+    monkeypatch.setattr(getpass, "getuser", lambda: user)
+    monkeypatch.setattr(os.path, "expanduser", lambda path: os.path.join("somewhere", home))
+    monkeypatch.setattr(socket, "gethostname", lambda: host)
+    assert release_scan.local_terms([]) == searched
 
 
 # ---- Re-review: annotated tag messages (and tagger fields) of reachable tags are scanned
