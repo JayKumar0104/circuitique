@@ -34,7 +34,7 @@ models:
     pins: ["2", "1"]                     # anode, cathode
     source: generic 1 A Schottky diode, not a vendor model
     fidelity: forward drop about 0.3 V at 35 mA by choice of parameters
-    assumes: [E2]
+    assumes: [E2, E3, E3_low, E3_high]
   D2:
     expect_value: LED_RED
     include: models/generic_supply.lib
@@ -110,12 +110,20 @@ scenarios:
       VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 0 V}
     loads: {OUT_LOAD: {kind: R, a: J3.2, b: J3.3, value: 1 Mohm}}
     analysis: {type: op}
+  full_scale:
+    ground: J1.2
+    temperature: 25 degC
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 12 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 5 V}
+    loads: {OUT_LOAD: {kind: R, a: J3.2, b: J3.3, value: 1 Mohm}}
+    analysis: {type: op}
   out_short:
     ground: J1.2
     temperature: 25 degC
     sources:
       VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 12 V}
-      VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 2.3 V}
+      VSENS: {kind: V, plus: J2.2, minus: J2.3, dc: 5 V}
     loads: {OUT_SHORT: {kind: R, a: J3.2, b: J3.3, value: 1 ohm}}
     analysis: {type: op}
 
@@ -235,6 +243,22 @@ requirements:
     at: U2.3
     min: 10.3 V
     max: 13.2 V
+  - id: E3_low
+    text: "regulator input voltage at 10.8 V input, full load"
+    source: "DESCRIPTION.md section 4 E3"
+    kind: sim.voltage
+    scenario: low_line
+    at: U2.3
+    min: 10.3 V
+    max: 13.2 V
+  - id: E3_high
+    text: "regulator input voltage at 13.2 V input, no external load"
+    source: "DESCRIPTION.md section 4 E3"
+    kind: sim.voltage
+    scenario: high_line
+    at: U2.3
+    min: 10.3 V
+    max: 13.2 V
   - id: E4
     text: "gain SENSOR to OUT at 10 Hz is 2"
     source: "DESCRIPTION.md section 4 E4"
@@ -338,8 +362,24 @@ requirements:
     text: "C5 used to at most 80 % of its rated voltage"
     source: "DESCRIPTION.md section 4, ratings"
     kind: rating.voltage
-    scenario: step
+    scenario: full_scale
     part: C5
+    rating_from: field
+    derating: 80 %
+  - id: RV_C3
+    text: "C3 used to at most 80 % of its rated voltage"
+    source: "DESCRIPTION.md section 4, ratings"
+    kind: rating.voltage
+    scenario: full_scale
+    part: C3
+    rating_from: field
+    derating: 80 %
+  - id: RV_C4
+    text: "C4 used to at most 80 % of its rated voltage"
+    source: "DESCRIPTION.md section 4, ratings"
+    kind: rating.voltage
+    scenario: full_scale
+    part: C4
     rating_from: field
     derating: 80 %
   - id: RV_D1
@@ -363,6 +403,27 @@ requirements:
     kind: rating.power
     scenario: out_short
     part: R4
+    basis: derated
+  - id: RP_R1
+    text: "R1 dissipates at most 50 % of its rating"
+    source: "DESCRIPTION.md section 4, ratings"
+    kind: rating.power
+    scenario: full_scale
+    part: R1
+    basis: derated
+  - id: RP_R2
+    text: "R2 dissipates at most 50 % of its rating"
+    source: "DESCRIPTION.md section 4, ratings"
+    kind: rating.power
+    scenario: full_scale
+    part: R2
+    basis: derated
+  - id: RP_R3
+    text: "R3 dissipates at most 50 % of its rating"
+    source: "DESCRIPTION.md section 4, ratings"
+    kind: rating.power
+    scenario: full_scale
+    part: R3
     basis: derated
   - id: X1
     text: "the simulated R, C and L equal KiCad's own SPICE export"

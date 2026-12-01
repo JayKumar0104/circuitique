@@ -1,4 +1,5 @@
-# Requirements for opamp_buffer, derived by hand from DESCRIPTION.md. The board of this example is placed but not routed.
+# Requirements for opamp_buffer. Connections and values are from DESCRIPTION.md; it states no electrical limits, so those
+# below are this example's own, worked out from the stated values (see each text). The board of this example is placed but not routed.
 circuitique_intent: 1
 title: op-amp buffer, simulation
 source: DESCRIPTION.md
@@ -10,6 +11,7 @@ models:
     subckt: GENERIC_OPAMP
     pins: ["3", "4", "2", "5", "1"]       # inp, inn, vp, vn, out
     source: generic behavioural model written for this example, not a vendor model
+    assumes: [O5]                          # the model does not draw its load current from the supply
     fidelity: single pole 1 MHz, no slew limit, no offset or bias current
     valid_range:
       voltage: [{between: ["2", "5"], min: 1.8 V, max: 6 V}]
@@ -39,10 +41,10 @@ requirements:
   - {id: K-DRC, kind: drc.clean, text: KiCad DRC reports nothing}
   - {id: K-PAR, kind: drc.parity, text: the board matches the schematic}
   - {id: A-NET, kind: artifact.netlist_current, text: the netlist is an export of this schematic}
-  - {id: O1, kind: sim.voltage, scenario: bias, at: U1.1, min: 2.45 V, max: 2.55 V, text: output at mid-supply}
-  - {id: O2, kind: sim.voltage, scenario: bias, at: R2.2, min: 2.45 V, max: 2.55 V, text: bias node at mid-supply}
-  - {id: O3, kind: sim.ac_gain, scenario: bode, at: J2.1, input: VSIG, frequency: 100 Hz, unit: dB, min: -1 dB, max: 0.1 dB}
-  - {id: O4, kind: sim.ac_cutoff, scenario: bode, at: J2.1, reference_frequency: 50 Hz, direction: low_pass, min: 1.4 kHz, max: 2.0 kHz}
-  - {id: O5, kind: sim.current, scenario: bias, through: VDD, max: 1 mA, text: supply current}
-  - {id: O6, kind: sim.ac_cutoff, scenario: bode, at: J2.1, reference_frequency: 50 Hz, direction: high_pass, min: 0.5 Hz, max: 5 Hz}
+  - {id: O1, kind: sim.voltage, scenario: bias, at: U1.1, min: 2.45 V, max: 2.55 V, text: "output at mid-supply (unity gain, no DC path from the input)"}
+  - {id: O2, kind: sim.voltage, scenario: bias, at: R2.2, min: 2.45 V, max: 2.55 V, text: "bias node at mid-supply: 5 V x R3/(R2+R3) = 2.5 V"}
+  - {id: O3, kind: sim.ac_gain, scenario: bode, at: J2.1, input: VSIG, frequency: 100 Hz, unit: dB, min: -1 dB, max: 0.1 dB, text: "passband at 100 Hz: R1 = 10k into R4 = 100k gives 20 log(100/110) = -0.83 dB"}
+  - {id: O4, kind: sim.ac_cutoff, scenario: bode, at: J2.1, reference_frequency: 50 Hz, direction: low_pass, min: 1.4 kHz, max: 2.0 kHz, text: "upper cutoff: C1 = 10 nF with 10k parallel 100k = 1751 Hz"}
+  - {id: O5, kind: sim.current, scenario: bias, through: VDD, max: 1 mA, text: "supply current: 25 uA divider plus the op-amp"}
+  - {id: O6, kind: sim.ac_cutoff, scenario: bode, at: J2.1, reference_frequency: 50 Hz, direction: high_pass, min: 0.5 Hz, max: 5 Hz, text: "lower cutoff, set by C3 and C2 with R1, R4 and the divider, is a few Hz at most"}
   - {id: X1, kind: sim.deck_matches_kicad}
