@@ -15,7 +15,7 @@ import tempfile
 from .engines.base import Proc, find_executable, run_process
 from ..model import LoadError
 from .model import Status
-from .project import local_libraries, sheet_tree
+from .project import library_files, local_libraries, sheet_tree
 
 ENV_VAR = "CIRCUITIQUE_KICAD_CLI"
 LOCATIONS = ("/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli", "/usr/bin/kicad-cli",
@@ -139,17 +139,12 @@ class KicadCli:
         if any(os.path.relpath(f, root).startswith("..") for f in files):
             raise StageError("the design files have no common directory")
         d = tempfile.mkdtemp(prefix="kicad-", dir=self.workdir)
-        for f in files:
+        # everything is copied and nothing is linked: kicad-cli and the commands below write into the copy, and a link would
+        # carry those writes to wherever a project points it
+        for f in [*library_files(libraries), *files]:
             dst = os.path.join(d, os.path.relpath(f, root))
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copyfile(f, dst)
-        for f in libraries:      # only read by kicad-cli, and possibly large: linked where the system allows it
-            dst = os.path.join(d, os.path.relpath(f, root))
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            try:
-                os.symlink(os.path.realpath(f), dst, target_is_directory=os.path.isdir(f))
-            except OSError:
-                (shutil.copytree if os.path.isdir(f) else shutil.copyfile)(f, dst)
         out = [os.path.join(d, os.path.relpath(os.path.abspath(p), root)) for p in paths]
         for p in out:
             if p.endswith(".kicad_sch") and sheet_tree(p)[1]:
@@ -191,9 +186,8 @@ class KicadCli:
         return o
 
     def _out(self, staged: str, name: str) -> str:
-        d = os.path.join(os.path.dirname(staged), "circuitique-out")
-        os.makedirs(d, exist_ok=True)
-        return os.path.join(d, name)
+        # a directory of its own, so that no name in the copied project can stand where an output is written
+        return os.path.join(tempfile.mkdtemp(prefix="out-", dir=self.workdir), name)
 
     # ---- checks (JSON)
 

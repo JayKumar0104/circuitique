@@ -530,8 +530,8 @@ def test_stand_in_leaves_hard_links_and_directories_alone(standin, tmp_path):
     (d / "file.txt").write_text("abcdefghij")
     assert standin("truncated", "-o", f"{d}/", cwd=tmp_path)[2] == 0 and (d / "file.txt").read_text() == "abcdefghij"
     os.link(victim, standin.owned / "hard.txt")
-    # the (fake) real tool rewrites the shared file itself; the stand-in must not cut it
-    assert standin("truncated", "-o", standin.owned / "hard.txt", cwd=tmp_path)[2] == 0 and victim.read_text() == "0123456789"
+    # a file shared with another name is refused before the real tool could write into it
+    assert standin("truncated", "-o", standin.owned / "hard.txt", cwd=tmp_path)[0] == 97 and victim.read_text() == "abcdefghij"
 
 
 @posix

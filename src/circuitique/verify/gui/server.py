@@ -30,7 +30,8 @@ from .. import html_report
 from ..cli import load_report, report_text, status_of
 from ..evidence import code_digest, snapshot
 from ..mutators import CATEGORIES
-from ..project import DIR_ROLES, ROLES, Project, hash_path, lineage, load_project, parse_intent, parse_project
+from ..project import (DIR_ROLES, ROLES, Project, hash_path, library_files, lineage, load_project, parse_intent, parse_project, rule_files,
+                       sheet_files)
 from ..quantity import show
 from ..registry import all_engines
 from ..runner import CURRENCY, run_project
@@ -85,7 +86,7 @@ class App:
             raise LoadError(f"{path} does not exist")
         self.root = full if os.path.isdir(full) else os.path.dirname(full)
         self.engines = engines or all_engines
-        self.lock, self.job, self.caps, self.current = threading.RLock(), None, None, None
+        self.lock, self.job, self.caps, self.current, self._private = threading.RLock(), None, None, None, None
         if not os.path.isdir(full):
             load_project(full)
             self.current = full
@@ -143,6 +144,13 @@ class App:
         if make:
             os.makedirs(d, exist_ok=True)
         return d
+
+    def _checkpoint(self, project: Project) -> str:
+        """Where a campaign keeps its results so far: a private directory of this server. A file inside the project could have been
+        shipped with it, with results nobody computed or as a link to somewhere else."""
+        if self._private is None:
+            self._private = tempfile.TemporaryDirectory(prefix="circuitique-gui-")
+        return os.path.join(self._private.name, hashlib.sha256(project.path.encode()).hexdigest()[:16] + ".jsonl")
 
     def _write(self, path: str, data: bytes, expect: str | None = None) -> None:
         """Replace ``path`` atomically. With ``expect``, only if its content still has that etag; the remaining window
@@ -223,6 +231,8 @@ class App:
         base = os.path.dirname(full)
         if os.path.splitext(full)[1] not in (".yaml", ".yml"):
             raise Refused("the project file needs a .yaml name")
+        if not os.path.isdir(base):
+            raise Refused(f"the directory of {rel} does not exist")
         obj = {"circuitique_project": "1", "name": name, "artifacts": {r: os.path.relpath(self.inside(p), base).replace(os.sep, "/") for r, p in arts.items()}}
         if intent:
             obj["intent"] = os.path.relpath(self.inside(intent), base).replace(os.sep, "/")
@@ -382,6 +392,16 @@ class App:
         """Engines read what the project and the intent name, so all of it has to be inside the opened tree."""
         named = [*p.artifacts.items(), ("intent", p.intent_path)]
         named += [(f"model {k}", p.resolve(m["include"])) for k, m in p.intent.models.items() if isinstance(m, dict) and isinstance(m.get("include"), str)]
+        for role, path in p.artifacts.items():
+            if path and os.path.isdir(path):
+                named += [(f"a file of {role}", os.path.join(base, f)) for base, dirs, names in os.walk(path) for f in [*dirs, *names]]
+        if p.artifact("schematic"):
+            named += [("a sub-sheet", s) for s in sheet_files(p.artifact("schematic"))]
+        for d in {os.path.dirname(x) for x in p.artifacts.values() if x}:      # KiCad also reads what lies beside the design
+            named += [(f"the link {f}", os.path.join(d, f)) for f in (os.listdir(d) if os.path.isdir(d) else ()) if os.path.islink(os.path.join(d, f))]
+        for f in rule_files(p):
+            if os.path.lexists(f):
+                named += [("a library, rule or project file", f)] + [("a library file", x) for x in (library_files([f]) if os.path.isdir(f) else [])]
         for what, path in named:
             if path:
                 try:
@@ -451,7 +471,7 @@ class App:
                 job.done, job.total = done, total
                 job.log.append(f"{id}: {state}")
             rep = run_coverage(project, seed=seed, cap=cap, workers=workers, engines=self.engines(), categories=cats, timeout=timeout, progress=progress,
-                               cancel=job.cancel, checkpoint=os.path.join(self._store(), "coverage-checkpoint.jsonl"))
+                               cancel=job.cancel, checkpoint=self._checkpoint(project))
             return {**rep, "snapshot": snap, "code": code_digest(), "created_utc": utc_now()}
         return self._start("coverage", work)
 
@@ -542,6 +562,9 @@ class App:
         if self.job and self.job.state == "running":
             self.job.cancel.set()
             self.job.thread.join(10)
+        if self._private is not None:
+            self._private.cleanup()
+            self._private = None
 
 
 def requirements_csv(rep: dict) -> str:
@@ -695,7 +718,8 @@ class Server(ThreadingHTTPServer):
 
     @property
     def url(self) -> str:
-        return f"http://localhost:{self.server_port}/#token={self.token}"
+        # the address that was bound: "localhost" may also name the other address family, where somebody else can listen
+        return f"http://{self.server_address[0]}:{self.server_port}/#token={self.token}"
 
 
 def cmd_gui(args) -> int:
@@ -711,6 +735,8 @@ def cmd_gui(args) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        for sig in (signal.SIGINT, signal.SIGTERM, *([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])):      # a second signal must not interrupt the ending of the programs
+            signal.signal(sig, signal.SIG_IGN)
         server.app.close()
         server.server_close()
     return 0

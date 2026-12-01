@@ -33,6 +33,7 @@ from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
+import stat
 import pickle
 import re
 import signal
@@ -643,7 +644,10 @@ class Checkpoint:
 
     def __init__(self, path: str | None, identity: str):
         self.path, self.identity, self.lock, self.known = path, identity, threading.Lock(), {}
-        if path and os.path.exists(path):
+        if path and os.path.lexists(path):
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                raise LoadError(f"{path} is a link or not a regular file; nothing is appended to it")
             with open(path, "rb") as raw:
                 if raw.read(8) not in (b"", b'{"key": '):
                     raise LoadError(f"{path} is not a coverage checkpoint; nothing is appended to it")
@@ -663,7 +667,7 @@ class Checkpoint:
         if not self.path:
             return
         line = json.dumps({"key": key, "identity": self.identity, "record": record}) + "\n"
-        with self.lock, open(self.path, "a+b") as fh:
+        with self.lock, os.fdopen(os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600), "a+b") as fh:
             if fh.tell():
                 fh.seek(-1, os.SEEK_END)
                 if fh.read(1) != b"\n":

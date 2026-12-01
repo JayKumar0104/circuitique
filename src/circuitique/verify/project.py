@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 import hashlib
 import os
 import re
+import stat
 
 import yaml
 
@@ -190,14 +191,36 @@ def load_project(path: str) -> Project:
     rel = obj.get("intent") if isinstance(obj, dict) else None
     if isinstance(rel, str) and rel:
         ipath = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(path)), rel))
+        require_regular(ipath)
         idata = read_input(ipath, ProjectError)
         loaded["intent"] = hashlib.sha256(idata).hexdigest()
         intent_obj = load_yaml(ipath, "intent", idata)
         if intent_obj is None:
             intent_obj = {}
     project = parse_project(obj, path, intent_obj=intent_obj)
+    for p in project.artifacts.values():
+        if p:
+            require_regular(p)
+            for base, _, names in os.walk(p) if os.path.isdir(p) else ():
+                for f in names:
+                    require_regular(os.path.join(base, f))
     project.loaded = loaded
     return project
+
+
+MAX_INPUT = 512 * 1024 * 1024      # no design file is larger; a project may name anything
+
+
+def require_regular(path: str) -> None:
+    """Refuse what cannot be read like a file: a pipe blocks for ever, a device never ends. What does not exist is no matter here."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+        raise LoadError(f"{path} is neither a regular file nor a directory")
+    if stat.S_ISREG(st.st_mode) and st.st_size > MAX_INPUT:
+        raise LoadError(f"{path} is larger than {MAX_INPUT // 1024 ** 2} MiB")
 
 
 def hash_path(path: str) -> str | None:
@@ -213,10 +236,12 @@ def hash_path(path: str) -> str | None:
                     continue
                 full = os.path.join(base, f)
                 rel = os.path.relpath(full, path).replace(os.sep, "/")
+                require_regular(full)
                 h.update(f"{rel}\0{hashlib.sha256(read_input(full)).hexdigest()}\n".encode())
         return h.hexdigest()
     if not os.path.exists(path):
         return None
+    require_regular(path)
     return hashlib.sha256(read_input(path)).hexdigest()
 
 
@@ -272,7 +297,7 @@ def local_libraries(directory: str) -> list:
             for uri in _URI.findall(read_input(f).decode("utf-8", "replace")):
                 if uri.startswith("${KIPRJMOD}"):
                     target = os.path.normpath(directory + "/" + uri[len("${KIPRJMOD}"):].lstrip("/\\"))
-                    if os.path.exists(target):
+                    if (target.endswith(".pretty") and os.path.isdir(target)) or (target.endswith(".kicad_sym") and os.path.isfile(target)):
                         out.add(target)
     for base, dirs, names in os.walk(directory):
         depth = 0 if base == directory else os.path.relpath(base, directory).count(os.sep) + 1
@@ -280,6 +305,23 @@ def local_libraries(directory: str) -> list:
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not d.endswith(("-backups", ".pretty"))) if depth < 3 else []
         out |= {os.path.join(base, f) for f in names if f.endswith(".kicad_sym")}
     return sorted(out)
+
+
+def library_files(libraries: list) -> list:
+    """The files of the given libraries that KiCad reads: a symbol file itself, the footprints directly inside a directory."""
+    out = []
+    for lib in libraries:
+        if os.path.isdir(lib):
+            out += [os.path.join(lib, f) for f in sorted(os.listdir(lib)) if f.endswith(".kicad_mod") and os.path.isfile(os.path.join(lib, f))]
+        else:
+            out.append(lib)
+    total = 0
+    for f in out:
+        require_regular(f)
+        total += os.path.getsize(f)
+    if total > MAX_INPUT:
+        raise LoadError(f"the libraries of the project are larger than {MAX_INPUT // 1024 ** 2} MiB")
+    return out
 
 
 def rule_files(project: Project) -> list:
