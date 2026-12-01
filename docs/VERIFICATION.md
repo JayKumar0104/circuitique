@@ -97,7 +97,7 @@ models:
 
 A connector or test point is bound with `{expect_symbol: "Connector_Generic:*", open: true}`. If parts from `Device` aren't recognised ("the netlist does not show that library 'Device' is KiCad's stock library"), the netlist was exported without KiCad's symbol library table; export it from a KiCad with its default tables, or bind the parts with `primitive` and `expect_value`.
 
-A part without a matching binding makes every requirement of the scenario not verified. A model outside its `valid_range` gives an indeterminate result, and so does a pass of a requirement the model `assumes`. Each analysis is run a second time with a finer step to estimate the numerical error, and a value closer to its limit than that error is indeterminate. Pin order in a binding can't be checked by the tool, so it has to come from the data sheet.
+A part without a matching binding makes every requirement of the scenario not verified. A model outside its `valid_range` gives an indeterminate result, and so does a pass of a requirement the model `assumes`. Each analysis is run a second time with a finer step to estimate the numerical error, and a value closer to its limit than that error is indeterminate. A behavioural model often works on without power, so a part with supply pins (by the pin types or names of its symbol) needs the supply range its model was made for, stated as in the example and excluding zero; without it nothing passes in that scenario, and the result says what to add. Pin order in a binding can't be checked by the tool, so it has to come from the data sheet.
 
 Some kinds need more than a limit:
 

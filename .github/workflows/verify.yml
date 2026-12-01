@@ -99,7 +99,7 @@ jobs:
             test "$code" = 3
             circuitique status "$p/project.yaml" "$p.json"
           done
-          code=0; circuitique coverage opamp_buffer/project.yaml --max-per-operator 1 --workers 2 --json cov.json --html cov.html || code=$?
+          code=0; circuitique coverage opamp_buffer/project.yaml --max-per-operator 1 --workers 2 --json cov.json || code=$?
           test "$code" = 3
       - name: Demonstration
         run: python examples/demo.py --out "$RUNNER_TEMP/demo"
