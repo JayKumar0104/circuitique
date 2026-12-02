@@ -26,8 +26,8 @@ them were evaluated; 3 when some do not, when nothing passes, when no mutant cou
 cancelled; 1 when files of the project changed meanwhile; 2 when the campaign could not be started.
 
 A selection (``--select``, ``--target``, see selection.py) makes only the mutants it matches; its counts are about those
-mutants alone. ``--engine`` runs only the engines named: the requirements of the others are not evaluated, and neither
-credited nor charged (nor counted as not passing for the exit code).
+mutants alone. ``--engine`` runs only the engines named: the requirements of the others are not evaluated, neither credited
+nor charged, and listed apart from those that do not pass; since they were not evaluated, the exit code is 3.
 """
 from __future__ import annotations
 
@@ -903,7 +903,7 @@ def part_table(defects: list, columns: list, facts_parts: dict, with_pins=(), st
                          "withheld": len(d["withheld"]), "suggest": suggestion(where, a, stated), "text": gap_text([p], a, where, d, stated)})
     untested = []
     for p, f in sorted(facts_parts.items()):
-        want = (["connectivity"] if p in with_pins else []) + ["footprint"] + ([] if "property:exclude_from_bom" in f else ["population"]) + (["value"] if re.match(r"[RCL]\d", p) else []) + (
+        want = (["connectivity"] if p in with_pins else []) + ["footprint"] + ([] if "property:exclude_from_bom" in f else ["population"]) + (["value"] if mutators.passive_kind(p, f) else []) + (
             ["rating"] if mutators._voltage_field(f) else [])
         miss = [a for a in want if (p, a, "design") not in rows]
         if miss:
@@ -943,13 +943,14 @@ def _own_file(path: str, project: Project) -> bool:
 class NoMutation(SelectionError):
     """The selection matches no mutation. ``unmatched``: {operator, reason} for every operator."""
 
-    def __init__(self, selection: Selection, unmatched: list):
+    def __init__(self, selection: Selection, unmatched: list, unused=()):
         groups: dict = {}
         for x in unmatched:
             groups.setdefault(x["reason"], []).append(x["operator"])
-        lines = [f"  {', '.join(ops[:8])}{f' and {len(ops) - 8} more' if len(ops) > 8 else ''}: {why}" for why, ops in groups.items()]
+        lines = [f"  {u['selector']} selected no mutant: {u['reason']}" for u in unused]
+        lines += [f"  {', '.join(ops[:8])}{f' and {len(ops) - 8} more' if len(ops) > 8 else ''}: {why}" for why, ops in groups.items()]
         super().__init__(f"not started: the selection matches no mutation ({selection.text()})" + "".join("\n" + x for x in lines[:40]))
-        self.unmatched = unmatched
+        self.unmatched, self.unused = unmatched, list(unused)
 
 
 def run_coverage(project: Project, *, seed: int = 0, cap: int = 4, workers: int = 4, engines=None, categories=None, operators=None,
@@ -973,7 +974,7 @@ def run_coverage(project: Project, *, seed: int = 0, cap: int = 4, workers: int 
                                  timeout=max(timeout, 120.0), skip=[p for p in (checkpoint, *outputs) if p and _own_file(p, project)], cancel=cancel,
                                  selection=selection)
         if targeted and not plan.mutations:
-            raise NoMutation(selection, plan.unmatched)
+            raise NoMutation(selection, plan.unmatched, plan.unused)
         camp = Campaign(plan.bench, engines, timeout=timeout, limit=mutant_limit, cancel=cancel, columns=columns,
                         only=(selection.engines or None) if selection is not None else None, selection=selection,
                         footprints=mutators.design_names(plan.bench)["footprints of"] if targeted else None)
@@ -1061,7 +1062,7 @@ def run_coverage(project: Project, *, seed: int = 0, cap: int = 4, workers: int 
             "recipes": plan.recipes, "mutants": records, "analysis": analysis,
             "runtime": {"total_s": round(time.monotonic() - t0, 1), "engines": runtime},
             "selection": None if selection is None else {
-                **selection.describe(), "cap": cap, "operators": plan.selected, "unmatched_operators": plan.unmatched,
+                **selection.describe(), "cap": cap, "operators": plan.selected, "unmatched_operators": plan.unmatched, "unused_values": plan.unused,
                 "about": f"the counts are about {'this selected mutant' if total == 1 else f'these {total} selected mutants'} only, not about the project" if targeted else
                          "every mutant of an untargeted campaign; only the engines named were run"},
         }
@@ -1256,6 +1257,7 @@ def render_targeted(rep: dict, *, limit: int = 25) -> str:
     out += [f"  {x['operator']:<26}  {x['targets']:>7}  {x['matched']:>7}  {x['made']:>4}" for x in s["operators"] if x["matched"]]
     if s["unmatched_operators"]:
         out.append(f"  {len(s['unmatched_operators'])} operator(s) made no mutant for this selection (reasons in the JSON report)")
+    out += [f"  {u['selector']} selected no mutant: {u['reason']}" for u in s.get("unused_values") or []]
     out += baseline_text(rep, limit)
     out += ["", f"  2. The selected mutants ({n})"]
     for r in rep["mutants"][:limit * 4]:
@@ -1291,7 +1293,9 @@ def exit_code(rep: dict) -> int:
     from .cli import EXIT_FAIL, EXIT_INCOMPLETE, EXIT_OK
     if not rep["originals_unchanged"]:
         return EXIT_FAIL
-    whole = not rep["baseline"]["not_passing"] and any(c["passing"] for c in rep["columns"]) and rep["states"]["executed"] and not rep["cancelled"]
+    # requirements of engines that were not run (--engine) were not evaluated either
+    whole = not rep["baseline"]["not_passing"] and not rep["baseline"].get("not_run") and any(c["passing"] for c in rep["columns"]) and \
+        rep["states"]["executed"] and not rep["cancelled"]
     return EXIT_OK if whole else EXIT_INCOMPLETE
 
 
@@ -1335,7 +1339,8 @@ def add_coverage_command(sub) -> None:
         return int(text)
     c = sub.add_parser("coverage", help="mutate copies of the project and report which checks notice which defects",
                        epilog="Exit code: 0 every stated requirement passes on the unmutated project and was evaluated; 3 some do not (or nothing could be "
-                              "executed, or it was cancelled), so the report is incomplete; 1 files of the project changed meanwhile; 2 not started "
+                              "executed, or it was cancelled, or --engine left some unevaluated), so the report is incomplete; 1 files of the project "
+                              "changed meanwhile; 2 not started "
                               "(also when a selector names nothing the project has, or the selection matches no mutation). Selector keys: "
                               + ", ".join(KEYS) + "; values are globs, separated by commas.")
     c.add_argument("project", help="project YAML")
