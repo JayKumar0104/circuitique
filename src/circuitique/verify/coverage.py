@@ -1048,7 +1048,7 @@ def run_coverage(project: Project, *, seed: int = 0, cap: int = 4, workers: int 
             "checks_without_a_pass": [c.key for c in base.columns if not base.passing(c) and c.key not in idle], "stated": stated}
         if base.skipped:
             baseline.update(not_run=[r for r in base.reqs if skipped(r)], checks_not_run=idle)
-        return {
+        rep = {
             "format": FORMAT, "tool": "circuitique", "kind": "coverage", "project": project.name, "seed": seed, "cap": cap,
             "identity": camp.identity, "kicad_cli": plan.bench.kicad_version, "cancelled": camp.cancel.is_set(),
             "originals_unchanged": tree_hashes(plan.bench.root, plan.bench.skip) == plan.bench.hashes,
@@ -1065,6 +1065,8 @@ def run_coverage(project: Project, *, seed: int = 0, cap: int = 4, workers: int 
                 "about": f"the counts are about {'this selected mutant' if total == 1 else f'these {total} selected mutants'} only, not about the project" if targeted else
                          "every mutant of an untargeted campaign; only the engines named were run"},
         }
+    from .recommend import attach      # advice about the gaps above (recommend.py); no count changes
+    return attach(rep, project)
 
 
 _SYM = {"detected": "D", "noted": "n", "withheld": "w", "missed": "M", "detected_outside": "o", "out_of_scope": ".", "blind": "b", "not_evaluated": "-",
@@ -1192,9 +1194,19 @@ def render_text(rep: dict, *, limit: int = 25) -> str:
     section("operators that need a missing tool", rep["unavailable"], lambda x: f"{x['operator']}: {x['reason']}")
     section("operators without a target", rep["inapplicable"], lambda x: f"{x['operator']}: {x['reason']}")
     out += ["", "  runtime " + f"{rep['runtime']['total_s']} s; " + "; ".join(
-        f"{n}: {x['executed']} runs, {x['reused']} reused, {x['runtime_s']} s" for n, x in rep["runtime"]["engines"].items()),
-        "", "  These are counts over the mutants listed above. They say nothing about defects that were not tried."]
+        f"{n}: {x['executed']} runs, {x['reused']} reused, {x['runtime_s']} s" for n, x in rep["runtime"]["engines"].items())]
+    out += _advice(rep)
+    out += ["", "  These are counts over the mutants listed above. They say nothing about defects that were not tried."]
     return "\n".join(out)
+
+
+def _advice(rep: dict) -> list:
+    """The first recommendations of the report (recommend.py), observed ones before general ones; nothing for a report without them."""
+    if "recommendations" not in rep:
+        return []
+    from .recommend import brief
+    return ["", *brief(rep["recommendations"], rep.get("recommendation_notes") or [],
+                       source="each with its template in the JSON report, or from `circuitique recommend` on it")]
 
 
 _SAID = {"detected": "detected by", "detected_outside": "failed outside its declared scope", "withheld": "pass withheld by",
@@ -1266,6 +1278,7 @@ def render_targeted(rep: dict, *, limit: int = 25) -> str:
     out += ["", "  4. Checks and mutants", "    D detected, n noted, w withheld, M missed in scope, o detected outside declared scope, . out of scope,",
             "    b blind (no input changed), - not evaluated, u unavailable, E error, ! false alarm, q quiet; numbers count mutants", ""]
     out += _matrix(rep["mutants"], rep["columns"])
+    out += _advice(rep)
     out += ["", "  These counts are about the selected mutants listed above. They say nothing about the rest of the design or about defects that were "
             "not tried."]
     return "\n".join(out)

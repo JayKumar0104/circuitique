@@ -81,11 +81,22 @@ def report_text(rep: dict) -> str:
         lines.append(f"  warning: {w}")
     for role in rep["missing_artifacts"]:
         lines.append(f"  warning: the {role} file named by the project does not exist")
+    if "recommendations" in rep:
+        lines.append(_advice_line(rep["recommendations"]))
     c = rep["counts"]
     lines += ["", f"Result: {rep['outcome'].upper()} ({c['pass']} pass, {c['fail']} fail, {c['not_verified']} not verified, "
               f"{c['indeterminate']} indeterminate, {c['not_applicable']} not applicable)"]
     lines.append("A pass covers the stated requirements in the stated scenarios only.")
     return "\n".join(lines)
+
+
+def _advice_line(recs: list) -> str:
+    """One line on the recommendations of a verify report (recommend.py)."""
+    if not recs:
+        return "  recommendations: none from this run's gaps or the project file"
+    obs = sum(1 for r in recs if r.get("basis") == "observed")
+    return (f"  recommendations: {obs} observed in this run, {len(recs) - obs} general from the project file; each with its template in the "
+            "JSON and HTML reports, or from `circuitique recommend` on the JSON report")
 
 
 def _guard_outputs(project, outputs) -> None:

@@ -41,7 +41,7 @@ C.screens.verify = async () => {
 async function reports(kind) {
   const all = (await api("reports")).reports.filter(r => r.kind === kind), good = all.filter(r => !r.error);
   if (!good.some(r => r.name === C.params[kind])) C.params[kind] = good.length ? good[0].name : null;
-  const label = r => kind === "verify" ? `${r.utc}  ${r.outcome}` : `${r.utc}  ${r.detected} of ${r.executed} detected${r.cancelled ? ", cancelled" : ""}`;
+  const label = r => kind === "verify" ? `${r.utc}  ${r.outcome}` : `${r.utc}  ${r.detected} of ${r.executed} detected${r.targeted ? " (targeted: selected mutants only)" : ""}${r.cancelled ? ", cancelled" : ""}`;
   const pick = good.length ? h("label", {}, "Report", select(good.map(r => [r.name, label(r)]), C.params[kind], v => { C.params[kind] = v; show(); })) : null;
   return {all, good, pick, name: C.params[kind]};
 }
@@ -71,7 +71,8 @@ C.screens.results = async () => {
         h("span", {class: m.basis.startsWith("verified") ? "num" : "num unverified-num", text: m.value}), h("span", {class: m.basis.startsWith("verified") ? "" : "dim", text: m.basis}), m.detail]))
       : empty("No requirement of this run carries a measurement."));
     else body = h("section", {}, fragment(parts[ui.tab]));
-    root.replaceChildren(tabs([["requirements", "Requirements"], ["findings", "Findings"], ["measurements", "Measurements"], ["waveforms", "Waveforms"], ["engines", "Engines"], ["identity", "Evidence identity"], ["meaning", "What a pass does not mean"]],
+    root.replaceChildren(tabs([["requirements", "Requirements"], ["findings", "Findings"], ["measurements", "Measurements"], ["waveforms", "Waveforms"], ["recommendations", "Recommendations"],
+      ["engines", "Engines"], ["identity", "Evidence identity"], ["meaning", "What a pass does not mean"]],
       ui.tab, t => { ui.tab = t; draw(); }), body);
   };
   draw();
@@ -87,12 +88,52 @@ C.screens.coverage = async () => {
     h("div", {class: "row"}, C.state.categories.map(k => { cats[k] = h("input", {type: "checkbox", checked: true}); return h("label", {}, cats[k], k.replace("_", " ")); })),
     h("div", {class: "row"}, s, c, w, t), h("button", {type: "button", class: "primary", disabled: running(), onclick: guard(() => start("coverage", {seed: +seed.value, cap: +cap.value, workers: +workers.value, timeout: +timeout.value,
       categories: Object.keys(cats).filter(k => cats[k].checked)}))}, "Run coverage"));
-  const out = [form, jobPanel("coverage")];
+  const out = [form, await targetedForm(workers, timeout), jobPanel("coverage")];
   if (!name) return [...out, empty("No coverage campaign has been run yet, so nothing is known about what these checks would notice.")];
   const rep = await api("report", {name});
   return [...out, h("div", {class: "row"}, pick), rep.changed.length ? h("div", {class: "problem", text: `Changed since this campaign: ${rep.changed.join(", ")}. Run it again.`}) : null,
     h("section", {}, fragment(rep.sections[0][2]))];
 };
+
+// A targeted campaign: only the mutants whose subjects match. Values are globs, several separated by commas; different fields must all hold.
+const SELECT_FIELDS = [["part", "Parts", "R10, C10"], ["pin", "Pins", "U1.3"], ["net", "Nets", "VOUT"], ["operator", "Operators", "value_x10"],
+  ["artifact", "Artifact (optional)", "bom"], ["requirement", "Requirement (optional)", "E1"]];
+
+async function targetedForm(workers, timeout) {      // the inputs of the campaign form above
+  const {engines} = await api("engines"), boxes = {}, f = {}, note = h("p", {class: "problem", hidden: true});
+  for (const [k, , eg] of SELECT_FIELDS) f[k] = h("input", {type: "text", placeholder: `for example ${eg}`, "aria-label": k});
+  const go = async () => {
+    note.hidden = true;
+    const select = Object.fromEntries(SELECT_FIELDS.map(([k]) => [k, f[k].value.trim()]).filter(([, v]) => v));
+    const chosen = Object.keys(boxes).filter(k => boxes[k].checked);
+    try {
+      if (!Object.keys(select).length) throw new Error("State at least one part, pin, net, operator, artifact or requirement; without one this is the whole campaign above.");
+      if (!chosen.length) throw new Error("Choose at least one engine.");
+      await start("coverage", {select, engines: chosen.length === engines.length ? [] : chosen, workers: +workers.value, timeout: +timeout.value});
+    } catch (e) { note.textContent = e.message; note.hidden = false; }
+  };
+  return section("Targeted campaign", h("p", {class: "dim", text: "Makes every mutant whose subject matches, and only those. The counts of such a run are about the selected mutants only. "
+      + "Each value must name something the project has; a typing error stops the run before anything is made."}),
+    ...SELECT_FIELDS.map(([k, label]) => h("div", {class: "field"}, h("label", {text: label}), f[k])),
+    h("div", {class: "row", role: "group", "aria-label": "Engines"}, h("span", {class: "dim", text: "Engines"}), engines.map(e => {
+      boxes[e.engine] = h("input", {type: "checkbox", checked: e.available});
+      return h("label", {}, boxes[e.engine], e.engine + (e.available ? "" : " (unavailable)"));
+    })), note, h("button", {type: "button", class: "primary", disabled: running(), onclick: go}, "Run targeted coverage"));
+}
+
+// A recommendation's button starts the targeted campaign its test command describes (the selection comes from the server's renderer).
+document.addEventListener("click", e => {
+  const b = e.target.closest && e.target.closest("button.run-targeted");
+  if (!b) return;
+  guard(async () => {
+    if (running()) throw new Error("A run is in progress; wait for it or cancel it.");
+    const run = JSON.parse(b.dataset.run || "null");
+    if (!run || !run.select || !run.select.length) throw new Error("This recommendation states no selection to run.");
+    C.job = await api("coverage", {select: run.select, engines: run.engines || [], workers: 2, timeout: 60});
+    location.hash = "#coverage";
+    poll(); show();
+  })();
+});
 
 C.screens.evidence = async () => {
   const {all, pick, name} = await reports("verify"), cov = (await api("reports")).reports.filter(r => r.kind === "coverage");

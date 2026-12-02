@@ -587,3 +587,51 @@ def test_deliberate_exclusions_rank_after_everything_else_whatever_their_count(t
              for i in range(1, 6)]
     first = R.from_mutation(mutate_report(names + mutants[-4:]))[0]
     assert first["missing_information"] == "whether the net names are part of the design intent" and not first["priority"]["deliberate_exclusion"]
+
+
+# ---- targeted or not; helpers for the reports and the interface
+
+def test_only_selectors_or_named_targets_make_a_campaign_targeted():
+    rep = coverage_report(VALUE_RECORDS[:2], VALUE_REQS)
+    assert not R.targeted(rep) and not R.targeted({**rep, "selection": None})
+    # --engine alone: every mutant of an untargeted campaign, so a requirement that never failed is still a finding
+    engines_only = {**rep, "selection": {"selectors": [], "clauses": [], "named": [], "engines": ["structural"]}}
+    assert not R.targeted(engines_only)
+    assert [r["category"] for r in R.recommend(engines_only)["recommendations"]] == [r["category"] for r in R.recommend(rep)["recommendations"]]
+    assert any(n.startswith("only structural was run") for n in R.recommend(engines_only)["notes"])
+    named = {**rep, "selection": {"selectors": [], "clauses": [["part=R10"]], "named": [{"name": "r10"}], "engines": None}}
+    assert R.targeted(named) and "requirement_scope" not in [r["category"] for r in R.recommend(named)["recommendations"]]
+
+
+@pytest.mark.parametrize("cmd, want", [
+    ("circuitique coverage project.yaml --select part=R10,C10 --select operator=value_x10",
+     {"select": ["part=R10,C10", "operator=value_x10"], "engines": []}),
+    ("circuitique coverage 'my project.yaml' --engine ngspice --select 'net=/A B'", {"select": ["net=/A B"], "engines": ["ngspice"]}),
+    ("circuitique coverage project.yaml --engine ngspice", None),          # no selector: that would be a whole campaign
+    ("circuitique coverage project.yaml --select part=R1 --checkpoint x", None),
+    ("circuitique coverage project.yaml --select", None),
+    ("circuitique verify project.yaml --engine ngspice", None),
+    ("circuitique mutate spec.yaml d.net --json after.json", None),
+    ("circuitique coverage project.yaml --select 'part=R1", None), (None, None),
+])
+def test_the_selection_of_a_targeted_command(cmd, want):
+    assert R.targeted_run(cmd) == want
+
+
+def test_a_brief_list_puts_observed_before_general():
+    recs = [{"id": "R1", "basis": "general", "category": "missing_requirement", "gap": "g1", "missing_information": "m1", "targeted_test": None},
+            {"id": "R2", "basis": "observed", "category": "requirement_scope", "gap": "g2", "missing_information": "m2", "targeted_test": "circuitique coverage p --select part=R2"},
+            {"id": "R3", "basis": "observed", "category": "incomplete_model", "gap": "g3", "missing_information": "m3", "targeted_test": None}]
+    lines = R.brief(recs, limit=2, source="see the JSON")
+    assert lines[0] == "  Recommendations: 2 observed (from what was run), 1 general (from the project file alone); see the JSON"
+    assert [x.split()[0] for x in lines[1:] if x.startswith("    R")] == ["R2", "R3"] and lines[-1] == "    ... 1 more"
+    assert "      test: circuitique coverage p --select part=R2" in lines
+    assert R.brief([], ["a note"]) == ["  Recommendations: none; a note"]
+
+
+def test_attaching_never_costs_the_report():
+    rep = {"kind": "coverage", "mutants": [], "analysis": {"residual": [{"id": "x"}]}}      # damaged: no mutant x, no kind of record
+    assert R.attach(rep) is rep and rep["recommendations"] == [] and isinstance(rep["recommendation_notes"], list)
+    broken = {"kind": "coverage", "mutants": "not a list", "analysis": {}}
+    R.attach(broken)
+    assert broken["recommendations"] == [] and broken["recommendation_notes"][0].startswith("no recommendation could be made: ")

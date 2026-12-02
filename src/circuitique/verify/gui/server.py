@@ -36,7 +36,9 @@ from ..project import (DIR_ROLES, ROLES, Project, hash_path, library_files, line
                        sheet_files)
 from ..quantity import show
 from ..registry import all_engines
+from ..recommend import targeted
 from ..runner import CURRENCY, run_project
+from ..selection import SelectionError, build as build_selection
 from . import kinds, spec_tools
 
 MAX_BODY = 2 * 1024 * 1024
@@ -461,12 +463,43 @@ class App:
             return run_project(project, engines=self.engines(), only=set(names), timeout=timeout, cancel=job.cancel, progress=progress)
         return self._start("verify", work)
 
+    def _selection(self, a):
+        """The selection of a coverage run (selection.py) from ``select`` ({KEY: "V,V" or [V, ...]}, or ["KEY=V,V", ...]) and ``engines``
+        (names; none: all). Malformed selectors and unknown engines are refused here; whether each value names something the project
+        has is checked when the run starts, before anything is made, and a mismatch ends the run with that message."""
+        sel, names = a.get("select"), a.get("engines")
+        texts: list = []
+        if isinstance(sel, dict):
+            for key, v in sel.items():
+                vals = v.split(",") if isinstance(v, str) else v
+                if not isinstance(vals, list) or not all(isinstance(x, str) for x in vals):
+                    raise Refused(f"select: {key}: expected text or a list of texts")
+                vals = [x.strip() for x in vals if x.strip()]
+                if vals:
+                    texts.append(f"{key}={','.join(vals)}")
+        elif isinstance(sel, list) and all(isinstance(x, str) for x in sel):
+            texts = sel
+        elif sel is not None:
+            raise Refused("select: expected {KEY: values} or a list of KEY=VALUE[,VALUE...] texts")
+        if names is not None and (not isinstance(names, list) or not all(isinstance(n, str) for n in names)):
+            raise Refused("engines: expected a list of engine names")
+        try:
+            out = build_selection(texts, (), names or ())
+            if out is not None:
+                out.check_engines([e.name for e in self.engines()])
+        except SelectionError as e:
+            raise Refused(str(e)) from None
+        return out
+
     def do_coverage(self, a) -> dict:
         from ..coverage import run_coverage
         cats = a.get("categories") or list(CATEGORIES)
         if not isinstance(cats, list) or not set(cats) <= set(CATEGORIES):
             raise Refused("unknown category")
-        seed, cap = int(_number(a.get("seed", 0), 0, 1e6, "seed")), int(_number(a.get("cap", 4), 0, 1e5, "limit per operator"))
+        selection = self._selection(a)
+        # with selectors every matching target is made, unless a limit is asked for (as on the command line)
+        seed = int(_number(a.get("seed", 0), 0, 1e6, "seed"))
+        cap = int(_number(a["cap"], 0, 1e5, "limit per operator")) if "cap" in a else 0 if selection is not None and selection.selects else 4
         workers, timeout = int(_number(a.get("workers", 4), 1, 32, "workers")), _number(a.get("timeout", 60), 1, 86400, "timeout")
 
         def work(job, project):
@@ -476,7 +509,7 @@ class App:
                 job.done, job.total = done, total
                 job.log.append(f"{id}: {state}")
             rep = run_coverage(project, seed=seed, cap=cap, workers=workers, engines=self.engines(), categories=cats, timeout=timeout, progress=progress,
-                               cancel=job.cancel, checkpoint=self._checkpoint(project))
+                               cancel=job.cancel, checkpoint=self._checkpoint(project), selection=selection)
             return {**rep, "snapshot": snap, "code": code_digest(), "created_utc": utc_now()}
         return self._start("coverage", work)
 
@@ -515,7 +548,8 @@ class App:
             try:
                 r = self._report(n)
                 row |= {"outcome": r.get("outcome"), "counts": r.get("counts"), "utc": r.get("started_utc") or r.get("created_utc")} if row["kind"] == "verify" else {
-                    "utc": r.get("created_utc"), "cancelled": r.get("cancelled"), "detected": r["analysis"]["defects_detected"], "executed": r["analysis"]["defects_executed"]}
+                    "utc": r.get("created_utc"), "cancelled": r.get("cancelled"), "detected": r["analysis"]["defects_detected"], "executed": r["analysis"]["defects_executed"],
+                    "targeted": targeted(r)}
             except (LoadError, KeyError, Refused) as e:
                 row["error"] = str(e)
             rows.append(row)
@@ -529,8 +563,8 @@ class App:
             changed += [k for k, v in snap["artifacts"].items() if v != (rep.get("snapshot") or {}).get("artifacts", {}).get(k)]
             if rep.get("code") != code_digest():
                 changed.append("Circuitique's own code")
-            return {"name": a["name"], "sections": [["coverage", "Coverage", html_report.coverage(rep)]], "changed": changed}
-        secs = [s for s in html_report.sections(rep) if s[0] != "coverage"]
+            return {"name": a["name"], "sections": [["coverage", "Coverage", html_report.coverage(rep, actions=True)]], "changed": changed}
+        secs = [s for s in html_report.sections(rep, actions=True) if s[0] != "coverage"]
         ms = [{"requirement": r["id"], "name": m.get("name"), "value": show(m["value"], m.get("unit") or "") if isinstance(m.get("value"), (int, float)) else str(m.get("value")),
                "detail": m.get("detail") or "", "basis": _basis_of(r)} for r in rep["requirements"] for m in r.get("measurements") or []]
         return {"name": a["name"], "outcome": rep.get("outcome"), "sections": [list(s) for s in secs], "kinds": sorted({r["kind"] for r in rep["requirements"]}), "measurements": ms}
