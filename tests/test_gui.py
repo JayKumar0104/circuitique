@@ -594,6 +594,83 @@ def test_coverage_campaign(gui, proj, monkeypatch):
         gui.call("coverage", 400, **bad)
 
 
+def fake_coverage(seen, **extra):
+    def fake(project, **kw):
+        seen.update(kw)
+        return {"tool": "circuitique", "kind": "coverage", "cancelled": False, "columns": [], "mutants": [], "states": {}, "planned": 1,
+                "analysis": {"defects_detected": 0, "defects_executed": 1}, **extra}
+    return fake
+
+
+def test_targeted_coverage_takes_selectors_and_engines(gui, proj, monkeypatch):
+    import circuitique.verify.coverage as cov
+    seen = {}
+    rec = {"id": "R1", "basis": "observed", "category": "missing_requirement", "gap": EVIL, "missing_information": "the intended value of R1",
+           "evidence": [{"mutant": "value_x10:R1", "outcome": "missed", "checks": ["structural netlist"]}], "template": EVIL, "requirement_kind": "structure.netlist",
+           "targeted_test": "circuitique coverage project.yaml --select part=R1 --select operator=value_x10", "why": "", "addresses": 1,
+           "priority": {"uncovered_defects": 1, "critical": [], "engine_available": True}}
+    monkeypatch.setattr(cov, "run_coverage", fake_coverage(seen, selection={"selectors": ["part=R1"], "clauses": [["part=R1"]], "named": [], "engines": ["structural"],
+                                                                             "operators": [], "unmatched_operators": []}, recommendations=[rec], recommendation_notes=[]))
+    gui.call("coverage", select={"part": " R1, C1 ", "pin": "", "operator": ["value_x10"]}, engines=["structural"], workers=2, timeout=9)
+    job = gui.finish()
+    s = seen["selection"]
+    # what the form gave, as the command line would have it; empty fields are no selector; with selectors every matching target is made
+    assert (s.text(), s.engines, seen["cap"]) == ("part=R1,C1 and operator=value_x10", ("structural",), 0)
+    assert gui.call("reports")["reports"][0]["targeted"] is True
+    html = gui.call("report", name=job["report"])["sections"][0][2]
+    assert "Targeted campaign." in html and EVIL not in html and hr_esc(EVIL) in html
+    run = re.search(r'class="run-targeted" data-run="([^"]*)"', html).group(1).replace("&quot;", '"')
+    assert json.loads(run) == {"select": ["part=R1", "operator=value_x10"], "engines": []}
+    # the button's selection is what the call takes
+    gui.call("coverage", select=json.loads(run)["select"], engines=[])
+    gui.finish()
+    assert seen["selection"].text() == "part=R1 and operator=value_x10" and seen["selection"].engines == () and seen["cap"] == 0
+    gui.call("coverage", select=["pin=U1.3"], cap=2)
+    gui.finish()
+    assert seen["cap"] == 2
+    gui.call("coverage", engines=["slow"])      # engines alone: the whole campaign, other engines not evaluated
+    gui.finish()
+    assert not seen["selection"].selects and seen["selection"].engines == ("slow",) and seen["cap"] == 4
+    gui.call("coverage")
+    gui.finish()
+    assert seen["selection"] is None
+
+
+@pytest.mark.parametrize("args, message", [
+    ({"select": {"colour": "red"}}, "unknown key 'colour'"), ({"select": {"pin": "R1"}}, "a pin is written REF.PIN, for example R1.2 (not 'R1')"),
+    ({"select": ["part"]}, "expected KEY=VALUE"), ({"select": "part=R1"}, "select: expected"), ({"select": {"part": 3}}, "part: expected text"),
+    ({"select": {"part": "R1"}, "engines": ["nobody"]}, "no such engine: nobody"), ({"engines": "structural"}, "engines: expected a list"),
+    ({"select": {"part": "R1"}, "cap": -1}, "limit per operator"),
+])
+def test_a_malformed_selection_is_refused_before_anything_runs(gui, monkeypatch, args, message):
+    import circuitique.verify.coverage as cov
+    seen = {}
+    monkeypatch.setattr(cov, "run_coverage", fake_coverage(seen))
+    out = gui.call("coverage", 400, **args)
+    assert message in out["error"] and seen == {} and gui.call("job")["job"] is None
+
+
+def test_a_selector_that_names_nothing_ends_the_run_with_that_message(gui, monkeypatch):
+    from circuitique.verify import kicad_cli
+    monkeypatch.setenv(kicad_cli.ENV_VAR, "/no/such/kicad-cli")       # parts and nets then come from the netlist and the board
+    gui.call("coverage", select={"part": "RX9"}, engines=["structural"], workers=1)
+    job = gui.finish()
+    assert job["state"] == "failed" and "part=RX9 matches nothing in this project" in job["error"] and job["report"] is None
+
+
+def test_verify_results_carry_recommendations(gui):
+    Slow.release.set()
+    gui.call("verify", engines=["structural", "slow"])
+    rep = gui.call("report", name=gui.finish()["report"])
+    secs = {i: h for i, _, h in rep["sections"]}
+    assert "<h3>Observed" in secs["recommendations"] and "<h3>General" in secs["recommendations"]
+
+
+def hr_esc(text):
+    from circuitique.verify.html_report import esc
+    return esc(text)
+
+
 def test_exports(gui, proj):
     Slow.release.set()
     gui.call("verify", engines=["structural", "slow"])

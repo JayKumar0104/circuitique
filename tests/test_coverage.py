@@ -849,7 +849,9 @@ def test_an_edit_during_the_campaign_does_not_reach_the_mutants(tmp_path):
         if done == 1:
             bom.write_text(orig.replace("100nF", "120nF"))
     rep = run(p, [e], workers=1, checkpoint=ck, progress=edit)
-    assert not rep["originals_unchanged"] and {**stable(rep), "originals_unchanged": True} == want
+    # the recommendations say so too (recommend.notes); everything else is what the unedited files give
+    assert rep["recommendation_notes"] == ["files of the project changed while the campaign ran: the report may not describe the current files"]
+    assert not rep["originals_unchanged"] and {**stable(rep), "originals_unchanged": True, "recommendation_notes": []} == want
     bom.write_text(orig)
     assert stable(run(p, [consistent(p)], workers=1, checkpoint=ck)) == want
 
@@ -1000,7 +1002,8 @@ OLD_KEYS = {"format", "tool", "kind", "project", "seed", "cap", "identity", "kic
 def test_an_untargeted_report_gains_only_an_empty_selection(tmp_path):
     p = project(tmp_path, "mfg.bom_consistency")
     rep = run(p, [consistent(p)])
-    assert set(rep) == OLD_KEYS | {"selection"} and rep["selection"] is None
+    # the selection, and the recommendations (recommend.py) added by the wiring; every other key is as before
+    assert set(rep) == OLD_KEYS | {"selection", "recommendations", "recommendation_notes"} and rep["selection"] is None
     assert not any(k in m for m in rep["mutants"] for k in ("subjects", "selected_by", "target_confirmed", "confirmed"))
     assert set(rep["baseline"]) == {"outcome", "counts", "engines", "not_passing", "checks_without_a_pass", "stated"}
 
@@ -1125,3 +1128,33 @@ def test_command_line_selection(tmp_path, capsys):
     args = ap.parse_args(["coverage", p.path, "--select", "part=C1", "--max-per-operator", "1", "--category", "control_clean", "--workers", "1"])
     with pytest.raises(coverage.NoMutation, match="not among the operators or categories of this campaign"):
         args.func(args)
+
+
+# ---- recommendations in the report (recommend.py)
+
+def test_a_report_carries_its_recommendations_and_the_text_names_the_first(tmp_path):
+    from circuitique.verify import recommend
+    p = project(tmp_path, "mfg.bom_consistency")
+    rep = run(p, [consistent(p)], selection=select(["part=C1"]))
+    recs = rep["recommendations"]
+    assert recs == recommend.recommend({k: v for k, v in rep.items() if not k.startswith("recommendation")}, p)["recommendations"]
+    # placement_shift:C1 changed a file that no requirement compares (the project states only Q0, a BOM check): one observed
+    # recommendation rests on it, and it is the first; a targeted campaign says nothing about requirements that never failed
+    first = recs[0]
+    assert first["basis"] == "observed" and [e["mutant"] for e in first["evidence"]] == ["placement_shift:C1"]
+    assert not any(e.get("outcome") == "never failed" for r in recs for e in r["evidence"])
+    assert any("targeted campaign (part=C1)" in n for n in rep["recommendation_notes"])
+    text = render_text(rep)
+    head = text.index("  Recommendations: ")
+    assert f"    {first['id']} (observed)" in text[head:] and f"      test: {first['targeted_test']}" in text[head:]
+    assert text.index("4. Checks and mutants") < head < text.index("These counts are about the selected mutants")
+
+
+def test_engines_alone_do_not_make_a_campaign_targeted(tmp_path):
+    from circuitique.verify import recommend
+    p = project(tmp_path, "mfg.bom_consistency", "mfg.placement_rows")
+    b, q = consistent(p), consistent(p, kind="mfg.placement_rows", role="placement")
+    rep = run(p, [b, q], selection=select(engines=[q.name]))
+    assert rep["selection"]["selectors"] == [] and not recommend.targeted(rep)
+    assert any(n.startswith(f"only {q.name} was run") for n in rep["recommendation_notes"])
+    assert not any("targeted campaign" in n for n in rep["recommendation_notes"])

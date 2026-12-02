@@ -291,6 +291,9 @@ def run_project(project: Project, *, engines=None, only=None, timeout: float = 6
         "waveforms": {k: plain(v) for x in eng_out for k, v in x.waveforms.items()},
     }
     report = json.loads(json.dumps(report))      # what is digested is exactly what will be read back
+    # advice from the gaps of this run and the project file (recommend.py); the digest covers verdicts and evidence, not this
+    from .recommend import attach
+    attach(report, project)
     report["digest"] = report_digest(report)
     return report
 

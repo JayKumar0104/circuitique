@@ -331,7 +331,7 @@ def _coverage_obs(rep: dict, it: Intent) -> list:
         if m is None or r.get("kind") == "error":       # an execution failure is no finding about the requirements
             continue
         out += _explain(m, r, cx)
-    for x in [] if rep.get("selection") else (rep.get("analysis") or {}).get("requirements") or []:     # targeted: no word on the rest
+    for x in [] if targeted(rep) else (rep.get("analysis") or {}).get("requirements") or []:     # targeted: no word on the rest
         if x.get("baseline") == "pass" and not x.get("failed_on") and x.get("in_scope_mutants_of_its_check"):
             col = x.get("check", "")
             out.append(_obs("never_failed", "coverage", {"requirement": x["id"], "outcome": "never failed", "checks": [col],
@@ -1340,6 +1340,24 @@ def recommend(rep: dict, project=None) -> dict:
             "recommendations": [{k: v for k, v in r.items() if not k.startswith("_")} for r in recs], "notes": notes(rep, project)}
 
 
+def targeted(rep: dict) -> bool:
+    """Whether a coverage report is about selected mutants only: its selection has selectors or named targets. A selection of
+    engines alone (``--engine``) makes every mutant of an untargeted campaign, so that report is not targeted."""
+    sel = rep.get("selection") if isinstance(rep, dict) else None
+    return isinstance(sel, dict) and bool(sel.get("selectors") or sel.get("clauses") or sel.get("named"))
+
+
+def attach(rep: dict, project=None) -> dict:
+    """``rep`` with ``recommendations`` and ``recommendation_notes`` (see ``recommend``) added. Advice only: a report digest does not
+    cover them, and a failure here leaves the report as it is, with the reason as a note."""
+    try:
+        res = recommend(rep, project)
+        rep["recommendations"], rep["recommendation_notes"] = res["recommendations"], res["notes"]
+    except Exception as e:      # advice must never cost the run it is about
+        rep["recommendations"], rep["recommendation_notes"] = [], [f"no recommendation could be made: {type(e).__name__}: {e}"]
+    return rep
+
+
 def _noticed(rep: dict) -> set:
     """(part, aspect) of every executed mutant that some check detected, inside or outside its declared scope."""
     return {(p, a) for m in rep.get("mutants") or [] if m.get("state") == "executed" and any(
@@ -1358,10 +1376,13 @@ def notes(rep: dict, project=None) -> list:
                    "recommendation was made")
     if kind == "coverage":
         a = rep.get("analysis") or {}
-        if rep.get("selection"):
-            sel = rep["selection"]
+        sel = rep.get("selection") or {}
+        if targeted(rep):
             out.append(f"a targeted campaign ({' '.join(sel.get('selectors') or []) or 'named targets'}): it is evidence about its "
                        f"{_plural(len(rep.get('mutants') or []), 'mutant')} only, so no requirement is said to have never failed")
+        elif sel.get("engines"):
+            out.append(f"only {', '.join(sel['engines'])} {'was' if len(sel['engines']) == 1 else 'were'} run: what the checks of the other engines "
+                       "would have noticed is not known")
         if rep.get("cancelled"):
             out.append("the campaign was cancelled: only the executed mutants are evidence")
         if rep.get("originals_unchanged") is False:
@@ -1471,6 +1492,48 @@ def _evidence_text(e: dict) -> str:
     if e.get("finding"):
         return f"finding {e['finding']}" + (f" ({', '.join(e.get('items') or [])})" if e.get("items") else "")
     return e.get("warning") or e.get("statement") or (f"the {e['artifact']} file" if e.get("artifact") else json.dumps(e))
+
+
+def targeted_run(cmd) -> dict | None:
+    """The selection a targeted coverage command states, as {"select": ["KEY=V,V", ...], "engines": [...]}, for an interface that
+    starts it; None for any other command and for a coverage command without a selector (which would be a whole campaign)."""
+    try:
+        args = shlex.split(cmd) if isinstance(cmd, str) else []
+    except ValueError:
+        return None
+    if args[:2] != ["circuitique", "coverage"]:
+        return None
+    out: dict = {"select": [], "engines": []}
+    it = iter(args[3:])
+    for a in it:
+        key = {"--select": "select", "--engine": "engines"}.get(a)
+        if key is None:
+            return None
+        v = next(it, None)
+        if v is None:
+            return None
+        out[key].append(v)
+    return out if out["select"] else None
+
+
+def brief(recs: list, notes=(), *, limit: int = 3, source: str = "") -> list:
+    """A few lines for a report's text: how many recommendations there are, observed ones before general ones, the first ``limit``
+    with their targeted test. ``source``: how to see them all."""
+    recs = recs or []
+    obs = [r for r in recs if r.get("basis") == "observed"]
+    gen = [r for r in recs if r.get("basis") != "observed"]
+    if not recs:
+        return [f"  Recommendations: none{'; ' + notes[0] if notes else ''}"]
+    out = [f"  Recommendations: {len(obs)} observed (from what was run), {len(gen)} general (from the project file alone)"
+           + (f"; {source}" if source else "")]
+    for r in [*obs, *gen][:limit]:
+        out.append(f"    {r['id']} ({r.get('basis')}) {_CAT.get(r['category'], r['category'])}: {r['gap']}")
+        out.append(f"      establish: {r['missing_information']}")
+        if r.get("targeted_test"):
+            out.append(f"      test: {r['targeted_test']}")
+    if len(recs) > limit:
+        out.append(f"    ... {len(recs) - limit} more")
+    return out
 
 
 def load_any(path: str) -> dict:

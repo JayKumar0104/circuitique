@@ -130,6 +130,28 @@ figure.wave .scroll > svg { display: block; width: 100%; min-width: 620px; heigh
 ul.cells { list-style: none; padding: 6px 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 3px 18px; font-size: 12.5px; }
 #meaning ul { padding-left: 18px; max-width: 90ch; }
 
+/* placement rows, diagnoses, recommendations, targeted campaigns */
+.prows td { font-size: 12.5px; } .prows td:first-child { white-space: nowrap; }
+.prows tr[data-result="fail"] > td:first-child { font-weight: 600; }
+.pst { font-size: 11.5px; font-weight: 600; } .pst-user, .pst-derived { color: var(--ink2); }
+.pst-not_established { color: var(--fail); }
+details.diags { margin-top: 6px; font-size: 12.5px; }
+details.diags > summary { color: var(--ink); font-weight: 600; }
+.diag { border-left: 3px solid var(--nv); background: var(--sunk); padding: 6px 10px; margin: 6px 0; overflow-wrap: anywhere; }
+.diag p { margin: 2px 0 6px; max-width: 110ch; }
+.diag > div { margin: 3px 0; }
+table.dpins { margin: 4px 0 6px; font-size: 12px; } table.dpins td, table.dpins th { padding: 2px 10px 2px 0; }
+pre.template { background: var(--surface); border: 1px solid var(--line); border-radius: 3px; padding: 6px 8px; font-size: 12px; white-space: pre; overflow-x: auto; }
+details.rec { border: 1px solid var(--line); border-radius: 4px; padding: 6px 10px; margin: 6px 0; }
+details.rec > summary { color: var(--ink); }
+details.rec[open] > summary { margin-bottom: 6px; }
+details.rec > div { margin: 3px 0; overflow-wrap: anywhere; max-width: 120ch; }
+.rec-general { border-style: dashed; }
+ul.ev, ul.notes { margin: 2px 0 6px; padding-left: 18px; font-size: 12.5px; overflow-wrap: anywhere; }
+.run-targeted { margin-top: 4px; }
+.targeted { border: 2px solid var(--accent); border-radius: 4px; padding: 8px 12px; margin: 0 0 12px; }
+.targeted > div, .targeted > p { margin: 3px 0; }
+
 @media (max-width: 900px) {
   .report header.top, .report nav.toc, .report main { padding-left: 16px; padding-right: 16px; }
   section { padding: 12px; }

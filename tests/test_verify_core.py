@@ -522,3 +522,28 @@ def test_interrupting_verify_stops_the_programs_it_started(proj, tmp_path, sig):
     with pytest.raises(OSError):
         os.kill(int(pid.read_text()), 0)
     assert list((home / "tmp").iterdir()) == []
+
+
+# ---- recommendations in the report (recommend.py)
+
+def test_a_report_carries_recommendations_outside_its_digest(proj):
+    from circuitique.verify import recommend
+    from circuitique.verify.cli import report_text
+    from circuitique.verify.evidence import report_digest
+    gap = {"execution": {"state": "established"}, "scenario": {"state": "established"},
+           "model": {"state": "not_established", "missing": [{"fact": "the model of U9 is not established", "how": "bind it", "withholds": "a pass"}]}}
+    rep = run_project(fake_project(proj), engines=[Fake([res(Verdict.INDETERMINATE, evaluation=gap)])])
+    # the keys every reader knows are all still there; recommendations and their notes are added
+    assert {"format", "tool", "version", "code", "project", "outcome", "counts", "notes", "snapshot", "requirements", "engines", "findings",
+            "measurements", "waveforms", "lineage_warnings", "digest"} <= set(rep)
+    recs = rep["recommendations"]
+    assert recs == recommend.recommend({k: v for k, v in rep.items() if not k.startswith("recommendation")}, load_project(str(proj / "project.yaml")))["recommendations"]
+    # A is withheld on a model fact: one observed recommendation about it
+    model = [r for r in recs if r["category"] == "incomplete_model"]
+    assert len(model) == 1 and model[0]["basis"] == "observed" and model[0]["affects"]["requirements"] == ["A"]
+    # advice, not evidence: the digest covers verdicts and evidence identities only, so it is the same with or without them
+    bare = {k: v for k, v in rep.items() if not k.startswith("recommendation")}
+    assert rep["digest"] == report_digest(bare) == report_digest({**rep, "recommendations": []})
+    observed = sum(r["basis"] == "observed" for r in recs)
+    assert f"  recommendations: {observed} observed in this run, {len(recs) - observed} general from the project file" in report_text(rep)
+    assert "recommendations:" not in report_text(bare)        # a report written before them reads as before

@@ -244,3 +244,131 @@ def test_fault_and_tolerance_tables():
     assert "D detected" in page and "~ indeterminate" in page and evil not in page
     assert "1 kHz" in page and "2 kHz" in page and "25 %" in page
     assert "No tolerance" in statistics({"requirements": []})
+
+
+# ---- placement rows, diagnoses, recommendations, targeted campaigns
+
+def prow(ref, result, **kw):
+    """A row record as mfg.placement_position writes it (placement._record)."""
+    row = {"ref": ref, "footprint": "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical", "side": "top",
+           "expected": {"x": 10.0, "y": 5.0, "rotation": 0.0}, "observed": {"x": 10.0, "y": 3.73, "rotation": 90.0},
+           "error": {"position_mm": 1.27, "dx_mm": 0.0, "dy_mm": -1.27, "rotation_deg": 90.0},
+           "tolerance": {"position_mm": 2.5, "rotation_deg": 0.5, "from": "group 1", "source": "candidate centres differ", "rotation_from": "placement block",
+                         "rotation_source": ""},
+           "frame": {"origin": "drill_origin", "y_axis": "up", "units": "mm", "rotation": "ccw"},
+           "convention": {"point": "pad_centre", "location": "centre of the numbered pads", "point_from": "parts J3", "point_status": "user",
+                          "rotation_offset": 270.0, "rotation_from": "parts J3", "rotation_status": "documented", "source": "assembler preview",
+                          "reference": "placement guide, issue 3"},
+           "compared": ["position", "rotation"], "result": result}
+    for k, v in kw.items():
+        row[k] = {**row[k], **v} if isinstance(v, dict) else v
+    return row
+
+
+def test_placement_rows_are_a_table_not_raw_text():
+    rows = [prow("J3", "fail"),
+            # the zero rotation nobody states: rotation not compared, the part not passed
+            prow("J4", "not compared", expected={"rotation": None}, error={"rotation_deg": None}, compared=["position"],
+                 convention={"rotation_offset": None, "rotation_from": None, "rotation_status": "not established"})]
+    r = req("M-POS", "fail", kind="mfg.placement_position", engine="manufacturing", scope={"rows": rows, "file_rows": 2, "parts": ["J3", "J4"]})
+    html = hr.requirements(report(requirements=[r]))
+    table = html[html.index("Placement rows of M-POS"):]
+    text = re.sub(r"<[^>]+>", " ", table)
+    # J3: expected (10, 5) at 0 deg, the row gives (10, 3.73) at 90 deg: 1.27 mm and +90 deg off; tolerance 2.5 mm from group 1
+    assert "J3" in text and "10, 5" in text and "10, 3.73" in text and "1.27 mm" in text and "+90 deg" in text
+    assert "2.5 mm" in text and "from group 1: candidate centres differ" in text and "from placement block" in text
+    assert "pad_centre" in text and "centre of the numbered pads" in text and "270 deg offset" in text and "documented" in text
+    assert "placement guide, issue 3; assembler preview" in text
+    j4 = text[text.index("J4"):]
+    assert "rotation not established" in j4 and "rotation not compared" in j4 and "not established" in j4 and "Not compared" in j4
+    assert '<tr data-result="fail">' in table and 'class="chip v-pass"' not in table
+    # the scope details no longer carry the row records as JSON
+    scope = html[html.index("<summary>scope</summary>"):html.index("</details>", html.index("<summary>scope</summary>"))]
+    assert "2 part(s), in the table of placement rows" in scope and "pad_centre" not in scope and "file_rows: 2" in scope
+
+
+def no_dc(template='loads: {J4_3: {kind: R, a: J4.3, b: "<ENGINEER: the pin it returns to>", value: "<ENGINEER: resistance at J4.3 in this scenario>"}}', **kw):
+    return {"kind": "no_dc_path", "class": "scenario", "nets": ["/SENSE"],
+            "pins": [{"pin": "C3.1", "kind": "Device:C", "why": "a capacitor passes no DC"},
+                     {"pin": "J4.3", "kind": "Connector_Generic:Conn_01x03, connector", "role": "", "why": "nothing is attached to it in this scenario"}],
+            "other": [], "missing": "what holds J4.3 in scenario s1", "remedy": "state what is connected at J4.3 in scenario s1 as a load",
+            "template": template, "summary": "the scenario leaves /SENSE with no DC path to ground", **kw}
+
+
+def test_diagnoses_of_results_and_findings():
+    weak = {"kind": "held_by_junctions", "class": "design", "nets": ["/B"], "held_by": [{"pin": "D1.1", "kind": "diode", "via": "junction"}],
+            "runs": [{"net": "/B", "fine": 0.41, "coarse": 0.39, "at": "at the operating point"}], "missing": "a path", "remedy": "a bias resistor",
+            "template": "", "summary": "/B is held only through D1.1 (junctions)"}
+    r = req("E1", "indeterminate", evaluation={"execution": {"state": "established"}, "diagnosis": [weak]},
+            measurements=[{"name": "voltage", "value": 0.4, "unit": "V", "detail": ""}])
+    f = {"engine": "ngspice", "kind": "sim.floating", "message": "scenario s1: nodes without a DC path", "severity": "error", "items": ["s1"],
+         "detail": {"diagnosis": [no_dc()]}}
+    rep = report(requirements=[r], findings=[f])
+    reqs, finds = hr.requirements(rep), hr.findings(rep)
+    # an indeterminate number stays simulation output, with or without a diagnosis
+    assert "Simulation output, not a verified result" in reqs
+    text = re.sub(r"<[^>]+>", " ", reqs)
+    assert "Held only through junctions" in text and "D1.1" in text and "410 mV" in text and "390 mV" in text and "a bias resistor" in text
+    assert '<pre class="template">' not in reqs          # no template: nothing to show
+    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", finds))
+    assert "In the scenario" in text and "C3.1 Device:C a capacitor passes no DC" in text and "nothing is attached to it in this scenario" in text
+    assert "Missing: what holds J4.3 in scenario s1" in text and "Remedy: state what is connected at J4.3" in text
+    pre = re.search(r'<pre class="template">(.*?)</pre>', finds, re.S).group(1)
+    assert pre == 'loads: {J4_3: {kind: R, a: J4.3, b: &quot;&lt;ENGINEER: the pin it returns to&gt;&quot;, value: &quot;&lt;ENGINEER: resistance at J4.3 in this scenario&gt;&quot;}}'
+    # a finding without a diagnosis is shown as before
+    assert "<details" not in hr.findings(report(findings=[{**f, "detail": {}}])) and "<details" not in hr.findings(report(findings=[{k: v for k, v in f.items() if k != "detail"}]))
+
+
+def rec(rid, basis, test=None, template="components: {C1: {rating: \"<ENGINEER: from the data sheet>\"}}", **kw):
+    return {"id": rid, "origin": "coverage" if basis == "observed" else "configuration", "origins": [], "basis": basis, "category": "missing_requirement",
+            "gap": f"gap of {rid}", "evidence": [{"mutant": f"value_x10:{rid}", "outcome": "missed", "checks": ["structural netlist"]}] if basis == "observed" else
+            [{"statement": "the specification states no value"}], "affects": {}, "verification": "structure", "missing_information": f"fact of {rid}",
+            "requirement_kind": "structure.netlist", "template": template, "targeted_test": test, "why": "because", "addresses": 1,
+            "priority": {"rank": 1, "uncovered_defects": 1 if basis == "observed" else 0, "concern": "independent intent", "critical": [], "engine_available": True}, **kw}
+
+
+def test_recommendations_keep_observed_and_general_apart():
+    cov_test = "circuitique coverage project.yaml --select part=R10 --select operator=value_x10"
+    recs = [rec("R1", "observed", cov_test), rec("R2", "observed", "circuitique verify project.yaml --engine ngspice"), rec("R3", "general", None, template=EVIL)]
+    html = hr.recommendations(recs, ["a targeted campaign (part=R10): it is evidence about its 1 mutant only"])
+    observed, general = html.index("<h3>Observed"), html.index("<h3>General")
+    assert observed < html.index(">R1<") < html.index(">R2<") < general < html.index(">R3<")
+    assert "fact of R1" in html and "value_x10:R1 missed (structural netlist)" in html and f"<code>{cov_test}</code>" in html
+    assert "the specification states no value" in html and "a targeted campaign (part=R10)" in html
+    # a template is text: escaped, in a pre element
+    assert EVIL not in html and f'<pre class="template">{hr.esc(EVIL)}</pre>' in html
+    assert "<button" not in html          # the standalone report starts nothing
+    acts = hr.recommendations(recs, actions=True)
+    buttons = re.findall(r'<button type="button" class="run-targeted" data-run="([^"]*)">', acts)
+    assert [json.loads(b.replace("&quot;", '"')) for b in buttons] == [{"select": ["part=R10", "operator=value_x10"], "engines": []}]
+    assert "carries no recommendations" in hr.recommendations(None) and hr.recommendations([]).count("None.") == 2
+
+
+def test_recommendations_in_the_whole_report_and_its_coverage():
+    page = hr.render(report(recommendations=[rec("R1", "general", template=EVIL)], recommendation_notes=[EVIL]),
+                     {**evil_coverage(), "recommendations": [rec("R2", "observed", f"circuitique coverage p --select part={EVIL}", gap=EVIL)], "recommendation_notes": []})
+    p = Page(page)
+    assert '<section id="recommendations">' in page and "img" not in p.tags and not [a for a, _ in p.attrs if a.startswith("on")]
+    assert not re.findall(r'<button[^>]*run-targeted', page)        # nothing to start in a standalone page
+    assert hr.esc(EVIL) in page.split('<section id="recommendations">')[1].split("</section>")[0]
+    old = hr.render(report())        # a report written before recommendations existed
+    assert "carries no recommendations" in old
+
+
+def test_a_targeted_campaign_states_its_selection_before_any_count():
+    cov = {"columns": [], "planned": 2, "states": {"executed": 2}, "seed": 0, "cap": 0, "mutants": [], "analysis": {"defects_executed": 2, "defects_detected": 1},
+           "selection": {"selectors": ["part=R10"], "clauses": [["part=R10", "operator=value_*"]], "named": [{"name": "gain", "select": {}, "engines": [], "text": "sets the gain"}],
+                         "engines": ["structural"], "operators": [{"operator": "value_x10", "targets": 9, "matched": 1, "made": 1}, {"operator": "dnp_set", "targets": 9, "matched": 0, "made": 0}],
+                         "unmatched_operators": [{"operator": "dnp_set", "reason": "none of its 9 target(s) matches the selection"}]}}
+    html = hr.coverage(cov)
+    head = html.index("Targeted campaign.")
+    assert head < html.index('<div class="tiles">')
+    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
+    assert "Selection: part=R10 and operator=value_*" in text and "target gain : sets the gain" in text
+    assert "The counts below are about these 2 selected mutants only." in text and "Engines run: structural; the checks of the other engines were not evaluated" in text
+    assert "value_x10 9 1 1" in text and "dnp_set 9" not in text and "1 operator(s) made no mutant for this selection" in text
+    assert "none of the selected mutants made it fail" in text
+    # engines alone: the whole campaign, with the other engines' checks not evaluated; no targeted header
+    plain = hr.coverage({**cov, "selection": {"selectors": [], "clauses": [], "named": [], "engines": ["structural"], "operators": [], "unmatched_operators": []}})
+    assert "Targeted campaign" not in plain and "Only structural was run; the checks of the other engines were not evaluated." in plain
+    assert "Targeted campaign" not in hr.coverage({**cov, "selection": None}) and "Only" not in hr.coverage({**cov, "selection": None})

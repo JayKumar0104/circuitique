@@ -15,6 +15,7 @@ import os
 
 from ..model import LoadError
 from .quantity import parse, show
+from .recommend import _evidence_text, targeted as _targeted, targeted_run
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gui", "static")
 VERDICTS = {"pass": ("✓", "Pass"), "fail": ("✕", "Fail"), "not_verified": ("?", "Not verified"), "indeterminate": ("≈", "Indeterminate"),
@@ -169,8 +170,17 @@ def _measured_rows(r: dict) -> str:
     return "".join(out) or '<span class="dim">no measurement</span>'
 
 
+def _rows_of(r: dict) -> list | None:
+    """The placement row records of a result (mfg.placement_position), or None."""
+    rows = (r.get("scope") or {}).get("rows") if isinstance(r.get("scope"), dict) else None
+    return rows if isinstance(rows, list) and all(isinstance(x, dict) for x in rows) else None
+
+
 def _scope(scope: dict) -> str:
+    rows = scope.get("rows")
     scope = {k: v for k, v in scope.items() if k != "analysis"}      # shown in its own section
+    if isinstance(rows, list) and all(isinstance(x, dict) for x in rows):       # placement rows: a table below the requirements
+        scope["rows"] = f"{len(rows)} part(s), in the table of placement rows"
     return "; ".join(f"{k}: {', '.join(map(str, v)) if isinstance(v, list) else json.dumps(v) if isinstance(v, dict) else v}" for k, v in scope.items())
 
 
@@ -209,15 +219,18 @@ def requirements(rep: dict) -> str:
             + (f'<div class="dim">source: {esc(r["source"])}</div>' if r.get("source") else "")
             + (f'<details><summary>parameters</summary><pre>{esc(json.dumps(params, indent=1, ensure_ascii=False))}</pre></details>' if params else "")
             + f'</td><td data-h="Measured">{_measured(r)}</td>'
-            f'<td data-h="Reason">{esc(r.get("reason"))}' + missing(r) + (f'<ul class="caveats" aria-label="Caveats">{caveats}</ul>' if caveats else "") + "</td>"
+            f'<td data-h="Reason">{esc(r.get("reason"))}' + missing(r) + diagnoses((r.get("evaluation") or {}).get("diagnosis"))
+            + (f'<ul class="caveats" aria-label="Caveats">{caveats}</ul>' if caveats else "") + "</td>"
             f'<td data-h="Evidence"><div><span class="dim">{esc(r.get("engine") or "no engine")} run:</span> <span class="st st-{esc(status)}">{esc(str(status).replace("_", " "))}</span></div>'
             f'<div class="val val-{esc(validity)}">{esc(VALIDITY.get(validity, validity))}</div>' + basis(r)
             + (f'<details><summary>scope</summary>{esc(_scope(r["scope"]))}</details>' if r.get("scope") else "") + "</td></tr>")
     if not rows:
         return '<p class="empty">The intent file states no requirement.</p>'
+    placed = "".join(f'<h3>Placement rows of {esc(r.get("id"))} {chip(r.get("verdict"))}</h3>{placement_rows(_rows_of(r))}'
+                     for r in rep.get("requirements") or [] if _rows_of(r) is not None)
     return ('<div class="scroll"><table class="reqs stack"><thead><tr><th>Verdict</th><th>Requirement</th><th>Measured and limits</th><th>Reason</th>'
             f'<th>Evidence</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
-            + ('<h3>Caveats of these verdicts</h3><ol class="caveats">' + "".join(f"<li>{esc(c)}</li>" for c in notes) + "</ol>" if notes else ""))
+            + placed + ('<h3>Caveats of these verdicts</h3><ol class="caveats">' + "".join(f"<li>{esc(c)}</li>" for c in notes) + "</ol>" if notes else ""))
 
 
 def findings(rep: dict) -> str:
@@ -228,11 +241,198 @@ def findings(rep: dict) -> str:
         return '<p class="empty">No engine reported a finding. Engines that did not run report nothing; see Engines.</p>'
     out = []
     for name, fs in groups.items():
-        rows = "".join(f'<tr><td class="sev sev-{esc(f.get("severity"))}">{esc(f.get("severity"))}</td><td><code>{esc(f.get("kind"))}</code></td><td>{esc(f.get("message"))}</td></tr>'
+        rows = "".join(f'<tr><td class="sev sev-{esc(f.get("severity"))}">{esc(f.get("severity"))}</td><td><code>{esc(f.get("kind"))}</code></td><td>{esc(f.get("message"))}'
+                       + diagnoses((f.get("detail") or {}).get("diagnosis") if isinstance(f.get("detail"), dict) else None) + "</td></tr>"
                        for f in fs[:500])
         out.append(f'<h3>{esc(name)} <span class="dim">{len(fs)}</span></h3><div class="scroll"><table class="stack"><thead><tr><th>Severity</th><th>Kind</th><th>Finding</th>'
                    f'</tr></thead><tbody>{rows}</tbody></table></div>' + (f'<p class="dim">{len(fs) - 500} more in the JSON report.</p>' if len(fs) > 500 else ""))
     return "".join(out)
+
+
+# ---- placement rows, diagnoses and recommendations
+
+def _mm(v, unit: str = "mm") -> str:
+    n = _num(v)
+    return "-" if n is None else f"{n:.6g} {unit}".rstrip()
+
+
+def _signed(v, unit: str) -> str:
+    n = _num(v)
+    return "-" if n is None else f"{n:+.4g} {unit}"
+
+
+_ROW_RESULT = {"pass": "pass", "fail": "fail"}
+
+
+def _row_result(result) -> str:
+    """pass and fail as verdict chips; anything else (not compared) as an open question, never as a pass."""
+    if result in _ROW_RESULT:
+        return chip(_ROW_RESULT[result])
+    return f'<span class="chip v-not_verified"><span class="mark" aria-hidden="true">?</span>{esc(str(result or "not compared").capitalize())}</span>'
+
+
+def _where(what, frm, status, extra="") -> str:
+    """A stated value, where it was stated and with what status ("not established" when nothing states it)."""
+    if what in (None, ""):
+        return '<span class="ly-no">not established</span>'
+    return (f"{esc(what)}" + (f'<div class="dim">from {esc(frm)}</div>' if frm else "") + (f'<div class="dim">{esc(extra)}</div>' if extra else "")
+            + (f'<div class="pst pst-{esc(str(status).replace(" ", "_"))}">{esc(status)}</div>' if status else ""))
+
+
+def placement_rows(rows: list) -> str:
+    """One line per compared part of a placement requirement (``scope['rows']`` of mfg.placement_position): expected and observed
+    position and rotation, the difference, the tolerance and where it came from, and where the point and the zero rotation came from."""
+    if not rows:
+        return '<p class="empty">No part was compared.</p>'
+    out = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        e, o, d, t, c = (r.get(k) if isinstance(r.get(k), dict) else {} for k in ("expected", "observed", "error", "tolerance", "convention"))
+        exp = (f'<span class="num">{esc(_mm(e.get("x"), ""))}, {esc(_mm(e.get("y"), ""))}</span>' if _num(e.get("x")) is not None else '<span class="ly-no">position not established</span>')
+        exp += "<br>" + (f'<span class="num">{esc(_mm(e.get("rotation"), "deg"))}</span>' if _num(e.get("rotation")) is not None else '<span class="ly-no">rotation not established</span>')
+        obs = f'<span class="num">{esc(_mm(o.get("x"), ""))}, {esc(_mm(o.get("y"), ""))}</span><br><span class="num">{esc(_mm(o.get("rotation"), "deg"))}</span>'
+        diff = ((f'<span class="num">{esc(_mm(d.get("position_mm")))}</span> <span class="dim">({esc(_signed(d.get("dx_mm"), ""))}, {esc(_signed(d.get("dy_mm"), "mm"))})</span>'
+                 if _num(d.get("position_mm")) is not None else '<span class="dim">position not compared</span>')
+                + "<br>" + (f'<span class="num">{esc(_signed(d.get("rotation_deg"), "deg"))}</span>' if _num(d.get("rotation_deg")) is not None else '<span class="dim">rotation not compared</span>'))
+        tol = (f'<span class="num">{esc(_mm(t.get("position_mm")))}</span>' + (f' <span class="dim">from {esc(t.get("from"))}' + (f": {esc(t['source'])}" if t.get("source") else "") + "</span>" if t.get("from") else "")
+               + f'<br><span class="num">{esc(_mm(t.get("rotation_deg"), "deg"))}</span>'
+               + (f' <span class="dim">from {esc(t.get("rotation_from"))}' + (f": {esc(t['rotation_source'])}" if t.get("rotation_source") else "") + "</span>" if t.get("rotation_from") else ""))
+        point = _where(c.get("point"), c.get("point_from"), c.get("point_status"), c.get("location") or "")
+        zero = _where(None if c.get("rotation_offset") is None else f'{_mm(c.get("rotation_offset"), "deg")} offset', c.get("rotation_from"), c.get("rotation_status"))
+        ref = "; ".join(x for x in (c.get("reference"), c.get("source")) if x)
+        clash = "".join(f'<div class="ly-no">{esc(x.get("field"))}: {esc(" and ".join(map(str, x.get("entries") or [])))} disagree</div>' for x in r.get("clashes") or [] if isinstance(x, dict))
+        out.append(f'<tr data-result="{esc(r.get("result"))}"><td data-h="Part"><b class="id">{esc(r.get("ref"))}</b><div class="dim">{esc(r.get("footprint"))}, {esc(r.get("side"))}</div></td>'
+                   f'<td data-h="Result">{_row_result(r.get("result"))}{clash}</td><td data-h="Expected">{exp}</td><td data-h="Observed">{obs}</td><td data-h="Difference">{diff}</td>'
+                   f'<td data-h="Tolerance">{tol}</td><td data-h="Point">{point}</td><td data-h="Zero rotation">{zero}</td>'
+                   f'<td data-h="Stated by">{esc(ref) or "-"}</td></tr>')
+    return ('<div class="scroll"><table class="prows stack"><thead><tr><th>Part</th><th>Result</th><th>Expected x, y (mm), rotation</th><th>Observed</th>'
+            '<th>Difference</th><th>Tolerance and where it comes from</th><th>Point</th><th>Zero rotation</th><th>Reference, source</th></tr></thead>'
+            f'<tbody>{"".join(out)}</tbody></table></div>'
+            '<p class="dim">Positions in mm in the stated frame. A status (documented, derived, user) is what the requirement file says about a convention; '
+            'it is reported, not checked.</p>')
+
+
+_DIAG = {"scenario": "In the scenario", "model": "In the model bindings", "design": "In the netlist itself"}
+
+
+def diagnosis(d: dict) -> str:
+    """One diagnosis of a simulation that could not be decided (spice.deck): the nodes, every attached pin and why it gives no DC path,
+    the missing fact, the remedy and a template whose values are placeholders."""
+    if not isinstance(d, dict):
+        return ""
+    cls = str(d.get("class") or "")
+    word = "Held only through junctions" if d.get("kind") == "held_by_junctions" else _DIAG.get(cls, cls or "Diagnosis")
+    rows = lambda items, keys: "".join("<tr>" + "".join(f"<td>{esc(x.get(k, ''))}</td>" for k in keys) + "</tr>" for x in items if isinstance(x, dict))  # noqa: E731
+    out = [f'<div class="diag diag-{esc(cls)}"><div><b>{esc(word)}</b>' + (f' <span class="dim">nets {esc(", ".join(map(str, d.get("nets") or [])))}</span>' if d.get("nets") else "")
+           + f'</div><p>{esc(d.get("summary"))}</p>']
+    pins, other, held, runs = (d.get(k) or [] for k in ("pins", "other", "held_by", "runs"))
+    if pins:
+        out.append('<table class="dpins"><thead><tr><th>Pin</th><th>What it is</th><th>Role</th><th>Why it gives no DC path</th></tr></thead>'
+                   f'<tbody>{rows(pins, ("pin", "kind", "role", "why"))}</tbody></table>')
+    if other:
+        out.append('<table class="dpins"><thead><tr><th>Element</th><th>What it is</th><th>Why it gives no DC path</th></tr></thead>'
+                   f'<tbody>{rows(other, ("element", "kind", "why"))}</tbody></table>')
+    if held:
+        out.append('<table class="dpins"><thead><tr><th>Held through</th><th>What it is</th><th>How</th></tr></thead>'
+                   f'<tbody>{rows(held, ("pin", "kind", "via"))}</tbody></table>')
+    if runs:
+        out.append('<table class="dpins"><thead><tr><th>Net</th><th>Finer run</th><th>Other run</th><th>Where</th></tr></thead><tbody>'
+                   + "".join(f'<tr><td>{esc(x.get("net"))}</td><td class="num">{esc(_value(x.get("fine"), "V"))}</td><td class="num">{esc(_value(x.get("coarse"), "V"))}</td>'
+                             f'<td>{esc(x.get("at"))}</td></tr>' for x in runs if isinstance(x, dict)) + "</tbody></table>")
+    if d.get("missing"):
+        out.append(f'<div><b>Missing:</b> {esc(d["missing"])}</div>')
+    if d.get("remedy"):
+        out.append(f'<div><b>Remedy:</b> {esc(d["remedy"])}</div>')
+    if d.get("template"):
+        out.append(f'<pre class="template">{esc(d["template"])}</pre>')
+    return "".join(out) + "</div>"
+
+
+def diagnoses(items, title: str = "diagnosis") -> str:
+    items = [d for d in items or [] if isinstance(d, dict)]
+    if not items:
+        return ""
+    return f'<details class="diags" open><summary>{esc(title)} ({len(items)})</summary>{"".join(diagnosis(d) for d in items)}</details>'
+
+
+REC_CATEGORY = {"missing_requirement": "Missing requirement", "requirement_scope": "Requirement scope", "unexplained_miss": "Unexplained miss",
+                "incomplete_model": "Incomplete model", "inadequate_scenario": "Inadequate scenario", "artifact_currency": "Artifact currency",
+                "unsupported_capability": "Unsupported capability"}
+OPEN_RECS = 5      # shown unfolded per group
+
+
+def _recommendation(r: dict, open_: bool, actions: bool) -> str:
+    p = r.get("priority") if isinstance(r.get("priority"), dict) else {}
+    tags = [f'{int(p["uncovered_defects"])} unnoticed defect(s)'] if _num(p.get("uncovered_defects")) else []
+    tags.append(f'addresses {esc(r.get("addresses"))}')
+    if p.get("critical"):
+        tags.append("critical: " + ", ".join(esc(c.get("part")) for c in p["critical"] if isinstance(c, dict)))
+    if p.get("engine_available") is False:
+        tags.append("its engine is not available here")
+    if p.get("deliberate_exclusion"):
+        tags.append("deliberate exclusion, listed to be confirmed")
+    ev = [e for e in r.get("evidence") or [] if isinstance(e, dict)]
+    body = [f'<div><b>Gap:</b> {esc(r.get("gap"))}</div>', f'<div><b>Establish:</b> {esc(r.get("missing_information"))}</div>']
+    if ev:
+        body.append(f'<div><b>Evidence</b> ({len(ev)}):</div><ul class="ev">' + "".join(f"<li>{esc(_evidence_text(e))}</li>" for e in ev[:12]) + "</ul>"
+                    + (f'<p class="dim">{len(ev) - 12} more in the JSON report.</p>' if len(ev) > 12 else ""))
+    if r.get("why"):
+        body.append(f'<div class="dim">{esc(r["why"])}</div>')
+    if r.get("template"):
+        body.append(f'<div><b>Template</b> <span class="dim">(every value is for the engineer to state)</span></div><pre class="template">{esc(r["template"])}</pre>')
+    test = r.get("targeted_test")
+    if test:
+        run = targeted_run(test) if actions else None
+        body.append(f'<div><b>Targeted test:</b> <code>{esc(test)}</code></div>'
+                    + (f'<button type="button" class="run-targeted" data-run="{esc(json.dumps(run))}">Run this targeted coverage</button>' if run else ""))
+    kind = f' <code>{esc(r["requirement_kind"])}</code>' if r.get("requirement_kind") else ""
+    return (f'<details class="rec rec-{esc(r.get("basis"))}"{" open" if open_ else ""}><summary><b class="id">{esc(r.get("id"))}</b> '
+            f'{esc(REC_CATEGORY.get(r.get("category"), r.get("category")))}{kind} <span class="dim">[{"; ".join(tags)}]</span></summary>{"".join(body)}</details>')
+
+
+def recommendations(recs, notes=(), actions: bool = False) -> str:
+    """Recommendations of a report (recommend.py), observed ones and general ones apart. ``actions``: a button that starts the
+    targeted coverage run of a recommendation (the browser application only)."""
+    if recs is None:
+        return ('<p class="empty">This report carries no recommendations (it was written before they were added); '
+                '<code>circuitique recommend</code> on its JSON report makes them.</p>')
+    recs = [r for r in recs if isinstance(r, dict)]
+    obs = [r for r in recs if r.get("basis") == "observed"]
+    gen = [r for r in recs if r.get("basis") != "observed"]
+    out = ['<p class="dim">Each names a fact to establish from the design intent, a data sheet or the assembler, and the kind of requirement that '
+           'states it. None states a value or changes a verdict; whether a new requirement notices the defect is shown only by running its test.</p>',
+           f'<h3>Observed <span class="dim">{len(obs)}: from executed mutants and verification results</span></h3>',
+           "".join(_recommendation(r, i < OPEN_RECS, actions) for i, r in enumerate(obs)) or '<p class="empty">None.</p>',
+           f'<h3>General <span class="dim">{len(gen)}: from the project file alone, not observed on a mutant or a result</span></h3>',
+           "".join(_recommendation(r, False, actions) for r in gen) or '<p class="empty">None.</p>']
+    notes = [n for n in notes or [] if n]
+    if notes:
+        out.append('<h4>What limits them</h4><ul class="notes">' + "".join(f"<li>{esc(n)}</li>" for n in notes) + "</ul>")
+    return "".join(out)
+
+
+def selection(cov: dict) -> str:
+    """What a coverage campaign was restricted to. A targeted campaign's counts are about its selected mutants only."""
+    s = cov.get("selection")
+    if not isinstance(s, dict):
+        return ""
+    engines = ", ".join(map(str, s.get("engines") or []))
+    if not _targeted(cov):
+        return (f'<ul class="warns"><li>Only {esc(engines)} {"was" if len(s.get("engines") or []) == 1 else "were"} run; the checks of the other engines were not '
+                'evaluated.</li></ul>' if engines else "")
+    clauses = " or ".join(" and ".join(map(str, k)) for k in s.get("clauses") or []) or " ".join(map(str, s.get("selectors") or []))
+    n = int(_num(cov.get("planned")) or 0)
+    named = "".join(f'<li>target <b>{esc(t.get("name"))}</b>' + (f": {esc(t.get('text'))}" if t.get("text") else "") + "</li>" for t in s.get("named") or [] if isinstance(t, dict))
+    ops = [x for x in s.get("operators") or [] if isinstance(x, dict) and x.get("matched")]
+    return (f'<div class="targeted"><div><b>Targeted campaign.</b> Selection: <code>{esc(clauses)}</code></div>' + (f"<ul>{named}</ul>" if named else "")
+            + f'<div>Engines run: {esc(engines) + "; the checks of the other engines were not evaluated" if engines else "all"}.</div>'
+            + f'<p><b>The counts below are about {"this selected mutant" if n == 1 else f"these {n} selected mutants"} only.</b> They are not the coverage of the project '
+              'and say nothing about what was not selected.</p>'
+            + _fold("Operators that made mutants for this selection", len(ops), _table(("Operator", "Targets", "Matched", "Made"), [
+                (x.get("operator"), int(_num(x.get("targets")) or 0), int(_num(x.get("matched")) or 0), int(_num(x.get("made")) or 0)) for x in ops]))
+            + (f'<p class="dim">{len(s.get("unmatched_operators") or [])} operator(s) made no mutant for this selection (reasons in the JSON report).</p>' if s.get("unmatched_operators") else "")
+            + "</div>")
 
 
 # ---- waveforms
@@ -434,7 +634,8 @@ def _fold(title: str, n: int, body: str, opened=False) -> str:
     return f'<details class="fold"{" open" if opened else ""}><summary>{esc(title)} <span class="dim">{n}</span></summary>{body}</details>' if n else ""
 
 
-def coverage(cov: dict | None) -> str:
+def coverage(cov: dict | None, actions: bool = False) -> str:
+    """The campaign: what it was restricted to, counts, matrix, gaps and its recommendations. ``actions``: see ``recommendations``."""
     if not cov:
         return '<p class="empty">No coverage campaign is attached to this report, so nothing here says how well the requirements were evaluated.</p>'
     a, st = cov.get("analysis") or {}, cov.get("states") or {}
@@ -442,7 +643,7 @@ def coverage(cov: dict | None) -> str:
     name = lambda k: title.get(k, k)  # noqa: E731
     tiles = [("Defects executed", a.get("defects_executed", 0)), ("Detected", a.get("defects_detected", 0)), ("Pass withheld only", a.get("withheld_only", 0)),
              ("Not detected", len(a.get("residual") or [])), ("Controls executed", a.get("controls_executed", 0)), ("False alarms", len(a.get("controls_with_false_alarm") or []))]
-    out = ['<div class="tiles">' + "".join(f'<div class="tile"><span>{esc(k)}</span><b>{int(v)}</b></div>' for k, v in tiles) + "</div>",
+    out = [selection(cov), '<div class="tiles">' + "".join(f'<div class="tile"><span>{esc(k)}</span><b>{int(v)}</b></div>' for k, v in tiles) + "</div>",
            f'<p class="dim">{int(cov.get("planned") or 0)} mutants made: ' + ", ".join(f"{int(v)} {esc(k)}" for k, v in st.items())
            + f'. Seed {esc(cov.get("seed"))}, at most {esc(cov.get("cap") or "all")} per operator. These are counts over the executed mutants; they say nothing about defects that were not tried.</p>']
     if cov.get("cancelled"):
@@ -461,7 +662,8 @@ def coverage(cov: dict | None) -> str:
         out.append("<h4>Defect classes no check examines</h4><ul>" + "".join(f"<li>{esc(c)}</li>" for c in a["classes_without_a_check"]) + "</ul>")
     reqs = a.get("requirements") or []
     idle = [r for r in reqs if r.get("state") != "sensitive"]
-    out += ["<h3>Requirements not exercised</h3>", '<p class="dim">A requirement that never failed may be vacuous, or no executed mutant touched what it depends on.</p>',
+    out += ["<h3>Requirements not exercised</h3>", '<p class="dim">A requirement that never failed may be vacuous, or no executed mutant touched what it depends on.'
+            + (" In a targeted campaign this says only that none of the selected mutants made it fail." if _targeted(cov) else "") + "</p>",
             _table(("Requirement", "Check", "On the unmutated project", "State", "Mutants in scope of its check"), [
                 (r.get("id"), name(r.get("check")), r.get("baseline"), r.get("state"), int(r.get("in_scope_mutants_of_its_check") or 0)) for r in idle],
                 "Every requirement failed on at least one executed mutant." if reqs else "The project states no requirement.")]
@@ -470,6 +672,8 @@ def coverage(cov: dict | None) -> str:
     out += ["<h3>Gaps by part</h3>", _table(("Part", "Aspect", "Wrong in", "Not noticed", "Noticed", "What could be added"), [
         (g.get("part"), g.get("aspect"), "every artifact" if g.get("where") == "design" else g.get("where"), len(g.get("mutants") or []), len(g.get("noticed") or []), g.get("suggest"))
         for g in gaps], "No executed single-part change went unnoticed.")]
+    if "recommendations" in cov:
+        out += ["<h3>Recommendations</h3>", recommendations(cov.get("recommendations"), cov.get("recommendation_notes"), actions)]
     un = parts.get("untested") or []
     out.append(_fold("Parts with facts no executed mutant changed", len(un), _table(("Part", "Aspects"), [(x.get("part"), ", ".join(x.get("aspects") or [])) for x in un])))
     infra = [m for m in cov.get("mutants") or [] if m.get("category") == "infrastructure" and m.get("state") == "executed"]
@@ -560,10 +764,12 @@ def statistics(rep: dict) -> str:
     return "".join(out) or '<p class="empty">No tolerance or fault analysis in this report.</p>'
 
 
-def sections(rep: dict, cov: dict | None = None) -> list:
-    """[(id, title, HTML fragment)] in report order."""
+def sections(rep: dict, cov: dict | None = None, actions: bool = False) -> list:
+    """[(id, title, HTML fragment)] in report order. ``actions``: buttons for the browser application (see ``recommendations``)."""
     return [("summary", "Outcome", summary(rep)), ("requirements", "Requirements", requirements(rep)), ("findings", "Findings", findings(rep)),
-            ("waveforms", "Waveforms", waveforms(rep)), ("statistics", "Tolerances and faults", statistics(rep)), ("coverage", "Coverage", coverage(cov)), ("engines", "Engines", engines(rep)),
+            ("waveforms", "Waveforms", waveforms(rep)), ("statistics", "Tolerances and faults", statistics(rep)),
+            ("recommendations", "Recommendations", recommendations(rep.get("recommendations"), rep.get("recommendation_notes"), actions)),
+            ("coverage", "Coverage", coverage(cov, actions)), ("engines", "Engines", engines(rep)),
             ("identity", "Evidence identity", identity(rep, cov)), ("meaning", "What a pass does not mean", MEANING)]
 
 
