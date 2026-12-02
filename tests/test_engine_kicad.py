@@ -73,7 +73,8 @@ GOOD = {"source": "opamp_buffer.kicad_sch", "included_severities": ["error", "wa
     (f"open(out, 'w').write({json.dumps(json.dumps({**GOOD, 'ignored_checks': [{'key': 'pin_not_connected'}]}))})", "indeterminate", "completed"),
     (f"open(out, 'w').write({json.dumps(json.dumps(GOOD))}); sys.exit(5)", "not_verified", "failed"),
     ("sys.exit(3)", "not_verified", "failed"),
-    ("import os; os.abort()", "not_verified", "failed"),
+    ("import os, signal; os.kill(os.getpid(), signal.SIGKILL)", "not_verified", "failed"),   # killed by a signal (abort() would hand a core
+                                                                                            # dump to a Linux crash reporter that can outlast the time limit)
     ("import time; time.sleep(60)", "not_verified", "timeout"),
 ])
 @pytest.mark.skipif(os.name != "posix", reason="needs an executable script")
@@ -141,7 +142,7 @@ def test_real_clean_example(tmp_path):
     _, r = run(p)
     # the example is placed but not routed, and U1's embedded symbol differs from the library (see its DESCRIPTION.md)
     assert {k: v["verdict"] for k, v in r.items()} == {"ERC": "pass", "ERC0": "fail", "ERCE": "pass", "DRC": "pass", "PAR": "pass",
-                                                       "CON": "fail", "NET": "pass"}
+                                                       "CON": "fail", "NET": "pass"}, {k: v["reason"] for k, v in r.items()}
 
 
 @needs_kicad
