@@ -928,8 +928,9 @@ def test_a_signal_ends_the_programs_and_removes_the_scratch_files(tmp_path, slow
     p = project(tmp_path, "mfg.bom_consistency")
     (tmp_path / "t").mkdir()
     env = {**os.environ, "TMPDIR": str(tmp_path / "t"), "PYTHONPATH": str(Path(coverage.__file__).parents[2])}
+    # SIGINT restored in the child: a shell's background job (and its children) would ignore it otherwise
     child = subprocess.Popen([sys.executable, "-B", "-m", "circuitique", "coverage", p.path, "--workers", "1"], cwd=tmp_path / "t", env=env,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
     try:
         t0 = time.monotonic()
         while not list((tmp_path / "t").glob("circuitique-coverage-*/base-kicad/kicad-*")) and time.monotonic() - t0 < 60 and child.poll() is None:
