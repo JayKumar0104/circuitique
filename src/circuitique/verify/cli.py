@@ -225,3 +225,5 @@ def add_commands(sub) -> None:
     s.add_argument("project")
     s.add_argument("report")
     s.set_defaults(func=cmd_status)
+    from .recommend import add_recommend_command
+    add_recommend_command(sub)
