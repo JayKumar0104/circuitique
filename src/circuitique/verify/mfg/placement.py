@@ -56,6 +56,7 @@ class PlacementConfig:
     rotation: str | None = None
     mirror_x: bool | None = None
     bottom_rotation: str | None = None
+    bottom_offset: str | None = None                  # part_frame | file_frame: see rotation_of
     point: str | None = None
     derive: str | None = None
     tolerance: float | None = None
@@ -90,7 +91,7 @@ class PlacementConfig:
         return {"origin": self.origin, "y_axis": self.y_axis, "units": self.units, "rotation": self.rotation, "point": self.point,
                 "derive_from": self.derive, "tolerance_mm": self.tolerance, "rotation_tolerance_deg": self.rotation_tolerance,
                 "rotation_zero": "footprint" if self.rotation_zero else None,
-                "bottom": {"mirror_x": self.mirror_x, "rotation": self.bottom_rotation},
+                "bottom": {"mirror_x": self.mirror_x, "rotation": self.bottom_rotation, "offset": self.bottom_offset},
                 "parts": {r: p.describe() for r, p in sorted(self.parts.items())}, "groups": [g.describe() for g in self.groups],
                 "convention": self.convention.describe() if self.convention else None, "frame_from": dict(sorted(self.frame_from.items())),
                 "include": self.include}
@@ -322,13 +323,26 @@ def in_frame(cfg: PlacementConfig, fp: Footprint, origin, point) -> tuple:
     return x, y
 
 
+def _flip(cfg: PlacementConfig, fp: Footprint):
+    """The bottom rule as a function of an angle; the identity on the top and for as_stored."""
+    if fp.side != "bottom":
+        return lambda a: a
+    return {"negated": lambda a: -a, "mirrored": lambda a: 180 - a}.get(cfg.bottom_rotation, lambda a: a)
+
+
 def rotation_of(cfg: PlacementConfig, fp: Footprint, offset: float) -> float:
-    """The rotation the row must give: KiCad's, read for the bottom as stated, plus the assembler's zero-rotation offset."""
-    a = fp.rot
-    if fp.side == "bottom":
-        a = {"negated": -a, "mirrored": 180 - a}.get(cfg.bottom_rotation, a)
-    a += offset
+    """The rotation the row must give: KiCad's angle and the assembler's zero-rotation offset, read for a bottom part by the stated
+    bottom rule. bottom.offset part_frame adds the offset before the rule (it turns with the part when flipped), file_frame after it;
+    the two agree unless ``offset_order_matters``."""
+    flip = _flip(cfg, fp)
+    a = flip(fp.rot + offset) if cfg.bottom_offset == "part_frame" else flip(fp.rot) + offset
     return (a if cfg.rotation == "ccw" else -a) % 360
+
+
+def offset_order_matters(cfg: PlacementConfig, fp: Footprint, offset: float) -> bool:
+    """Negated: -(a + o) against -a + o; mirrored: 180 - (a + o) against 180 - a + o. Both differ by 2 o: by nothing for offsets of
+    0 and 180 deg, by half a turn for 90 and 270. As stored, the order never matters."""
+    return fp.side == "bottom" and cfg.bottom_rotation in ("negated", "mirrored") and abs(angle_diff(2 * offset, 0)) > EPS
 
 
 def angle_diff(a: float, b: float) -> float:
@@ -352,6 +366,7 @@ class _Part:
     expected: tuple | None = None       # None: the position is not compared
     location: str = ""
     rot: float | None = None            # expected rotation; None: not compared
+    near_anchor: float | None = None    # mm between the stated point and the anchor, where the tolerance cannot tell them apart
 
     @property
     def tol(self) -> float:
@@ -390,7 +405,6 @@ def check_position(c: Check, params: dict, cfg: PlacementConfig, data: bytes, ge
     if only is not None:
         c.caveat(f"only {', '.join(only)} were compared")
     scale = 25.4 if cfg.units == "inch" else 1.0
-    c.limits = {"tolerance_mm": cfg.tolerance, "rotation_tolerance_deg": cfg.rotation_tolerance}
     c.caveat(f"columns of the file not compared here: {', '.join(h for i, h in enumerate(t.header) if i not in [t.cols[k] for k in ('reference', 'x', 'y', 'rotation')])}"
              if len(t.header) > 4 else "no other columns in the file")
     if cfg.include.get("only"):
@@ -437,6 +451,9 @@ def check_position(c: Check, params: dict, cfg: PlacementConfig, data: bytes, ge
         if offset is None:
             c.need(f"{r.ref} ({fp.name}): the assembler's zero rotation is not established; state rotation_offset for the part or a group, "
                    "a convention-file entry, or rotation_zero: footprint", r.ref)
+        elif cfg.bottom_offset is None and offset_order_matters(cfg, fp, offset):
+            c.need(f"{r.ref} is on the bottom with a zero-rotation offset of {offset:g} deg; how the offset combines with the bottom rule is "
+                   "not stated (manufacturing.placement.bottom.offset: part_frame | file_frame)", r.ref)
         else:
             it.rot = rotation_of(cfg, fp, offset)
     listed = {r.ref for r in rows}
@@ -453,6 +470,10 @@ def check_position(c: Check, params: dict, cfg: PlacementConfig, data: bytes, ge
     c.compared += sum(1 for it in items if it.expected is not None or it.rot is not None)
     bad = [it for it in done if it.dist > it.tol + EPS]
     badrot = [it for it in turned if abs(it.drot) > it.rtol + EPS]
+    # the tolerances actually applied: the largest, and every one where they differ (the block's alone when nothing was compared)
+    tols, rtols = sorted({it.tol for it in done}) or [cfg.tolerance], sorted({it.rtol for it in turned}) or [cfg.rotation_tolerance]
+    c.limits = {"tolerance_mm": tols[-1], "rotation_tolerance_deg": rtols[-1], **({"tolerances_mm": tols} if len(tols) > 1 else {}),
+                **({"rotation_tolerances_deg": rtols} if len(rtols) > 1 else {})}
     whole = _whole_file(c, cfg, geo, origin, done, bad)
     for it in bad:
         c.fail("placement.position", _position_message(cfg, it, whole or _explain(cfg, it, origin)), it.row.ref)
@@ -471,6 +492,7 @@ def check_position(c: Check, params: dict, cfg: PlacementConfig, data: bytes, ge
         if it.location == LOCATIONS["offset"] and fab and math.dist(in_frame(cfg, it.fp, origin, fab), it.expected) > max(it.tol, 0.01):
             c.caveat(f"{it.row.ref}: the stated body-centre offset differs from the centre of the footprint's F.Fab outline "
                      f"({_xy(in_frame(cfg, it.fp, origin, fab))}); confirm the offset against the part's drawing")
+    _near_anchor(c, cfg, origin, done)
     _status_caveats(c, items)
     failed = set(bad) | set(badrot)
     c.scope.update(rows=sorted((_record(cfg, it, it in failed) for it in items), key=lambda x: x["ref"]), file_rows=len(rows),
@@ -486,11 +508,25 @@ def _xy(p) -> str:
     return f"{p[0]:.4f}, {p[1]:.4f}"
 
 
+def _near_anchor(c: Check, cfg: PlacementConfig, origin, done: list) -> None:
+    """Parts whose stated point is not the anchor but lies within the tolerance of it: a row at the anchor (KiCad's own export) would
+    pass for them. Reported, not judged: the tolerance is the requirement author's."""
+    near = []
+    for it in done:
+        if it.res.values.get("point") != "anchor":
+            d = math.dist(in_frame(cfg, it.fp, origin, (it.fp.x, it.fp.y)), it.expected)
+            if EPS < d <= it.tol + EPS:
+                it.near_anchor = d
+                near.append(f"{it.row.ref}: the footprint anchor lies {d:.4g} mm from the stated point, within the {it.tol:g} mm tolerance")
+    if near:
+        c.caveat("; ".join(near) + ", so a row at the anchor would pass")
+
+
 def _frame(cfg: PlacementConfig, fp: Footprint | None) -> dict:
     """The frame the rows are read in; the bottom rules only for a bottom part (fp None: all of it)."""
     out = {"origin": cfg.origin, "y_axis": cfg.y_axis, "units": cfg.units, "rotation": cfg.rotation}
     if fp is None or fp.side == "bottom":
-        out["bottom"] = {"mirror_x": cfg.mirror_x, "rotation": cfg.bottom_rotation}
+        out["bottom"] = {"mirror_x": cfg.mirror_x, "rotation": cfg.bottom_rotation, "offset": cfg.bottom_offset}
     return out
 
 
@@ -499,6 +535,8 @@ def _frame_text(cfg: PlacementConfig, fp: Footprint) -> str:
     out = f"frame: origin {o}, y axis {cfg.y_axis}, {cfg.units}, rotation {cfg.rotation}"
     if fp.side == "bottom":
         out += f"; bottom: x {'mirrored' if cfg.mirror_x else 'not mirrored'}, rotation {cfg.bottom_rotation.replace('_', ' ')}"
+        if cfg.bottom_offset:
+            out += f", offset in the {cfg.bottom_offset.replace('_', ' ')}"
     return out
 
 
@@ -527,10 +565,13 @@ def _point_from(it: _Part) -> str:
 def _rotation_how(cfg: PlacementConfig, it: _Part) -> str:
     """How the expected rotation follows from KiCad's: the bottom rule, the zero-rotation offset and where it is stated."""
     fp, rule = it.fp, it.res.rules["rotation_offset"]
-    out = f"KiCad {fp.rot:g} deg"
-    if fp.side == "bottom" and cfg.bottom_rotation != "as_stored":
-        out += f", {'negated' if cfg.bottom_rotation == 'negated' else '180 deg minus it'} for the bottom"
-    out += f", zero-rotation offset {it.res.values['rotation_offset']:g} deg ({rule.where}{', ' + rule.status if rule.status != 'user' else ''})"
+    offset = f"zero-rotation offset {it.res.values['rotation_offset']:g} deg ({rule.where}{', ' + rule.status if rule.status != 'user' else ''})"
+    if fp.side != "bottom" or cfg.bottom_rotation == "as_stored":
+        out = f"KiCad {fp.rot:g} deg, {offset}"
+    else:
+        flip = "negated" if cfg.bottom_rotation == "negated" else "subtracted from 180 deg"
+        out = (f"KiCad {fp.rot:g} deg and the {offset}, then {flip} for the bottom" if cfg.bottom_offset == "part_frame" else
+               f"KiCad {fp.rot:g} deg, {flip} for the bottom, then the {offset}")
     return out + (", taken clockwise" if cfg.rotation == "cw" else "")
 
 
@@ -604,6 +645,7 @@ def _record(cfg: PlacementConfig, it: _Part, failed: bool) -> dict:
                   "dy_mm": None if e is None else _r(it.actual[1] - e[1]), "rotation_deg": None if it.rot is None else _r(it.drot)},
         "tolerance": {"position_mm": res.values.get("tolerance"), "rotation_deg": res.values.get("rotation_tolerance"), "from": tol_from,
                       "source": tol_source, "rotation_from": rtol_from, "rotation_source": rtol_source},
+        "indistinct_from_anchor_mm": _r(it.near_anchor),        # the anchor is within the tolerance of the stated point: see _near_anchor
         "frame": _frame(cfg, it.fp),
         "convention": {"point": res.values.get("point"), "location": it.location or None, "point_from": _point_from(it) or None,
                        "point_status": point_status, "rotation_offset": res.values.get("rotation_offset"),

@@ -126,6 +126,7 @@ def test_record_of_a_part(tmp_path):
         "error": {"position_mm": pytest.approx(1.118034, abs=1e-6), "dx_mm": 0.5, "dy_mm": 1.0, "rotation_deg": pytest.approx(-0.05, abs=1e-6)},
         "tolerance": {"position_mm": 2.5, "rotation_deg": 0.1, "from": "group 1", "source": "assembler X capability sheet",
                       "rotation_from": "default", "rotation_source": ""},
+        "indistinct_from_anchor_mm": 1.27,          # the anchor (27, -13.4) is 1.27 mm from the pad centre, within 2.5 mm
         "frame": {"origin": "drill_origin", "y_axis": "up", "units": "mm", "rotation": "ccw"},
         "convention": {"point": "pad_centre", "location": "centre of the numbered pads", "point_from": "convention groups 1",
                        "point_status": "documented", "rotation_offset": 270.0, "rotation_from": "convention groups 1",
@@ -166,6 +167,48 @@ def test_smt_and_through_hole_rows_in_one_intent(tmp_path):
     msg = {f["items"][0]: f["message"] for f in rep["findings"] if f["kind"] == "placement.position"}
     assert "0.06 mm against the tolerance of 0.05 mm (placement block: assembly notes)" in msg["U1"]
     assert "2.54 mm against the tolerance of 2.5 mm (group 1: assembler capability sheet)" in msg["J4"]
+
+
+def test_limits_are_the_tolerances_applied(tmp_path):
+    section = {**FRAME, "point": "anchor", "tolerance": "0.05 mm", "rotation_zero": "footprint",
+               "groups": [{"match": {"parts": "J*"}, "point": "pad_centre", "rotation_offset": "270", "tolerance": "2.5 mm"}]}
+    parts = [fp("U1", 110, 110, 0, pads=[pad("1", 0, 0)]), header()]
+    # U1 is judged against 0.05 mm, J3 against 2.5 mm: the largest is reported, with both
+    r, _, _ = pos(tmp_path, section, [("U1", "10", "-10", "0"), ("J3", "29.0", "-13.4", "0")], *parts)
+    assert r["verdict"] == "pass" and r["limits"] == {"tolerance_mm": 2.5, "rotation_tolerance_deg": 0.1, "tolerances_mm": [0.05, 2.5]}
+    # J3 alone: a pass resting on the group's 2.5 mm shows 2.5 mm, not the block's 0.05 mm
+    assert pos(tmp_path, section, [("J3", "29.0", "-13.4", "0")], *parts)[0]["limits"] == {"tolerance_mm": 2.5, "rotation_tolerance_deg": 0.1}
+    # rotation tolerances of 1 deg (J3) and 3 deg (the block), and nothing compared: the block's values
+    section = {**section, "rotation_tolerance": "3", "parts": {"J3": {"rotation_tolerance": "1"}}}
+    r, _, _ = pos(tmp_path, section, [("U1", "10", "-10", "0"), ("J3", "29.0", "-13.4", "0")], *parts)
+    assert r["limits"] == {"tolerance_mm": 2.5, "rotation_tolerance_deg": 3.0, "tolerances_mm": [0.05, 2.5], "rotation_tolerances_deg": [1.0, 3.0]}
+    r, _, _ = pos(tmp_path, {**FRAME, "tolerance": "0.05 mm"}, [("U1", "10", "-10", "0")], *parts)       # no point, no zero rotation
+    assert r["verdict"] == "not_verified" and r["limits"] == {"tolerance_mm": 0.05, "rotation_tolerance_deg": 0.1}
+
+
+def test_a_tolerance_that_cannot_tell_the_point_from_the_anchor_is_named(tmp_path):
+    """J3's anchor is 1.27 mm from its pad centre (see above): within 2.5 mm, a row at the anchor passes. Said, never judged."""
+    at_anchor = ("J3", "27.000", "-13.400", "0")             # KiCad's anchor, with the assembler's rotation
+    r, found, _ = pos(tmp_path, {**J3_BASE, "parts": {"J3": J3_RULE}}, [at_anchor], header())
+    assert r["verdict"] == "pass" and not found and record(r, "J3")["indistinct_from_anchor_mm"] == 1.27
+    assert ("J3: the footprint anchor lies 1.27 mm from the stated point, within the 2.5 mm tolerance, so a row at the anchor would pass"
+            in r["caveats"])
+    # with 1 mm the two are told apart: the same row fails, and nothing more is said
+    r, found, _ = pos(tmp_path, {**J3_BASE, "parts": {"J3": {**J3_RULE, "tolerance": "1 mm"}}}, [at_anchor], header())
+    assert r["verdict"] == "fail" and found == {("placement.position", ("J3",))} and record(r, "J3")["indistinct_from_anchor_mm"] is None
+    assert not any("would pass" in c for c in r["caveats"])
+    # two headers, one caveat; J5 at file (140, 120), turned 90 like J3: pad centre 1.27 to the right of its anchor (40, -20)
+    section = {**J3_BASE, "groups": [{"match": {"parts": "J*"}, **J3_RULE}]}
+    r, _, _ = pos(tmp_path, section, [CORRECTED, ("J5", "41.27", "-20", "0")], header(), header("J5", 140, 120))
+    assert r["verdict"] == "pass" and [c for c in r["caveats"] if "would pass" in c] == [
+        "J3: the footprint anchor lies 1.27 mm from the stated point, within the 2.5 mm tolerance; J5: the footprint anchor lies 1.27 mm "
+        "from the stated point, within the 2.5 mm tolerance, so a row at the anchor would pass"]
+    # the anchor itself as the point, or a stated point that is the anchor (U1's F.Fab box (-1, -0.5)..(1, 0.5) is centred on it)
+    section = {**FRAME, "point": "body_centre", "derive_from": "fab_outline", "tolerance": "0.05", "rotation_zero": "footprint",
+               "parts": {"U2": {"point": "anchor"}}}
+    r, _, _ = pos(tmp_path, section, [("U1", "10", "-10", "0"), ("U2", "20", "-10", "0")], *TWO)
+    assert r["verdict"] == "pass" and not any("would pass" in c for c in r["caveats"])
+    assert [x["indistinct_from_anchor_mm"] for x in r["scope"]["rows"]] == [None, None]
 
 
 # ---- the point is stated where it is known; nothing gives it to the rest
@@ -406,23 +449,76 @@ def test_angles_wrap_around(tmp_path, offset, rtol, row, verdict):
         assert "off by -0.2 deg" in r["reason"]
 
 
-# B1 is on the bottom at board file (120, 110), KiCad rotation 30; a group states the zero-rotation offset 270. Its anchor is at
-# frame (20, -10), with x mirrored (-20, -10). Its rotation, by the bottom rule: as stored 30 + 270 = 300; negated -30 + 270 = 240;
-# mirrored 180 - 30 + 270 = 420, that is 60; read clockwise, the negated one is -240, that is 120.
-@pytest.mark.parametrize("mirror,rule,sense,x,rot", [
-    (True, "as_stored", "ccw", -20, 300), (True, "negated", "ccw", -20, 240), (True, "mirrored", "ccw", -20, 60),
-    (False, "mirrored", "ccw", 20, 60), (True, "negated", "cw", -20, 120),
+# B1 is on the bottom at board file (120, 110), KiCad rotation a = 30; a group states the zero-rotation offset o = 270. Its anchor
+# is at frame (20, -10), with x mirrored (-20, -10). The offset is added after the bottom rule (file_frame) or before it
+# (part_frame, the offset turns with the part):
+#   as stored:  a + o = 300 either way
+#   negated:    file_frame -a + o = -30 + 270 = 240;          part_frame -(a + o) = -300, that is 60
+#   mirrored:   file_frame 180 - a + o = 420, that is 60;      part_frame 180 - (a + o) = -120, that is 240
+#   negated, read clockwise: file_frame -240, that is 120;     part_frame -60, that is 300
+B1 = fp("B1", 120, 110, 30, side="B")
+
+
+def bottom(rule, order=None, mirror=True, sense="ccw", offset="270"):
+    return {**AMB, "rotation": sense, "bottom": {"mirror_x": mirror, "rotation": rule, **({"offset": order} if order else {})},
+            "groups": [{"match": {"parts": "B*"}, "rotation_offset": offset}]}
+
+
+@pytest.mark.parametrize("rule,order,mirror,sense,x,rot", [
+    ("as_stored", None, True, "ccw", -20, 300), ("as_stored", "part_frame", True, "ccw", -20, 300), ("as_stored", "file_frame", True, "ccw", -20, 300),
+    ("negated", "file_frame", True, "ccw", -20, 240), ("negated", "part_frame", True, "ccw", -20, 60),
+    ("mirrored", "file_frame", True, "ccw", -20, 60), ("mirrored", "part_frame", True, "ccw", -20, 240),
+    ("mirrored", "file_frame", False, "ccw", 20, 60), ("negated", "file_frame", True, "cw", -20, 120), ("negated", "part_frame", True, "cw", -20, 300),
 ])
-def test_bottom_side_with_a_stated_offset(tmp_path, mirror, rule, sense, x, rot):
-    section = {**AMB, "rotation": sense, "bottom": {"mirror_x": mirror, "rotation": rule},
-               "groups": [{"match": {"parts": "B*"}, "rotation_offset": "270"}]}
-    b1 = fp("B1", 120, 110, 30, side="B")
-    r, _, _ = pos(tmp_path, section, [("B1", x, "-10", rot, "bottom")], b1)
+def test_bottom_side_with_a_stated_offset(tmp_path, rule, order, mirror, sense, x, rot):
+    section = bottom(rule, order, mirror, sense)
+    r, _, _ = pos(tmp_path, section, [("B1", x, "-10", rot, "bottom")], B1)
     assert r["verdict"] == "pass", r["reason"]
-    for wrong in {300, 240, 60, 120} - {rot}:
-        r, _, rep = pos(tmp_path, section, [("B1", x, "-10", wrong, "bottom")], b1)
-        assert r["verdict"] == "fail" and f"bottom: x {'mirrored' if mirror else 'not mirrored'}" in r["reason"]
-    assert pos(tmp_path, section, [("B1", -x, "-10", rot, "bottom")], b1)[0]["verdict"] == "fail"
+    for wrong in {300, 240, 60, 120} - {rot}:         # among them the other order's angle
+        r, _, _ = pos(tmp_path, section, [("B1", x, "-10", wrong, "bottom")], B1)
+        assert r["verdict"] == "fail" and f"bottom: x {'mirrored' if mirror else 'not mirrored'}, rotation {rule.replace('_', ' ')}" in r["reason"]
+    assert pos(tmp_path, section, [("B1", -x, "-10", rot, "bottom")], B1)[0]["verdict"] == "fail"
+
+
+@pytest.mark.parametrize("rule", ["negated", "mirrored"])
+def test_bottom_offset_order_must_be_stated_where_it_matters(tmp_path, rule):
+    # 270 deg: the two orders give 240 and 60 (negated) or 60 and 240 (mirrored), half a turn apart; neither row is judged
+    for rot in (60, 240):
+        r, found, _ = pos(tmp_path, bottom(rule), [("B1", "-20", "-10", rot, "bottom")], B1)
+        assert r["verdict"] == "not_verified" and found == {(NEED, ("B1",))}
+        assert r["reason"] == ("B1 is on the bottom with a zero-rotation offset of 270 deg; how the offset combines with the bottom rule is "
+                               "not stated (manufacturing.placement.bottom.offset: part_frame | file_frame)")
+        assert record(r, "B1")["compared"] == ["position"]
+    # its position is still compared: (20, -10) is not the mirrored (-20, -10)
+    assert pos(tmp_path, bottom(rule), [("B1", "20", "-10", "60", "bottom")], B1)[0]["verdict"] == "fail"
+
+
+# Offsets of 0 and 180 deg: the orders differ by 2 o, a whole turn, so they agree. With a = 30:
+#   o = 0:     negated -30 = 330;                       mirrored 180 - 30 = 150
+#   o = 180:   negated -30 + 180 = 150 = -(210) + 360;  mirrored 150 + 180 = 330 = 180 - 210 + 360
+#   o = -180:  negated -30 - 180 = -210, that is 150 = -(30 - 180)
+@pytest.mark.parametrize("offset,rule,rot", [("0", "negated", 330), ("0", "mirrored", 150), ("180", "negated", 150), ("180", "mirrored", 330),
+                                             ("-180", "negated", 150)])
+def test_offsets_of_0_and_180_need_no_order(tmp_path, offset, rule, rot):
+    for order in (None, "part_frame", "file_frame"):
+        r, found, _ = pos(tmp_path, bottom(rule, order, offset=offset), [("B1", "-20", "-10", rot, "bottom")], B1)
+        assert r["verdict"] == "pass" and not found, (order, r["reason"])
+        assert pos(tmp_path, bottom(rule, order, offset=offset), [("B1", "-20", "-10", (rot + 180) % 360, "bottom")], B1)[0]["verdict"] == "fail"
+
+
+def test_the_offset_order_is_a_frame_field(tmp_path):
+    """It may come from the convention file's frame, like the other bottom fields, but not from both places."""
+    conv = {"circuitique_convention": 1, "frame": {"bottom": {"offset": "part_frame"}}}
+    section = {**bottom("negated"), "bottom": {"mirror_x": True, "rotation": "negated"}}
+    r, _, rep = pos(tmp_path, section, [("B1", "-20", "-10", "60", "bottom")], B1, convention=conv)      # part_frame: 60, as above
+    assert r["verdict"] == "pass" and record(r, "B1")["frame"]["bottom"] == {"mirror_x": True, "rotation": "negated", "offset": "part_frame"}
+    assert rep["engines"][0]["evidence"]["config"]["R"]["placement"]["frame_from"]["bottom: offset"] == "the convention file asm.yaml"
+    section["bottom"]["offset"] = "part_frame"
+    r, _, rep = pos(tmp_path, section, [("B1", "-20", "-10", "60", "bottom")], B1, convention=conv)
+    assert r["verdict"] == "not_verified" and "bottom: offset is stated here and in the frame of the convention file" in engine_status(rep)[1]
+    r, _, rep = pos(tmp_path, {**section, "bottom": {"mirror_x": True, "rotation": "negated", "offset": "sideways"}},
+                    [("B1", "-20", "-10", "60", "bottom")], B1)
+    assert engine_status(rep)[0] == "unsupported" and "is not one of part_frame, file_frame" in engine_status(rep)[1]
 
 
 def test_inch_files_with_tolerances_in_mm(tmp_path):

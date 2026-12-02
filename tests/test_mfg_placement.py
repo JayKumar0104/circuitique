@@ -34,6 +34,7 @@ def rows_of(points, f=lambda x, y: (x, y), rot=lambda r: r):
 def test_offsets_at_every_rotation_and_side(tmp_path):
     r, found, rep = pos(tmp_path, rows_of(BODY), TURN_BOARD, OFFSET)
     assert r["verdict"] == "pass" and r["scope"]["compared"] == 6 and not found
+    assert r["limits"] == {"tolerance_mm": 0.01, "rotation_tolerance_deg": 0.1}         # one tolerance of each: as before
     assert rep["engines"][0]["evidence"]["config"]["R"]["placement"]["origin_mm"] == [100.0, 130.0]
 
 
