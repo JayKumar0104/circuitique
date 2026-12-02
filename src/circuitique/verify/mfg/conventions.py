@@ -7,7 +7,7 @@ in a convention file that several projects can share, one per assembler say::
     circuitique_convention: 1
     name: assembler X, top and bottom
     source: assembler X, placement file guide, issue 3
-    frame: {origin: drill_origin, y_axis: up, units: mm, rotation: ccw, bottom: {mirror_x: true, rotation: mirrored}}
+    frame: {origin: drill_origin, y_axis: up, units: mm, rotation: ccw, bottom: {mirror_x: true, rotation: mirrored, offset: part_frame}}
     default: {point: body_centre, derive_from: fab_outline, status: user}
     groups:
       - {match: {footprint: "Package_SO:SOIC-*"}, rotation_offset: 270, status: documented, reference: "guide, issue 3, table 2"}
@@ -32,13 +32,14 @@ from .common import EPS, angle, choice, flag, keys, length, lengths, ref_map, te
 POINTS = ("anchor", "body_centre", "pad_centre")
 DERIVE = {"fab_outline": "Fab", "courtyard": "CrtYd"}
 BOTTOM_ROTATION = ("as_stored", "negated", "mirrored")
+BOTTOM_OFFSET = ("part_frame", "file_frame")       # a bottom part's zero-rotation offset: before the bottom rule, or after it
 STATUS = ("documented", "derived", "user")
 STRENGTH = {"user": 0, "derived": 1, "documented": 2}
 RULE_KEYS = ("point", "derive_from", "offset", "rotation_offset", "status", "reference", "source")
 LIMIT_KEYS = ("tolerance", "rotation_tolerance")
 FRAME_KEYS = ("origin", "y_axis", "units", "rotation", "bottom")
 FRAME_NAMES = {"origin": "origin", "y_axis": "y_axis", "units": "units", "rotation": "rotation", "mirror_x": "bottom: mirror_x",
-               "bottom_rotation": "bottom: rotation"}
+               "bottom_rotation": "bottom: rotation", "bottom_offset": "bottom: offset"}
 FIELDS = ("point", "centre", "rotation_offset", "tolerance", "rotation_tolerance")
 FILE_KEYS = ("circuitique_convention", "name", "source", "frame", "default", "groups", "parts")
 MAX_FILE = 1_000_000
@@ -92,18 +93,20 @@ def parse_origin(v, where: str):
 
 
 def parse_frame(d: dict, where: str) -> dict:
-    """origin, y_axis, units, rotation (sense), mirror_x and bottom_rotation, as far as ``d`` states them."""
+    """origin, y_axis, units, rotation (sense), mirror_x, bottom_rotation and bottom_offset, as far as ``d`` states them."""
     out = {}
     for key, allowed in (("y_axis", ("up", "down")), ("units", ("mm", "inch")), ("rotation", ("ccw", "cw"))):
         if d.get(key) is not None:
             out[key] = choice(d[key], f"{where}: {key}", allowed)
     if d.get("origin") is not None:
         out["origin"] = parse_origin(d["origin"], f"{where}: origin")
-    b = keys(d.get("bottom"), f"{where}: bottom", ("mirror_x", "rotation"))
+    b = keys(d.get("bottom"), f"{where}: bottom", ("mirror_x", "rotation", "offset"))
     if b.get("mirror_x") is not None:
         out["mirror_x"] = flag(b["mirror_x"], f"{where}: bottom: mirror_x")
     if b.get("rotation") is not None:
         out["bottom_rotation"] = choice(b["rotation"], f"{where}: bottom: rotation", BOTTOM_ROTATION)
+    if b.get("offset") is not None:
+        out["bottom_offset"] = choice(b["offset"], f"{where}: bottom: offset", BOTTOM_OFFSET)
     return out
 
 
@@ -292,5 +295,5 @@ def show(name: str, v) -> str:
     return f"{name} {v}"
 
 
-__all__ = ["BOTTOM_ROTATION", "Convention", "DERIVE", "FRAME_NAMES", "POINTS", "Resolved", "Rule", "STATUS", "load_convention",
+__all__ = ["BOTTOM_OFFSET", "BOTTOM_ROTATION", "Convention", "DERIVE", "FRAME_NAMES", "POINTS", "Resolved", "Rule", "STATUS", "load_convention",
            "parse_frame", "parse_groups", "parse_origin", "parse_parts", "parse_rule", "resolve", "show"]
