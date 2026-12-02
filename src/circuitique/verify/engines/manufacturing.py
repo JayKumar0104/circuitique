@@ -14,7 +14,7 @@ from ..mfg import bom, fab, mechanical, placement
 from ..mfg.board_geometry import load_geometry
 from ..mfg.common import Check, Unreadable, Unsupported, netlist_parts, text
 from ..mfg.gerber import read_ipc356
-from ..model import Capability, EngineResult, Status
+from ..model import Capability, EngineResult, Status, Verdict
 from ..project import ProjectError, need_keys
 from .base import Context, Engine, not_verified
 
@@ -24,16 +24,17 @@ SECTIONS = ("source", "bom", "parts", "placement", "orientation", "bodies", "kee
 
 
 class Config:
-    """The intent's ``manufacturing`` section, validated."""
+    """The intent's ``manufacturing`` section, validated. Files it names (a placement convention file) are read relative to the
+    intent file of ``project``; ``files`` collects their SHA-256 by path relative to the project directory."""
 
-    def __init__(self, d: dict):
+    def __init__(self, d: dict, project=None, files: dict | None = None):
         w = "manufacturing"
         need_keys(d, w, SECTIONS)
         if d.get("source") is not None:
             text(d["source"], f"{w}: source")
         self.bom = bom.parse_bom_config(d.get("bom"), f"{w}: bom")
         self.parts = bom.parse_parts(d.get("parts"), f"{w}: parts")
-        self.placement = placement.parse_placement_config(d.get("placement"), f"{w}: placement")
+        self.placement = placement.parse_placement_config(d.get("placement"), f"{w}: placement", project, files)
         self.orientation = mechanical.parse_orientation(d.get("orientation"), f"{w}: orientation")
         self.bodies = mechanical.parse_bodies(d.get("bodies"), f"{w}: bodies")
         self.keepouts = mechanical.parse_keepouts(d.get("keepouts"), f"{w}: keepouts")
@@ -132,7 +133,7 @@ class ManufacturingEngine(Engine):
     def validate(self, project) -> list:
         out = []
         try:
-            Config(project.intent.manufacturing)
+            Config(project.intent.manufacturing, project)
         except LoadError as e:
             out.append(str(e))
         for r in project.intent.requirements:
@@ -148,7 +149,7 @@ class ManufacturingEngine(Engine):
         t0 = time.monotonic()
         res = EngineResult(self.name, Status.COMPLETED, version=__version__)
         try:
-            cfg = Config(ctx.project.intent.manufacturing)
+            cfg = Config(ctx.project.intent.manufacturing, ctx.project, res.extra_inputs)      # a convention file is an input too
             for r in requirements:
                 _validate(r)
         except LoadError as e:
@@ -174,7 +175,10 @@ class ManufacturingEngine(Engine):
             c.scope["inputs"] = [r for r in run.roles if run.named(r)]
             inputs |= set(c.scope["inputs"])
             res.config[req.id] = c.config
-            res.results.append(c.result(req.id))
+            result = c.result(req.id)
+            if result.verdict is Verdict.PASS and c.scope.get("assignment"):       # mfg.board_size, orientation: either
+                result.reason += f"; width and height fit {mechanical.ASSIGNMENTS[c.scope['assignment']]}"
+            res.results.append(result)
             res.measurements += c.measurements
             for f in c.findings:
                 if (f.key, f.message) not in seen:

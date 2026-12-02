@@ -374,20 +374,27 @@ def _unchecked(c: Check, geo: BoardGeometry, checked: set, only) -> None:
 
 # ---- board size
 
-SIZE_KEYS = ("width", "height", "tolerance", "rectangular")
+SIZE_KEYS = ("width", "height", "tolerance", "rectangular", "orientation")
+ORIENTATIONS = ("as_drawn", "either")
+ASSIGNMENTS = {"as drawn": "as drawn", "exchanged": "exchanged (the board is drawn a quarter turn from the stated orientation)",
+               "both": "both as drawn and exchanged"}
 
 
 def check_size(c: Check, params: dict, geo: BoardGeometry) -> None:
+    """Extents of the outline against the stated width (x) and height (y). ``orientation: either`` also accepts them exchanged."""
     w, h, tol = (length(params[k], k, minimum=0) for k in ("width", "height", "tolerance"))
     if not _outline_ok(c, geo):
         return
     x1, y1, x2, y2 = geo.outline.box
     c.limits = {"width_mm": w, "height_mm": h, "tolerance_mm": tol}
-    for name, have, want in (("width", x2 - x1, w), ("height", y2 - y1, h)):
-        c.compared += 1
-        c.measure(name, round(have, 6), "mm")
-        if abs(have - want) > tol + EPS:
-            c.fail("board_size", f"the board {name} is {have:.4f} mm, required {want:g} +/- {tol:g} mm", name)
+    if params.get("orientation") == "either":
+        _either(c, x2 - x1, y2 - y1, w, h, tol)
+    else:
+        for name, have, want in (("width", x2 - x1, w), ("height", y2 - y1, h)):
+            c.compared += 1
+            c.measure(name, round(have, 6), "mm")
+            if abs(have - want) > tol + EPS:
+                c.fail("board_size", f"the board {name} is {have:.4f} mm, required {want:g} +/- {tol:g} mm", name)
     if params.get("rectangular") is not True:
         c.caveat("only the extents are compared, not the shape of the outline")
     if geo.outline.holes:
@@ -400,6 +407,25 @@ def check_size(c: Check, params: dict, geo: BoardGeometry) -> None:
             c.fail("board_size.shape", "the board outline is not a plain rectangle", "outline")
     c.scope.update(width_mm=round(x2 - x1, 6), height_mm=round(y2 - y1, 6), cutouts=len(geo.outline.holes))
     c.config["board_size"] = dict(params)
+
+
+def _either(c: Check, sx: float, sy: float, w: float, h: float, tol: float) -> None:
+    """The x and y extents against width and height in either order (a quarter turn of the whole board). Measurements and scope say
+    which assignment fits; a failure gives the differences of the closer one."""
+    fits = {"as drawn": (("width", sx, "x"), ("height", sy, "y")), "exchanged": (("width", sy, "y"), ("height", sx, "x"))}
+    want = {"width": w, "height": h}
+    ok = [k for k, sides in fits.items() if all(abs(have - want[name]) <= tol + EPS for name, have, _ in sides)]
+    closer = min(fits, key=lambda k: max(abs(have - want[name]) for name, have, _ in fits[k]))      # a tie keeps as drawn
+    use = ok[0] if ok else closer
+    c.caveat("width and height may be exchanged; this compares the outline's extents, not its shape, and does not cover a board drawn "
+             "at another angle")
+    c.scope.update(orientation="either", assignment="both" if len(ok) == 2 else ok[0] if ok else None, closer=None if ok else closer)
+    for name, have, axis in fits[use]:
+        c.compared += 1
+        c.measure(name, round(have, 6), "mm", f"the {axis} extent of the outline, {use}")
+        if not ok and abs(have - want[name]) > tol + EPS:
+            c.fail("board_size", f"the board {name} is {have:.4f} mm (its {axis} extent; {closer} is the closer of the two assignments), "
+                   f"required {want[name]:g} +/- {tol:g} mm", name)
 
 
 # ---- keep-out areas
@@ -541,6 +567,8 @@ def validate_params(kind: str, params: dict, where: str) -> None:
             length(params[k], f"{where}: {k}", minimum=0)
         if params.get("rectangular") is not None:
             flag(params["rectangular"], f"{where}: rectangular")
+        if params.get("orientation") is not None:
+            choice(params["orientation"], f"{where}: orientation", ORIENTATIONS)
         return
     keys(params, where, {"mfg.orientation": ("parts",), "mfg.edge": EDGE_KEYS, "mfg.keepout": KEEPOUT_KEYS}[kind])
     for k in ("parts", "areas"):

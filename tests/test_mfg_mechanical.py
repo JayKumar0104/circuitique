@@ -2,7 +2,7 @@
 import math
 
 import pytest
-from test_mfg_common import SENSOR, board, fp, one, pad, rect_edges, run
+from test_mfg_common import SENSOR, board, engine_status, fp, one, pad, rect_edges, run
 
 from circuitique.model import LoadError
 from circuitique.verify.mfg.board_geometry import build_outline, load_geometry
@@ -202,6 +202,81 @@ def test_board_size_differences(tmp_path):
     assert ("board_size", ("width",)) in size(rect_edges(100, 100, 150.11, 130))[1]
     assert size(lines(L_SHAPE))[0]["verdict"] == "pass"
     assert ("board_size.shape", ("outline",)) in size(lines(L_SHAPE), rectangular=True)[1]
+
+
+# ---- orientation: either. Stated 50 x 30 unless said otherwise; the outlines are drawn in the board file.
+
+def size_of(tmp, outline, width=50, height=30, **p):
+    return one(tmp, "mfg.board_size", {}, {"width": width, "height": height, "tolerance": "0.1", **p}, board=board(outline=outline))
+
+
+def test_board_drawn_a_quarter_turn_from_the_stated_size(tmp_path):
+    tall = rect_edges(100, 100, 130, 150)          # 30 along x, 50 along y
+    r, found, _ = size_of(tmp_path, tall)          # as drawn: 30 against 50, 50 against 30
+    assert r["verdict"] == "fail" and found == {("board_size", ("width",)), ("board_size", ("height",))}
+    r, found, _ = size_of(tmp_path, tall, orientation="either")
+    assert r["verdict"] == "pass" and not found and (r["scope"]["assignment"], r["scope"]["closer"]) == ("exchanged", None)
+    assert r["reason"].endswith("; width and height fit exchanged (the board is drawn a quarter turn from the stated orientation)")
+    # the stated width is compared with the y extent (50), the height with the x extent (30)
+    assert [(m["name"], m["value"]) for m in r["measurements"]] == [("width", 50), ("height", 30)]
+    assert ("width and height may be exchanged; this compares the outline's extents, not its shape, and does not cover a board drawn "
+            "at another angle") in r["caveats"]
+
+
+def test_board_as_drawn_under_either_and_as_drawn_stated(tmp_path):
+    wide = rect_edges(100, 100, 150, 130)          # 50 x 30, as stated
+    r, _, _ = size_of(tmp_path, wide, orientation="either")
+    assert r["verdict"] == "pass" and r["scope"]["assignment"] == "as drawn" and r["reason"].endswith("; width and height fit as drawn")
+    r, _, _ = size_of(tmp_path, wide, orientation="as_drawn")      # the default, stated: today's result, nothing added
+    assert r["verdict"] == "pass" and "assignment" not in r["scope"] and r["reason"] == "2 item(s) compared, no differences"
+
+
+def test_square_and_nearly_square_boards_fit_both_ways(tmp_path):
+    r, _, _ = size_of(tmp_path, rect_edges(100, 100, 140, 140), 40, 40, orientation="either")
+    assert r["verdict"] == "pass" and r["scope"]["assignment"] == "both"
+    # drawn 40 x 40.05, stated 40.05 x 40: as drawn 0.05 and 0.05 off, exchanged 0 and 0 off; both within 0.1
+    r, _, _ = size_of(tmp_path, rect_edges(100, 100, 140, 140.05), 40.05, 40, orientation="either")
+    assert r["verdict"] == "pass" and r["scope"]["assignment"] == "both" and r["reason"].endswith("both as drawn and exchanged")
+
+
+@pytest.mark.parametrize("x2,y2,verdict", [
+    (130, 150.1, "pass"),        # exchanged: the y extent 50.1 against the width 50, 0.1 off: the tolerance
+    (130, 150.11, "fail"),       # 0.11 off
+    (130.1, 150, "pass"),        # the x extent 30.1 against the height 30
+    (130.11, 150, "fail"),
+])
+def test_either_tolerance_boundaries(tmp_path, x2, y2, verdict):
+    assert size_of(tmp_path, rect_edges(100, 100, x2, y2), orientation="either")[0]["verdict"] == verdict
+
+
+def test_wrong_size_fails_under_both_assignments(tmp_path):
+    # drawn 30 x 60. As drawn: 30 against 50 and 60 against 30, at most 30 off. Exchanged: 60 against 50 and 30 against 30, at
+    # most 10 off: the closer one, and its width is wrong.
+    r, found, _ = size_of(tmp_path, rect_edges(100, 100, 130, 160), orientation="either")
+    assert r["verdict"] == "fail" and found == {("board_size", ("width",))}
+    assert (r["scope"]["assignment"], r["scope"]["closer"]) == (None, "exchanged")
+    assert "the board width is 60.0000 mm (its y extent; exchanged is the closer of the two assignments), required 50 +/- 0.1 mm" in r["reason"]
+    # drawn 52 x 30: as drawn is the closer (2 off against 22), its width is wrong
+    r, found, _ = size_of(tmp_path, rect_edges(100, 100, 152, 130), orientation="either")
+    assert r["verdict"] == "fail" and found == {("board_size", ("width",))} and r["scope"]["closer"] == "as drawn"
+    assert "the board width is 52.0000 mm (its x extent; as drawn is the closer" in r["reason"]
+    assert size_of(tmp_path, rect_edges(100, 100, 130, 160))[0]["verdict"] == "fail"
+
+
+def test_either_compares_extents_only(tmp_path):
+    # the L-shaped outline spans 100..150 x 100..130, 50 x 30: stated as 30 x 50 it fits exchanged; its shape is still no rectangle
+    r, _, _ = size_of(tmp_path, lines(L_SHAPE), 30, 50, orientation="either")
+    assert r["verdict"] == "pass" and r["scope"]["assignment"] == "exchanged"
+    assert "only the extents are compared, not the shape of the outline" in r["caveats"]
+    r, found, _ = size_of(tmp_path, lines(L_SHAPE), 30, 50, orientation="either", rectangular=True)
+    assert r["verdict"] == "fail" and found == {("board_size.shape", ("outline",))}
+    assert size_of(tmp_path, "", orientation="either")[0]["verdict"] == "indeterminate"        # no usable outline: nothing decided
+
+
+@pytest.mark.parametrize("value", ["rotated", "As_Drawn", "either way", True, ["either"]])
+def test_orientation_values_are_checked(tmp_path, value):
+    r, _, rep = size_of(tmp_path, rect_edges(100, 100, 150, 130), orientation=value)
+    assert r["verdict"] == "not_verified" and engine_status(rep)[0] == "unsupported" and "orientation" in engine_status(rep)[1]
 
 
 def test_rounded_corner_outline(tmp_path):
