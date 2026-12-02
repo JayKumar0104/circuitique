@@ -26,7 +26,7 @@ from ..stats import faults as ft
 from ..stats import sampler as sm
 from ..stats.tolerances import fraction, parse_tolerances, resolve, text_list
 from .base import Context, Engine, not_verified
-from .ngspice import NgspiceEngine, assumed_by
+from .ngspice import REFINED, NgspiceEngine, assumed_by
 
 RATE, CORNERS, RESPONSE, COVERAGE = "stat.violation_rate", "stat.corners", "fault.response", "fault.coverage"
 MAX_SAMPLES, MAX_CORNER_PARTS, MAX_AXIS_PARTS = 2000, 8, 30
@@ -227,6 +227,7 @@ class _Run:
         self._nominal: dict = {}
         self._campaigns: dict = {}
         self._axes: dict = {}
+        self.notes: dict = {}            # reason of a point -> what explains it: 'diagnosis', 'refined' (stats.faults.explained)
 
     def answer(self, r) -> RequirementResult:
         q = _read(self.ctx.project, r, self.scenarios)
@@ -294,7 +295,11 @@ class _Run:
             model_detail="the models of the requirements it is of, as their own results establish them",
             scenario_detail="the variations are the stated distributions, corners or faults: what the project claims, not something shown here",
             assessed=ran)
-        return RequirementResult(r.id, verdict, reason, "statistics", validity, status, list(self.measures), dict(self.limits), self.scope, list(self.caveats),
+        cells = [c for x in (self.scope.get("analysis") or {}).get("matrix", {}).values() for c in x.values()]
+        extra = next((x for k, x in [*self.notes.items(), *((c["why"], {f: c[f] for f in ("refined", "diagnosis") if f in c}) for c in cells)] if x and k in reason), {})
+        evaluation.update(extra)       # what explains the point the reason names: the diagnosis of an undecided value, a finer sweep
+        caveats = list(self.caveats) + ([REFINED] if "refined" in extra or any("refined" in c for c in cells) else [])
+        return RequirementResult(r.id, verdict, reason, "statistics", validity, status, list(self.measures), dict(self.limits), self.scope, caveats,
                                  evaluation=evaluation)
 
     def finish(self, rows) -> None:
@@ -309,11 +314,11 @@ class _Run:
     def nominal(self, scenario, reqs) -> dict:
         key = (scenario, tuple(t.id for t in reqs))
         if key not in self._nominal:
-            self._nominal[key] = self.b.evaluate(self.b.deck(scenario, reqs), reqs)
+            self._nominal[key] = ft.explained(self.b, self.b.deck(scenario, reqs), reqs, notes=self.notes)
         return self._nominal[key]
 
     def _point(self, t, overrides) -> ev.Point:
-        return self.b.evaluate(self.b.deck(t.scenario, [t], overrides), [t])[t.id]
+        return ft.explained(self.b, self.b.deck(t.scenario, [t], overrides), [t], notes=self.notes)[t.id]
 
     def axes(self, t, varied, fractions) -> dict:
         """ref -> {fraction of the tolerance: Point}, one part at a time."""

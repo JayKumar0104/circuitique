@@ -17,15 +17,17 @@ from ..project import ProjectError, need_keys, need_map, need_text
 from ..quantity import QuantityError, parse, show
 from . import contract
 from .bindings import EXPECT, identity_problems, lookup, parse_expect, part_fields
-from .deck import AnchorError, Deck
+from .deck import HIGH_OHM, AnchorError, Deck, held_weakly
 from .rawfile import Plot
-from .scenario import anchor, parse_scenario, positive
+from .scenario import MAX_POINTS, anchor, parse_scenario, positive
 from .simulate import Sim
 
 REL_FLOOR = 1e-6
 ABS_FLOOR = {"V": 1e-6, "A": 1e-11, "W": 1e-9, "dB": 1e-5, "V/V": 1e-8, "Hz": 0.0, "s": 0.0, "%": 1e-4}
 SAFETY = 4.0              # |limit - value| must exceed SAFETY * |fine - coarse|
 MAX_PHASE_STEP = math.radians(45)
+REFINE = (4, 16)          # an AC sweep too coarse for the response is run again with these multiples of its points per decade, in turn
+MAX_PPD = 2000            # points per decade that a scenario may have
 BEYOND, BATTERY = 3.0, 50.0      # a node at rest above 3 times the sum of all sources plus 50 V (a battery inside a model) is implausible
 MIN_REFERENCE = -60.0     # dB relative to the source: a weaker response at the reference frequency is not a pass band
 FLAT = 0.5                # dB by which the response may vary over the octave at the reference frequency
@@ -71,6 +73,20 @@ class Unmeasurable(LoadError):
     def __init__(self, text: str, verdict: Verdict = Verdict.INDETERMINATE):
         super().__init__(text)
         self.verdict = verdict
+
+
+class TooCoarse(Unmeasurable):
+    """The sweep is too coarse for the response: between two of its points the phase steps by more than MAX_PHASE_STEP. The only
+    reason for which a measurement is taken again on a finer sweep (``finer_sweeps``)."""
+
+
+def finer_sweeps(a) -> list:
+    """Points per decade with which an AC sweep too coarse for the response is run again, in turn: REFINE times its own, within what a
+    scenario may state (MAX_PPD, and scenario.MAX_POINTS over the sweep, of which the finer run has twice as many)."""
+    if a.type != "ac":
+        return []
+    cap = min(MAX_PPD, int(MAX_POINTS / (2 * math.log10(a.p["stop"] / a.p["start"]))))
+    return sorted({n for n in (min(a.p["ppd"] * k, cap) for k in REFINE) if n > a.p["ppd"]})
 
 
 @dataclass
@@ -619,8 +635,8 @@ def _cutoff(req: Requirement, plot: Plot, y, drive: float) -> Measured:
     for f0, f1, a, b in zip(plot.scale, plot.scale[1:], y, y[1:]):
         # a resonance or notch between two points leaves a phase jump behind
         if (f1 > fr if p["direction"] == "low_pass" else f0 < fr) and min(abs(a), abs(b)) > 1e-12 and abs(cmath.phase(b / a)) > MAX_PHASE_STEP:
-            raise Unmeasurable(f"between {show(f0, 'Hz')} and {show(f1, 'Hz')} the response changes too fast for this sweep (phase step "
-                               f"{math.degrees(abs(cmath.phase(b / a))):.0f} deg); use more points per decade")
+            raise TooCoarse(f"between {show(f0, 'Hz')} and {show(f1, 'Hz')} the response changes too fast for this sweep (phase step "
+                            f"{math.degrees(abs(cmath.phase(b / a))):.0f} deg); use more points per decade")
     drop = parse(p["drop"], w, "dB") if p.get("drop") is not None else 3.0103
     x, m = [math.log(f) for f in plot.scale], [_db(v) for v in y]
     if max(m) <= -390:
@@ -1072,6 +1088,81 @@ def judge(fine: Measured, coarse: Measured, lo: float | None, hi: float | None) 
         if hit:
             return v, hit, min(margins, default=None), max(unc, default=0.0)
     return Verdict.PASS, "; ".join(t for _, t in out), min(margins), max(unc)
+
+
+def unsettled(fine: Measured, coarse: Measured) -> bool:
+    """Whether the finer and the other run disagree beyond the floors of ``judge``, so that their difference is the uncertainty."""
+    if fine.decided or coarse.decided:
+        return fine.decided is not coarse.decided
+    diff = max(abs(fine.low - coarse.low), abs(fine.high - coarse.high))
+    return SAFETY * diff > max(REL_FLOOR * max(abs(fine.low), abs(fine.high)), ABS_FLOOR.get(fine.unit, 0.0), fine.floor)
+
+
+def held_diagnosis(sim: Sim, fine: Measured, coarse: Measured) -> list:
+    """For a result the two runs leave undecided: a diagnosis of every group of nodes held only through junctions, high-impedance
+    model paths or very high resistances (``deck.held_weakly``) whose value the two runs put apart; [] if the runs agree or no such
+    node moved. It explains a numerical uncertainty, and the caller attaches it to the result; nothing is decided on it."""
+    if not unsettled(fine, coarse):
+        return []
+    out = []
+    for grp in held_weakly(sim.deck):
+        runs = _moved(sim, grp["nodes"])
+        if runs:
+            out.append(_held_by(grp, runs))
+    return out
+
+
+def _moved(sim: Sim, nodes) -> list:
+    """{net, fine, coarse, at} of each node that the finer and the other run put apart by more than their tolerances could: at the operating
+    point, at the start of a transient (the operating point it starts from), at both ends of a sweep. AC: magnitudes."""
+    deck = sim.deck
+    kind = deck.scenario.analysis.type
+    out = []
+    for n in nodes:
+        a, b = sim.plot.data.get(f"v({n})"), sim.coarse.data.get(f"v({n})")
+        if not a or not b:
+            continue
+        for i in ([0] if kind in ("op", "tran") else [0, -1]):
+            x, y = a[i], b[i]
+            if abs(x - y) > 1e-4 * max(abs(x), abs(y)) + (1e-12 if kind == "ac" else 1e-6):
+                out.append({"net": deck.labels.get(n, n), "fine": abs(x) if kind == "ac" else x, "coarse": abs(y) if kind == "ac" else y, "at": _where(sim, i)})
+                break
+    return out
+
+
+def _where(sim: Sim, i: int) -> str:
+    a = sim.deck.scenario.analysis
+    if a.type == "op":
+        return "at the operating point"
+    if a.type == "tran":
+        return "at 0 s, the operating point the transient starts from"
+    x = sim.plot.scale[i]
+    if a.type == "ac":
+        return f"at {show(x, 'Hz')} (AC magnitude)"
+    src = sim.deck.scenario.source(a.p["source"])
+    return f"at {a.p['source']} = {show(x, 'A' if src is not None and src.kind == 'I' else 'V')}"
+
+
+_VIA = {"junction": "junctions", "a path inside the model that is no low resistance": "model pins without a low-resistance path inside the model"}
+
+
+def _held_by(grp: dict, runs: list) -> dict:
+    """The diagnosis of a group of nodes held only through junctions (and the like), with what the two runs gave there."""
+    nets = ", ".join(grp["nets"])
+    by: dict = {}
+    for h in grp["held_by"]:
+        by.setdefault(h["via"], []).append(h.get("pin") or h.get("element"))
+    through = " and ".join(f"{', '.join(names)} ({_VIA.get(via, via.replace('a resistance', 'resistances'))})" for via, names in by.items())
+    seen = "; ".join(f"{x['net']} is {show(x['fine'], 'V', 4)} in the finer run and {show(x['coarse'], 'V', 4)} in the other, {x['at']}" for x in runs)
+    public = {k: v for k, v in grp.items() if k != "nodes"}       # deck node names mean nothing outside the deck
+    return {"kind": "held_by_junctions", "class": "design", **public, "runs": runs,
+            "missing": f"a resistor, inductor or source path that sets the DC level of {nets}",
+            "remedy": f"if {nets} is meant to have a defined DC level, the design lacks a path that sets it (a bias resistor); if the circuit relies on "
+                      "leakage there, no simulated verdict can rest on it",
+            "template": "",
+            "summary": f"{nets} is held only through {through}: no path of resistors below {show(HIGH_OHM, 'ohm')}, inductors or sources joins it to "
+                       "ground, so its DC level is set by currents that the models represent only roughly (junction leakage, and the conductance gmin "
+                       f"that ngspice adds across every junction and sets differently in the two runs); {seen}"}
 
 
 def as_measurements(req: Requirement, m: Measured, margin, unc) -> list:
