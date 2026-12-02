@@ -86,7 +86,9 @@ def test_regenerate_netlist_reproduces_committed_file(tmp_path):
     work = tmp_path / "ex"
     shutil.copytree(EX, work)
     subprocess.run(["sh", str(work / "regenerate.sh")], check=True, capture_output=True)
-    assert open(work / "opamp_buffer.net").read() == open(P("opamp_buffer.net")).read()
+    # a distribution's build reports e.g. "10.0.8-10.0.8~ubuntu24.04.1" in the tool record; everything else must be identical
+    tool = lambda t: re.sub(r'\(tool "Eeschema (\d+\.\d+\.\d+)[^"]*"\)', r'(tool "Eeschema \1")', t, count=1)
+    assert tool(open(work / "opamp_buffer.net").read()) == open(P("opamp_buffer.net")).read()
 
 
 def test_a_wrong_spec_is_reported(tmp_path, capsys):
