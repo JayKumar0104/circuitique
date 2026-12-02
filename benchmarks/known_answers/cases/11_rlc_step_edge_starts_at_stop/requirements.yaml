@@ -1,0 +1,15 @@
+# Requirements for case 11_rlc_step_edge_starts_at_stop, written from DESCRIPTION.md (not read from the netlist).
+circuitique_intent: 1
+title: RLC low-pass, step response
+source: DESCRIPTION.md
+models:
+  "J*": {expect_symbol: "Connector_Generic:*", open: true}
+scenarios:
+  step:
+    ground: J1.2
+    sources:
+      VS: {kind: V, plus: J1.1, minus: J1.2, pulse: {initial: 0 V, pulsed: 1 V, delay: 2ms, rise: 1us, fall: 1us, width: 100ms}}
+    analysis: {type: tran, stop: 2ms, max_step: 1us}
+requirements:
+  - {id: O10, kind: sim.overshoot, scenario: step, at: J2.1, after: 1ms, initial: 0 V, final: 1 V, max: 10 %, text: "overshoot after a 1 V step at most 10 %"}
+  - {id: O70, kind: sim.overshoot, scenario: step, at: J2.1, after: 1ms, initial: 0 V, final: 1 V, max: 70 %, text: "overshoot after a 1 V step at most 70 %"}

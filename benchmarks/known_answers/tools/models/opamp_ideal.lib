@@ -1,0 +1,19 @@
+* OPAMP_IDEAL: near-ideal op-amp for teaching circuits. Written for these test cases; NOT a vendor model.
+* Ports: inp = non-inverting input, inn = inverting input, vp = positive supply, vn = negative supply, out = output.
+* Output = mid-supply + 1 000 000 x (inp - inn), one pole at 10 Hz (gain-bandwidth 10 MHz), limited to 1 mV inside the
+* rails, 1 ohm output resistance. The inputs draw no current (1e12 ohm to mid-supply). No offset, no bias current,
+* no slew limit, no noise. Mid-supply is (vp + vn)/2.
+.subckt OPAMP_IDEAL inp inn vp vn out
+rm1 vp mid 1meg
+rm2 mid vn 1meg
+rcp inp mid 1e12
+rcn inn mid 1e12
+g1 mid n1 inp inn 1m
+r1 n1 mid 1g
+c1 n1 mid 15.9155p
+dh n1 vp dlim
+dl vn n1 dlim
+eo n2 vn value={min(max(v(n1,vn),0.001),v(vp,vn)-0.001)}
+ro n2 out 1
+.model dlim D(is=1e-14 n=0.1)
+.ends

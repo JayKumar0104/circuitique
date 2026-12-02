@@ -1,0 +1,6 @@
+# The actual design files. What they are checked against is in requirements.yaml.
+circuitique_project: 1
+name: 08_buffer_swapped_inputs
+intent: requirements.yaml
+artifacts:
+  netlist: buffer_swapped_inputs.net

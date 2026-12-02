@@ -1,0 +1,15 @@
+# Requirements for case 04_rc_lowpass_wrong_c, written from DESCRIPTION.md (not read from the netlist).
+circuitique_intent: 1
+title: RC low-pass filter
+source: DESCRIPTION.md
+models:
+  "J*": {expect_symbol: "Connector_Generic:*", open: true}
+scenarios:
+  bode:
+    ground: J1.2
+    sources:
+      VS: {kind: V, plus: J1.1, minus: J1.2, dc: 0 V, ac: 1 V}
+    analysis: {type: ac, start: 10 Hz, stop: 1 MHz, points_per_decade: 50}
+requirements:
+  - {id: F1, kind: sim.ac_cutoff, scenario: bode, at: J2.1, reference_frequency: 10 Hz, direction: low_pass, min: 1500 Hz, max: 1700 Hz, text: "cutoff 1/(2 pi 10k 10n) = 1591.5 Hz"}
+  - {id: G1, kind: sim.ac_gain, scenario: bode, at: J2.1, input: VS, frequency: 10 kHz, unit: dB, min: -16.5 dB, max: -15.6 dB, text: "response at 10 kHz: 1/sqrt(1 + (10000/1591.5)^2) = -16.07 dB"}

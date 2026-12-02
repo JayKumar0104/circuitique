@@ -1,0 +1,6 @@
+# The actual design files. What they are checked against is in requirements.yaml.
+circuitique_project: 1
+name: 17_gain2_passive_norange
+intent: requirements.yaml
+artifacts:
+  netlist: gain2.net

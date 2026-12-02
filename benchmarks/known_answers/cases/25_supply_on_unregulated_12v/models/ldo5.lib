@@ -1,0 +1,11 @@
+* LDO5: generic fixed 5 V low-dropout regulator, behavioural. Written for these test cases; NOT a vendor model.
+* Ports: gnd, out, in. Output exactly 5.000 V while the input is at least 1.2 V above it, 0.1 ohm output resistance.
+* Input current = load current + 5 mA at 12 V. Not modelled: output tolerance, line and load regulation, temperature,
+* transient behaviour, current limit.
+.subckt LDO5 gnd out in
+e1 n1 gnd value={max(0,min(5.0,v(in,gnd)-1.2))}
+v1 n1 n2 0
+r1 n2 out 0.1
+f1 in gnd v1 1
+rq in gnd 2.4k
+.ends

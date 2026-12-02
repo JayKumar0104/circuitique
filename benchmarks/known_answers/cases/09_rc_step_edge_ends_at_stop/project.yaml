@@ -1,0 +1,6 @@
+# The actual design files. What they are checked against is in requirements.yaml.
+circuitique_project: 1
+name: 09_rc_step_edge_ends_at_stop
+intent: requirements.yaml
+artifacts:
+  netlist: rc_step.net

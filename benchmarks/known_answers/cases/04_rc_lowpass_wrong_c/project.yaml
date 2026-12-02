@@ -1,0 +1,6 @@
+# The actual design files. What they are checked against is in requirements.yaml.
+circuitique_project: 1
+name: 04_rc_lowpass_wrong_c
+intent: requirements.yaml
+artifacts:
+  netlist: rc_lowpass_wrong_c.net

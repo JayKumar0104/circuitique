@@ -1,0 +1,18 @@
+# Requirements for case 27_divider_tol5_corners, written from DESCRIPTION.md (not read from the netlist).
+circuitique_intent: 1
+title: resistive divider with tolerances
+source: DESCRIPTION.md
+models:
+  "J*": {expect_symbol: "Connector_Generic:*", open: true}
+scenarios:
+  supply:
+    ground: J1.2
+    sources:
+      VS: {kind: V, plus: J1.1, minus: J1.2, dc: 5 V}
+    analysis: {type: op}
+requirements:
+  - {id: N1, kind: sim.voltage, scenario: supply, at: J2.1, min: 2.45 V, max: 2.55 V, text: "VOUT at the nominal resistor values (tolerances are CRN and RATE)"}
+  - {id: CRN, kind: stat.corners, of: N1, parts: [R1, R2], text: "VOUT within 2.45 to 2.55 V at every combination of the +/- 5 % limits of R1 and R2"}
+  - {id: RATE, kind: stat.violation_rate, of: N1, samples: 300, seed: 1, max_rate: 2 %, confidence: 95 %, text: "at most 2 % of boards outside 2.45 to 2.55 V"}
+tolerances:
+  "R*": {dist: uniform, from: field, source: "Tolerance field of each resistor; uniform and independent is an assumption, not supplier data"}

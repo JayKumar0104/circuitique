@@ -1,0 +1,17 @@
+# Requirements for case 01_divider_ok, written from DESCRIPTION.md (not read from the netlist).
+circuitique_intent: 1
+title: resistive divider
+source: DESCRIPTION.md
+models:
+  "J*": {expect_symbol: "Connector_Generic:*", open: true}
+scenarios:
+  supply:
+    ground: J1.2
+    sources:
+      VS: {kind: V, plus: J1.1, minus: J1.2, dc: 5 V}
+    analysis: {type: op}
+requirements:
+  - {id: V1, kind: sim.voltage, scenario: supply, at: J2.1, min: 2.45 V, max: 2.55 V, text: "VOUT = 5 V x 10k/(10k + 10k) = 2.500 V, +/- 2 %"}
+  - {id: V2, kind: sim.voltage, scenario: supply, at: J2.1, min: 2.40 V, max: 2.52 V, text: "VOUT at most 2.52 V, the input limit of the next stage"}
+  - {id: V3, kind: sim.voltage, scenario: supply, at: J2.1, min: 2.51 V, max: 2.60 V, text: "VOUT at least 2.51 V, the threshold the next stage must see exceeded"}
+  - {id: I1, kind: sim.current, scenario: supply, through: VS, min: 0.24 mA, max: 0.26 mA, text: "supply current 5 V / 20k = 0.250 mA"}
