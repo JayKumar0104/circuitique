@@ -89,6 +89,15 @@ jobs:
           mkdir "$d/10.0" && cp /usr/share/kicad/template/sym-lib-table /usr/share/kicad/template/fp-lib-table "$d/10.0/"
           echo "KICAD_CONFIG_HOME=$d" >> "$GITHUB_ENV"
           echo "CIRCUITIQUE_TEST_KICAD=1" >> "$GITHUB_ENV"
+      - name: KiCad check timing (diagnostic)
+        shell: bash
+        run: |
+          d="$(mktemp -d)" && cp examples/opamp_buffer/opamp_buffer.kicad_sch examples/opamp_buffer/opamp_buffer.kicad_pcb "$d/"
+          for i in 1 2; do
+            /usr/bin/time -v timeout 600 kicad-cli sch erc --format json -o "$d/erc.json" "$d/opamp_buffer.kicad_sch" 2>&1 | grep -E "Elapsed|Maximum resident|Exit status|rror" || true
+            /usr/bin/time -v timeout 600 kicad-cli pcb drc --format json -o "$d/drc.json" "$d/opamp_buffer.kicad_pcb" 2>&1 | grep -E "Elapsed|Maximum resident|Exit status|rror" || true
+          done
+          ls -la "$d"
       - name: Test
         shell: bash
         run: python -m pytest -q -n 4 -rs | tee report.txt
