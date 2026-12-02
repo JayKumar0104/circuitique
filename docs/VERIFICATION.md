@@ -211,13 +211,13 @@ manufacturing:
     groups:
       - match: {footprint: "Connector_*:*"}
         point: pad_centre
-        tolerance: 2.5 mm
-        source: the candidate body centres of these footprints differ by up to 4.9 mm
+        tolerance: 0.5 mm
+        source: the assembler's placement accuracy for through-hole parts, from its guide
     parts:
       J3: {point: pad_centre, rotation_offset: 270, source: the assembler's preview of J3}
 ```
 
-For every part and every field, the first of these that states it wins: the part, a group, the convention file's parts, its groups, its default, the placement block. Two entries at one level that disagree leave the part uncompared. Nothing is assumed: a part whose reference point or zero rotation nobody states isn't compared in that respect, and the requirement can't pass. Up to this version a zero rotation of 0 was assumed, which let rows exported with KiCad's own rotations through, the commonest mistake in these files. Tolerances are the requirement author's and come from the requirement file only.
+For every part and every field, the first of these that states it wins: the part, a group, the convention file's parts, its groups, its default, the placement block. Two entries at one level that disagree leave the part uncompared. For a part on the bottom, `bottom: {offset: part_frame}` says that its zero-rotation offset turns with the part when it's flipped, and `file_frame` that it's added in the file's frame. Under a negated or mirrored bottom rule the two differ by 180 degrees for offsets of 90 or 270, so without that statement such a part's rotation isn't compared. Nothing is assumed: a part whose reference point or zero rotation nobody states isn't compared in that respect, and the requirement can't pass. Up to this version a zero rotation of 0 was assumed, which let rows exported with KiCad's own rotations through, the commonest mistake in these files. Tolerances are the requirement author's and come from the requirement file only; a rotation tolerance nobody states is 0.1 deg. Where a part's tolerance is so wide that a row at the footprint anchor would pass too, the result says so.
 
 A convention file says once what an assembler does, and how each statement is known (`status: documented` with a `reference`, `derived`, or `user`):
 
@@ -244,7 +244,7 @@ Each engine's results carry an identity: hashes of the design files it read, of 
 circuitique coverage project.yaml --max-per-operator 1 --workers 2 --json coverage.json
 ```
 
-`mutate` tests the structural comparison on in-memory copies. `coverage` goes further: it makes defects in copies of the actual files, carries design defects through every export, confirms each one with a check that doesn't use the engines being judged, and runs all engines on it. The result is a matrix of what each check detects, misses, can't evaluate or is blind to, together with false alarms on harmless changes, defects nothing detected, requirements that never failed on any defect, and facts about the design whose change nothing noticed. A check that merely stops vouching for a result is listed as withheld, not as a detection. Whether a check is in scope is decided before the run, from what it declares to examine and which files it reads, so a check that happens to react to something else is counted apart. A requirement that doesn't pass on the unmutated project can't detect anything, and the report starts by listing those. A connectivity or footprint defect can't be carried into a routed board without laying it out again, so for those the board and everything made from it are left out rather than credited. Exit status: 0 done, 3 done but some requirement didn't pass to begin with, nothing ran or the run was cancelled, 1 the project changed during the run, 2 not started.
+`mutate` tests the structural comparison on in-memory copies. `coverage` goes further: it makes defects in copies of the actual files, carries design defects through every export, confirms each one with a check that doesn't use the engines being judged, and runs all engines on it. The result is a matrix of what each check detects, misses, can't evaluate or is blind to, together with false alarms on harmless changes, defects nothing detected, requirements that never failed on any defect, and facts about the design whose change nothing noticed. A check that merely stops vouching for a result is listed as withheld, not as a detection. Whether a check is in scope is decided before the run, from what it declares to examine and which files it reads, so a check that happens to react to something else is counted apart. A requirement that doesn't pass on the unmutated project can't detect anything, and the report starts by listing those. A connectivity or footprint defect can't be carried into a routed board without laying it out again, so for those the board and everything made from it are left out rather than credited. Exit status: 0 done, 3 done but some requirement didn't pass to begin with or wasn't evaluated, nothing ran or the run was cancelled, 1 the project changed during the run, 2 not started.
 
 The counts depend on which operators apply to the project. They say what happened to those mutants and nothing about defects that weren't tried. A campaign takes minutes to tens of minutes; `--checkpoint` lets it be resumed. A checkpoint is trusted like the program's own memory, so don't use one that came with somebody else's project; the interface keeps its own and drops it when it stops.
 
@@ -257,7 +257,7 @@ circuitique coverage project.yaml --select part=D1 --select operator=polarity_re
 circuitique coverage project.yaml --select part=J3 --select artifact=placement --engine manufacturing
 ```
 
-A selector is `KEY=VALUE[,VALUE...]`, with `operator`, `category`, `part`, `pin`, `net`, `footprint`, `pad`, `artifact` (the file that is wrong), `requirement` or `scenario` (for changes of the requirement file) as keys. Values are globs. The values of one selector are alternatives, and every selector must hold. Every value has to name something the project has, so a typing error stops the campaign before anything runs. With a selection, every matching target is tried unless `--max-per-operator` says otherwise. `--engine` runs only the engines named. The project file can keep named selections for `--target`, and the parts that matter most, which come first among recommendations of equal weight:
+A selector is `KEY=VALUE[,VALUE...]`, with `operator`, `category`, `part`, `pin`, `net`, `footprint`, `pad`, `artifact` (the file that is wrong), `requirement` or `scenario` (for changes of the requirement file) as keys. Values are globs. The values of one selector are alternatives, and every selector must hold. Every value has to name something the project has, so a typing error stops the campaign before anything runs. With a selection, every matching target is tried unless `--max-per-operator` says otherwise. `--engine` runs only the engines named, and the campaign then ends with exit status 3, since the other engines' requirements weren't evaluated. The project file can keep named selections for `--target`, and the parts that matter most, which come first among recommendations of equal weight:
 
 ```yaml
 coverage:
@@ -266,7 +266,7 @@ coverage:
   critical: {RF1: sets the gain}
 ```
 
-What each mutant changes is known before it is made only as far as its operator can tell: a deleted wire names no pin or net, so `pin=` and `net=` never select one. `pin_disconnected` pulls the wire end off one schematic pin. It is made only when a selection asks for it, and KiCad's own netlist export has to show that pin, and only that pin, moved. A selected mutant counts only if the independent check confirmed a change of what was selected. The report of a targeted campaign states the selection and that its counts are about those mutants alone. Without a selection, a campaign is the same as before.
+What each mutant changes is known before it is made only as far as its operator can tell: a deleted wire names no pin or net, so `pin=` and `net=` never select one. `pin_disconnected` pulls the wire end off one schematic pin. It is made only when a selection asks for it, and KiCad's own netlist export has to show that pin, and only that pin, moved. A selected mutant counts only if the independent check confirmed a change of what was selected, and a selected part, pin, net, footprint or pad that made no mutant is named, with the reason. The report of a targeted campaign states the selection and that its counts are about those mutants alone. Without a selection, a campaign is the same as before.
 
 ## Recommendations
 
@@ -283,7 +283,7 @@ reads a coverage, `mutate` or `verify` report and lists what to establish next, 
 - a result withheld on a missing model or scenario fact;
 - a requirement that never failed on any mutant it could have seen.
 
-Each comes with the evidence, the kind of requirement that would examine it, a template whose values are placeholders, and a targeted coverage command to test the new requirement once it's written. Gaps seen on mutants or in results come first, ordered by how many defects nothing noticed; suggestions from the project file alone come after them, and so do exclusions you made on purpose. Coverage and verify reports carry the same list.
+Each comes with the evidence, the kind of requirement that would examine it, a template whose values are placeholders, and a targeted coverage command to test the new requirement once it's written (capped at four mutants per operator when it names no part, pin or net). Gaps seen on mutants or in results come first, ordered by how many defects nothing noticed; suggestions from the project file alone come after them, and so do exclusions you made on purpose. Coverage and verify reports carry the same list.
 
 None of this states a value or changes a verdict. The intended value has to come from the design intent, a data sheet or the assembler, never from the design: a value read from the schematic passes whatever the schematic says.
 
