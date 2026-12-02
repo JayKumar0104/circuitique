@@ -509,8 +509,9 @@ def test_interrupting_verify_stops_the_programs_it_started(proj, tmp_path, sig):
     (home / "tmp").mkdir()
     env = {**os.environ, "CIRCUITIQUE_KICAD_CLI": str(exe), "TMPDIR": str(home / "tmp"),
            "PYTHONPATH": os.pathsep.join([str(Path(__file__).resolve().parent.parent / "src"), os.environ.get("PYTHONPATH", "")])}
+    # SIGINT restored in the child: a shell's background job (and its children) would ignore it otherwise
     p = subprocess.Popen([sys.executable, "-m", "circuitique", "verify", str(proj / "project.yaml")], env=env, stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, text=True)
+                         stderr=subprocess.PIPE, text=True, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
     for _ in range(600):
         if pid.exists():
             break

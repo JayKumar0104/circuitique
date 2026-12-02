@@ -116,6 +116,8 @@ Scenarios state the ground pin, sources, loads and one analysis (`op`, `ac`, `tr
 
 ### Supported domain
 
+In short: requirements on the operating point, DC sweeps, AC response and transients of circuits built from bound models whose pin roles and supply ranges are established (dividers, filters, amplifier stages with DC feedback, comparators, regulators through behavioural models, transistor and diode stages). Anything else keeps its numbers but gets no verified verdict, and the reason says which fact is missing.
+
 Every simulated result keeps five things apart, in the JSON report (`evaluation`), the text report (`basis:`) and the HTML report and interface:
 
 1. **execution**: ngspice ran, converged and wrote a complete result, and the read-back and the second, finer run agree;
@@ -140,7 +142,13 @@ Without one of the first three facts the result is indeterminate whatever the nu
 
 Pin names (VCC, GND, V-) are only hints: they are used to find more problems, never to establish a role. Diodes and transistors bound with `model` and `type` need no roles.
 
-Outside the supported domain, so indeterminate whatever the numbers say: a model outside its stated range; an output beyond its supply; a pin fed by nothing but the model; a result of an amplifier without DC feedback that rests on the model's zero offset (the analysis is run again with 1 mV of either sign at each of its inputs, as a real part's offset: where the answer changes, where the value lands on the other side of a limit (from one rail to the other, so a smaller offset may meet the limits), or where it follows the offset while the model leaves what it was made for, such as an ideal amplifier's output far beyond its supply, it is indeterminate; an integrator at exactly 0 V is, unless the limits hold or fail alike at every value it can rest at, while a comparator whose inputs are apart at the time judged, or an integrator whose start the scenario states, is decided); a state not known to be stable; a supply coming up from 0 V through a model whose range starts above it.
+Outside the supported domain, so indeterminate whatever the numbers say:
+
+- a model outside its stated range, or an output beyond its supply;
+- a pin fed by nothing but the model;
+- a result of an amplifier without DC feedback that rests on the model's zero offset. The analysis is run again with 1 mV of either sign at each of its inputs, as a real part's offset; where the verdict changes, the value lands on the other side of a limit, or it follows the offset while the model leaves its range, the result is indeterminate. So an integrator resting at exactly 0 V is indeterminate, while a comparator whose inputs are apart at the time judged, or an integrator whose starting state the scenario states, is decided;
+- a state not known to be stable (anything meant to oscillate is outside the domain);
+- a supply coming up from 0 V through a model whose range starts above it.
 
 Not exercised, so no pass (a failure stands): a window whose only change of the scenario begins in its last tenth, such as an edge at the very end of the run; a quantity the analysis makes zero or a source of the scenario holds; nothing arriving at the probe; an initial condition read back; a sweep requirement without `from` and `to`; a model that `assumes` the requirement.
 

@@ -403,8 +403,10 @@ def test_real_libraries_outside_the_project_directory(tmp_path, where):
     real.mkdir(parents=True, exist_ok=True)
     if where == "linked":
         (d / "linked").symlink_to(real)
-    stock = Path(kicad_cli.find()).resolve().parent.parent / "SharedSupport" / "symbols" / "Device.kicad_sym"
-    if not stock.is_file():
+    base = Path(kicad_cli.find()).resolve().parent.parent      # macOS: the app bundle; Linux: the installation prefix
+    stock = next((x for x in (base / "SharedSupport" / "symbols" / "Device.kicad_sym", base / "share" / "kicad" / "symbols" / "Device.kicad_sym")
+                  if x.is_file()), None)
+    if stock is None:
         pytest.skip("the stock symbol library is elsewhere on this system")
     (real / "Mine.kicad_sym").write_text(stock.read_text())
     (d / "sym-lib-table").write_text('(sym_lib_table (version 7) (lib (name "Mine") (type "KiCad") (uri "${KIPRJMOD}/' + where
