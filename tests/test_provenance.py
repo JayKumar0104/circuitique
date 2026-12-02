@@ -67,6 +67,7 @@ def test_kicad_cli_version_handles_non_utf8_bytes_timeout_and_failures(tmp_path,
     shim.write_text("#!/bin/sh\nprintf '\\377\\n'\n")
     shim.chmod(shim.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("CIRCUITIQUE_KICAD_CLI", raising=False)
     ver = provenance.kicad_cli_version()
     assert isinstance(ver, str) and ver != ""
 
@@ -91,3 +92,24 @@ def test_kicad_cli_version_handles_non_utf8_bytes_timeout_and_failures(tmp_path,
 
     monkeypatch.setattr(provenance.subprocess, "run", boom_oserror)
     assert provenance.kicad_cli_version() == "unknown"
+
+
+def test_kicad_cli_version_follows_the_variable_the_engines_use(tmp_path, monkeypatch):
+    """CIRCUITIQUE_KICAD_CLI names the program for hash, check and mutate as it does for verify; a name that is no
+    executable file gives None rather than a fallback to PATH (the same rule as the engines)."""
+    import stat
+    from circuitique import provenance
+
+    named, onpath = tmp_path / "named", tmp_path / "bin"
+    named.mkdir()
+    onpath.mkdir()
+    for d, v in ((named, "10.0.8"), (onpath, "9.0.0")):
+        (d / "kicad-cli").write_text(f"#!/bin/sh\necho {v}\n")
+        (d / "kicad-cli").chmod((d / "kicad-cli").stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", str(onpath))
+    monkeypatch.setenv("CIRCUITIQUE_KICAD_CLI", str(named / "kicad-cli"))
+    assert provenance.kicad_cli_version() == "10.0.8"
+    monkeypatch.setenv("CIRCUITIQUE_KICAD_CLI", str(named / "missing"))
+    assert provenance.kicad_cli_version() is None
+    monkeypatch.delenv("CIRCUITIQUE_KICAD_CLI")
+    assert provenance.kicad_cli_version() == "9.0.0"

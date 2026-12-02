@@ -25,8 +25,10 @@ def sha256_file(path: str) -> tuple:
 
 
 def kicad_cli_version() -> str | None:
-    """Version string of ``kicad-cli`` if it is on PATH, else None; returns ``"unknown"`` if the probe fails."""
-    exe = shutil.which("kicad-cli")
+    """Version string of the ``kicad-cli`` named by CIRCUITIQUE_KICAD_CLI (as the verify engines use it) or else found on PATH;
+    None if there is none; ``"unknown"`` if the probe fails."""
+    given = os.environ.get("CIRCUITIQUE_KICAD_CLI")
+    exe = (given if os.path.isfile(given) and os.access(given, os.X_OK) else None) if given else shutil.which("kicad-cli")
     if not exe:
         return None
     try:

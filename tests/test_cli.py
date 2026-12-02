@@ -88,6 +88,7 @@ def test_kicad_cli_version_picked_up_from_path(tmp_path, monkeypatch):
     fake.write_text("#!/bin/sh\necho 10.0.8\n")
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.delenv("CIRCUITIQUE_KICAD_CLI", raising=False)
     out = tmp_path / "m.json"
     assert main(["hash", SPEC, "-o", str(out)]) == 0
     assert json.loads(out.read_text())["kicad_cli_version"] == "10.0.8"
@@ -95,6 +96,7 @@ def test_kicad_cli_version_picked_up_from_path(tmp_path, monkeypatch):
 
 def test_no_kicad_cli_is_fine(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("CIRCUITIQUE_KICAD_CLI", raising=False)
     out = tmp_path / "m.json"
     assert main(["hash", SPEC, "-o", str(out)]) == 0
     assert json.loads(out.read_text())["kicad_cli_version"] is None
