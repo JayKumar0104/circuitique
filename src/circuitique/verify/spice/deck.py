@@ -8,6 +8,8 @@ generated and all numbers are written with ``repr(float)``, so no text of the de
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import copy
+import dataclasses
 import hashlib
 import math
 import re
@@ -66,6 +68,8 @@ class Element:
     inner: list = field(default_factory=list)    # subcircuit: ngspice names of R, C, L inside it with computed values
     external: bool = False     # a source or load of the scenario, not part of the design
     ports: list = field(default_factory=list)    # model: the actual pin of each port, in node order ('open' for an open port)
+    port_names: list = field(default_factory=list)   # subcircuit: the model's own name of each port, in node order
+    units: list = field(default_factory=list)        # subcircuit: the calls inside it that each port reaches (models.ModelFile.units)
 
 
 @dataclass
@@ -96,6 +100,7 @@ class Deck:
     polarised: frozenset = frozenset()                 # references of polarised capacitors (by their symbol)
     unknown_polarity: set = field(default_factory=set) # capacitors whose symbol does not say whether they are polarised
     varied: bool = False                               # some values are not the netlist's (statistics): a reduced stability check
+    thorough: bool = False                             # a variant whose state a verdict rests on (a tolerance corner): the full stability check
     nominal: dict = field(default_factory=dict)        # ref -> value of the netlist where it was varied, if by at most LIGHT
     far: bool = False                                  # a value was varied by more than LIGHT
     mild: int = 0                                      # which of FINE is used
@@ -105,7 +110,7 @@ class Deck:
     unfed: list = field(default_factory=list)          # why a pin of a model is fed by nothing but the model itself: no pass rests on it
     roles: dict = field(default_factory=dict)          # ref -> {pin: role} stated in the binding
     unroled: list = field(default_factory=list)        # (ref, pins, how to state them): parts whose pin roles nothing establishes
-    open_loop: list = field(default_factory=list)      # (ref, input pins, output pins) of amplifiers whose outputs reach no input of theirs at DC
+    open_loop: list = field(default_factory=list)      # (ref, input pins, output pins) of amplifiers whose outputs reach no input of their own at DC
 
     @property
     def simulatable(self) -> bool:
@@ -169,8 +174,8 @@ class Deck:
     def light(self) -> bool:
         """Whether this is a variant of the design (statistics: changed values or an inserted fault). Its stability is checked on
         every second span, which shows what grows by 4 % of its angular frequency or more, and at fewer points. The design as
-        it is, is never checked like this."""
-        return self.varied or any(e.ref.startswith("fault ") and not e.external for e in self.elements)
+        it is, is never checked like this, nor is a variant a verdict rests on (``thorough``: a tolerance corner)."""
+        return not self.thorough and (self.varied or any(e.ref.startswith("fault ") and not e.external for e in self.elements))
 
     def nominal_key(self) -> str:
         """Identity of the circuit with the netlist's own values; '' if a value is far from them."""
@@ -208,22 +213,21 @@ class Deck:
         out += [".save " + " ".join(chunk) for chunk in _chunks(self.saved(), 40)]
         return "\n".join([*out, ".op", ".end", ""])
 
-    def offset_text(self, ref: str, pin: str, volts: float) -> str:
-        """The operating point with ``volts`` added in series with one pin of a model, as an input offset of the part would be."""
-        out = ["* circuitique", ".control", "optran 1 1 1 0 0 0", ".endc", f".temp {self.scenario.temperature!r}", f".options {self.fine_options('op')}"]
-        out += [self.model_text] if self.model_text else []
-        for e in self.elements:
+    def with_offset(self, ref: str, pin: str, volts: float) -> "Deck":
+        """A copy of the deck with ``volts`` in series with pin ``pin`` of model ``ref``, as an input offset of the part would be."""
+        d = copy.deepcopy(self)
+        for i, e in enumerate(d.elements):
             if e.ref == ref and not e.external and pin in e.ports:
-                i = e.ports.index(pin)
+                k = e.ports.index(pin)
                 card = e.card.split(" ")
                 if card[1:1 + len(e.nodes)] != list(e.nodes):
                     raise ValueError(f"{e.name}: the card does not list its nodes first")
-                card[1 + i] = "q1"
-                out += [" ".join(card), f"vq1 q1 {e.nodes[i]} DC {volts!r}"]
-            else:
-                out.append(e.card)
-        out += [".save " + " ".join(chunk) for chunk in _chunks(self.saved(), 40)]
-        return "\n".join([*out, ".op", ".end", ""])
+                card[1 + k] = "o1"
+                d.elements[i] = dataclasses.replace(e, nodes=[*e.nodes[:k], "o1", *e.nodes[k + 1:]], card=" ".join(card))
+                d.elements.append(Element("vo1", "V", ["o1", e.nodes[k]], f"vo1 o1 {e.nodes[k]} DC {volts!r}", "offset", external=True))
+                d.labels["o1"] = f"{ref}.{pin} behind the offset"
+                return d
+        raise ValueError(f"{ref} has no model port for pin {pin}")
 
     def kick_text(self, span: float, step: float, held: dict | None = None, state: dict | None = None, gain: dict | None = None) -> str:
         """The circuit twice, with every source constant, and a small current pulse of a different size and sign into every
@@ -734,9 +738,15 @@ def _add_part(d, design, project, ref, overrides, probed, name, file_of, defined
         if types and not _agrees(role, types):
             raise _Unbound(f"model binding {b.key} says pin {p} is {role.replace('_', ' ')}, but its symbol says {', '.join(sorted(types))}: one of them is "
                            "wrong, so the binding is not applied")
+    for p, role in b.roles.items():
+        if role == "nc" and p in b.pins:
+            port = sub.ports[b.pins.index(p)] if b.subckt else f"terminal {b.pins.index(p) + 1}"
+            raise _Unbound(f"model binding {b.key} says pin {p} is not connected (nc), but it is bound to port {port} of {target}, which the model connects "
+                           "inside, so what is on that pin matters to it: state the pin's actual role, or leave the pin out of 'pins'")
     d.roles[ref] = dict(b.roles)
     d.elements.append(Element(nm, letter, nodes, f"{nm} {' '.join(nodes)} {target}{tail}", ref, groups=ports, held=held,
-                              inner=f.computed(b.subckt, nm) if b.subckt else [], ports=list(b.pins)))
+                              inner=f.computed(b.subckt, nm) if b.subckt else [], ports=list(b.pins), port_names=list(sub.ports) if b.subckt else [],
+                              units=f.units(b.subckt) if b.subckt else []))
     d.terminals[ref] = sorted(set(named))
     d.models[ref] = f"{target} from {rel} (sha256 {sha[:12]})"
     if automatic(design, ref)[0] is not None:
@@ -991,6 +1001,8 @@ def _role(d: Deck, design, ref: str, pin: str) -> tuple:
     second = any(r == ref and y == pin and lo > 0 for r, _, y, lo, _ in d.ranges)
     if first != second:
         return ("feed" if first else "return"), "range"
+    if not types - _VAGUE and _two_pin(d, design, ref):
+        return "passive", "two-pin"       # nothing to feed or supply: what it does depends only on its two nets
     names = _names(design, ref, pin, types)
     ret, feed = any(_RETURN.match(n) for n in names), any(_FEED.match(n) for n in names)
     by_name = ("return" if ret else "feed") if ret != feed else ""
@@ -999,6 +1011,35 @@ def _role(d: Deck, design, ref: str, pin: str) -> tuple:
     if first:
         return by_name or "power", "range"
     return by_name, "name" if by_name else ""
+
+
+def _two_pin(d: Deck, design, ref: str) -> bool:
+    """A part with two pins, simulated by a model with two ports."""
+    own = [e for e in d.elements if e.ref == ref and not e.external]
+    return len(_pins_of(design, ref)) == 2 and len(own) == 1 and len([p for p in own[0].ports if p != OPEN]) == 2
+
+
+_IN_NAME = re.compile(r"(?:IN[+-]?|[+-]IN|INP|INN|INPUT|NINV|INV|[+-]|REF|ADJ|FB|SENSE|CV|CTRL|TRIG|THR|EN|RESET)\Z")
+_OUT_NAME = re.compile(r"(?:V?OUT\w*|VO|Q|O)\Z")
+_SUPPLY_NAME = re.compile(r"(?:VP|VPOS|VCC\w*|VDD\w*|V\+|VS\+|VIN|VBAT|SUPPLY)\Z")
+_GROUND_NAME = re.compile(r"(?:VN|VNEG|VEE|VSS\w*|V-|VS-|\w?GND\w*|0)\Z")
+
+
+def _suggest(d: Deck, design, ref: str, pin: str) -> str:
+    """A role to suggest for a pin nothing establishes the role of: what its name hints at, else passive. Only a suggestion."""
+    role = _pin_role(d, design, ref, pin)
+    if role == "power":
+        return "supply"
+    if role in _STATED:
+        return _STATED[role]
+    own = next((e for e in d.elements if e.ref == ref and not e.external and pin in e.ports), None)
+    port = [own.port_names[own.ports.index(pin)].upper()] if own is not None and own.port_names else []
+    names = [*port, *sorted(_names(design, ref, pin, _pin_types(design, ref, pin)))]      # the model's own port name first
+    for n in names:
+        for pattern, said in ((_SUPPLY_NAME, "supply"), (_GROUND_NAME, "ground"), (_IN_NAME, "input"), (_OUT_NAME, "output")):
+            if pattern.match(n):
+                return said
+    return "passive"
 
 
 def _pin_role(d: Deck, design, ref: str, pin: str) -> str:
@@ -1131,9 +1172,7 @@ def _check_roles(d: Deck, design) -> None:
         unknown = [p for p in pins if _role(d, design, ref, p)[1] in ("", "name")]
         if not unknown:
             continue
-        guess = {p: _STATED.get(_pin_role(d, design, ref, p), "...") for p in unknown}
-        guess = {p: "supply" if r == "..." and _pin_role(d, design, ref, p) == "power" else r for p, r in guess.items()}
-        how = "roles: {" + ", ".join(f"\"{p}\": {r}" for p, r in guess.items()) + "}"
+        how = "roles: {" + ", ".join(f"\"{p}\": {_suggest(d, design, ref, p)}" for p in unknown) + "}, a guess from the pin names to check against the data sheet"
         d.unroled.append((ref, unknown, how))
 
 
@@ -1155,7 +1194,8 @@ def _check_feedback(d: Deck, design) -> None:
     """Amplifiers (models with two or more inputs and an output) whose outputs reach none of their own inputs at DC: through resistors,
     inductors, diodes, transistors and other parts from their inputs to their outputs, not through capacitors and not through a node a
     source holds. Their output at an operating point is then decided by the sign of a difference at their inputs, and where that is
-    zero, by an offset that a model usually does not have (see simulate.open_loop_gain)."""
+    zero, by an offset that a model usually does not have (see engines.ngspice: the analysis is run again with an offset). In a
+    package of amplifiers whose model is one call per amplifier, an output counts as fed back only by the inputs of its own call."""
     parts = {e.ref: e for e in d.elements if e.letter == "X" and e.ref in d.terminals}
     role = {ref: {p: _pin_role(d, design, ref, p) for p in d.terminals[ref]} for ref in parts}
     inner = {e.nodes[1]: e.nodes[0] for e in d.ammeters.values()}
@@ -1199,20 +1239,26 @@ def _check_feedback(d: Deck, design) -> None:
         if len(ins) < 2 or not outs:
             continue
         nodes = {p: net(n) for p, n in zip(e.ports, e.nodes) if p in ins or p in outs}
-        targets = {nodes[p] for p in ins}
-        start = {nodes[p] for p in outs} - fixed
-        used = [n for n in start if any(n in (net(x) for x in o.nodes) for o in d.elements if o is not e and o not in meters)]
-        if not used:
-            continue           # an output that drives nothing changes nothing
-        graph, seen, todo = edges(ref), set(start), list(start)
-        while todo:
-            n = todo.pop()
-            for m in graph.get(n, ()):
-                if m not in seen and m not in fixed:
-                    seen.add(m)
-                    todo.append(m)
-        if not seen & targets:
-            d.open_loop.append((ref, ins, outs))
+        graph, loose, probe = edges(ref), [], set()
+        unit = dict(zip(e.ports, e.units))
+        # output by output: in a package of two or four amplifiers, the feedback of one says nothing about another
+        for o in outs:
+            start = nodes[o]
+            if start in fixed or not any(start in (net(x) for x in q.nodes) for q in d.elements if q is not e and q not in meters):
+                continue           # an output that drives nothing changes nothing
+            seen, todo = {start}, [start]
+            while todo:
+                n = todo.pop()
+                for m in graph.get(n, ()):
+                    if m not in seen and m not in fixed:
+                        seen.add(m)
+                        todo.append(m)
+            own = [p for p in ins if len(unit.get(o, ())) == 1 and unit.get(p, set()) & unit[o]] or ins    # its own amplifier's, where that shows
+            if not seen & {nodes[p] for p in own}:
+                loose.append(o)
+                probe.update(own)
+        if loose:
+            d.open_loop.append((ref, [p for p in ins if p in probe], loose))
 
 
 def _label(d: Deck, n: str) -> str:

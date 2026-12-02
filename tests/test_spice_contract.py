@@ -11,7 +11,7 @@ from circuitique.verify.model import Capability, EngineResult, RequirementResult
 from circuitique.verify.spice.deck import Deck, Element
 from circuitique.verify.spice.rawfile import Plot
 from circuitique.verify.spice.scenario import Analysis, Scenario
-from test_spice_support import Bench, C, J, R, needs_ngspice, value
+from test_spice_support import Bench, C, J, R, divider, needs_ngspice, op, value
 
 PASS, FAIL, IND, NV = Verdict.PASS, Verdict.FAIL, Verdict.INDETERMINATE, Verdict.NOT_VERIFIED
 # an amplifier without limits (its output may go anywhere) and one whose model holds its + input at its V- through 100 kohm
@@ -235,7 +235,7 @@ def test_a_pass_at_the_nominal_values_only_is_no_pass(tmp_path):
 def test_a_pass_that_holds_at_the_corners_stays_one(tmp_path):
     # R1 10k: 1432.4 Hz to 1786.2 Hz at the corners, inside the limits
     r = lowpass(tmp_path).one()
-    assert r.verdict is PASS and "also at the tolerance corners" in r.reason, r.reason
+    assert r.verdict is PASS and "also at both ends of the stated tolerances" in r.reason and "at the tolerance corners" in r.reason, r.reason
     assert abs(value(r, "ac_cutoff min at the tolerance corner") - cutoff(1.01e4, 1.1e-8)) < 2
     assert abs(value(r, "ac_cutoff max at the tolerance corner") - cutoff(0.99e4, 0.9e-8)) < 2
     assert r.evaluation["scenario"]["state"] == "established" and "corners" in r.evaluation
@@ -394,3 +394,316 @@ def test_the_five_layers_are_in_every_report(tmp_path):
     assert "basis: execution established; measurement measured; model applicability established" in report_text(rep)
     rep["requirements"][0]["verdict"] = "indeterminate"
     assert "simulation output, not a verified result" in report_text(rep) and "Simulation output, not a verified result" in requirements(rep)
+
+
+# ---- 9: the independent review of the contract, finding by finding (each fails on 8774b5d), with the ordinary case beside it
+
+def ordinary(tmp_path, *case):
+    import test_spice_ordinary as ORD
+    return ORD.build(tmp_path, *case).run()
+
+
+NIC = "J1 GND VCC IN OUT VEE; U1 opa P N VCC VEE OUT; R1 10k OUT N; R2 10k N GND; R3 1k OUT P; L1 10mH P GND; C1 10n P GND; R4 {} P GND; R5 1M IN GND"
+
+
+@needs_ngspice
+@pytest.mark.parametrize("loss,want", [("1.005k", IND), ("995", PASS)])
+def test_a_negative_resistance_oscillator_is_not_stable(tmp_path, loss, want):
+    # F1. The converter (gain 2, 1k to its + input) puts -1 kohm across the tank: beside 1.005k the net conductance is
+    # 1/1005 - 1/1000 = -4.98 uS and the mode at 1 / (2 pi sqrt(10 mH 10 nF)) = 15.9 kHz grows; beside 995 ohm it is +5.03 uS and dies
+    # away. The growth shows on a short span; longer spans take steps too long to resolve 63 us, and must not clear it.
+    by = ordinary(tmp_path, NIC.format(loss), "VCC VCC 2.5; VEE VEE -2.5; VIN IN 0", "op", "v OUT -0.1 0.1")
+    assert by["P0"].verdict is want, by["P0"].reason
+    if want is IND:
+        assert "not stable" in by["P0"].reason and by["F0"].verdict is IND
+
+
+def bandpass(tmp_path, **limits):
+    sc = {"s": {"ground": "J1.3", "sources": {"VIN": {"kind": "V", "plus": "J1.1", "minus": "J1.3", "dc": "0 V", "ac": "1 V"}},
+                "analysis": {"type": "ac", "start": "100 Hz", "stop": "100 kHz", "points_per_decade": "100"}}}
+    req = {"kind": "sim.ac_gain", "at": "R1.1", "ref": "R1.2", "input": "VIN", "frequency": "5032.92 Hz", "unit": "dB", **limits}
+    return Bench(tmp_path, {"J1": J(), "R1": R("100"), "L1": ("Device", "L", "10mH", {}), "C1": C("100nF", fields={"Tolerance": "10%"})},
+                 {"/IN": ["J1.1", "R1.1"], "M": ["R1.2", "L1.1"], "N": ["L1.2", "C1.1"], "GND": ["C1.2", "J1.3"]}, scenarios=sc, requirements=[req])
+
+
+def across_r(c_factor):
+    w = 2 * math.pi * 5032.92
+    x = w * 10e-3 - 1 / (w * 100e-9 * c_factor)
+    return 20 * math.log10(100 / math.hypot(100, x))
+
+
+@needs_ngspice
+def test_a_value_that_is_not_monotonic_in_a_tolerance_is_judged_at_both_ends(tmp_path):
+    # F2. Across R1 of a series 100 ohm, 10 mH, 100 nF circuit at its resonance: both ends of C1's 10 % lower the gain, -0.344 dB at
+    # +10 % and -0.506 dB at -10 %, so the minimum -0.45 dB fails at C1 -10 %
+    (tmp_path / "a").mkdir()
+    r = bandpass(tmp_path / "a", min="-0.45 dB").one()
+    assert r.verdict is FAIL and "C1 -10 %" in r.reason, r.reason
+    assert abs(value(r, "ac_gain min at the tolerance corner") - across_r(0.9)) < 2e-3 and abs(across_r(1.1) + 0.344) < 1e-3
+    # the maximum lies inside the range, where no corner is simulated, so an upper limit alone is not passed
+    (tmp_path / "b").mkdir()
+    r = bandpass(tmp_path / "b", max="0.1 dB").one()
+    assert r.verdict is IND and "monotonically" in r.reason and abs(value(r)) < 1e-3, r.reason
+
+
+@needs_ngspice
+def test_a_response_that_only_rises_has_no_overshoot_at_any_corner(tmp_path):
+    # F3. R1 = R2 = 10k (1 %) and 100 nF: a first-order step, no excursion beyond the value it settles at for any values. At R1 -1 %,
+    # R2 +1 % it settles at 10.1 / 20 = 0.505 V, 1 % of the step above the stated 0.5 V: a gain error, not overshoot
+    sc = {"tr": {"ground": "J1.3", "sources": {"VIN": {"kind": "V", "plus": "J1.1", "minus": "J1.3", "pulse": {"initial": "0 V", "pulsed": "1 V", "delay": "100 us",
+                 "rise": "1 us", "fall": "1 us", "width": "10 s"}}}, "analysis": {"type": "tran", "stop": "10 ms", "max_step": "5 us"}}}
+    r = Bench(tmp_path, {"J1": J(), "R1": R("10k", fields={"Tolerance": "1%"}), "R2": R("10k", fields={"Tolerance": "1%"}), "C1": C("100nF")},
+              {"/IN": ["J1.1", "R1.1"], "/OUT": ["R1.2", "R2.1", "C1.1", "J1.2"], "GND": ["R2.2", "C1.2", "J1.3"]}, scenarios=sc,
+              requirements=[{"kind": "sim.overshoot", "at": "J1.2", "after": "50 us", "initial": "0 V", "final": "0.5 V", "max": "0.4 %"}]).one()
+    assert r.verdict is PASS and abs(value(r)) < 1e-3, r.reason
+
+
+def tolerant_divider(tmp_path, *reqs):
+    parts = {"J1": J(), "R1": R("10k", fields={"Tolerance": "5%"}), "R2": R("10k", fields={"Tolerance": "5%"})}
+    nets = {"/IN": ["J1.1", "R1.1"], "/OUT": ["R1.2", "R2.1", "J1.2"], "GND": ["R2.2", "J1.3"]}
+    sc = {"op": {"ground": "J1.3", "sources": {"VIN": {"kind": "V", "plus": "J1.1", "minus": "J1.3", "dc": "5 V"}}, "analysis": {"type": "op"}}}
+    return Bench(tmp_path, parts, nets, scenarios=sc, requirements=list(reqs))
+
+
+N1 = {"kind": "sim.voltage", "at": "J1.2", "min": "2.38 V", "max": "2.62 V"}
+
+
+@needs_ngspice
+def test_a_requirement_can_be_about_the_netlists_values(tmp_path):
+    # F4. 10k/10k at 5 %: 2.5 V at the netlist's values, 5 x 9.5 / (10.5 + 9.5) = 2.375 V at R1 +5 %, R2 -5 %, below 2.38 V
+    by = tolerant_divider(tmp_path, {**N1, "tolerances": "nominal"}, N1).run()
+    assert by["Q1"].verdict is PASS and "tolerances: nominal" in by["Q1"].evaluation["scenario"]["detail"], by["Q1"].reason
+    assert by["Q2"].verdict is FAIL and abs(value(by["Q2"], "voltage min at the tolerance corner") - 5 * 9.5 / 20) < 1e-5, by["Q2"].reason
+
+
+@needs_ngspice
+def test_a_requirement_a_stat_requirement_is_of_is_about_the_netlists_values(tmp_path):
+    # F4. Its tolerances are what the stat requirement judges; corners of its own would overrule the rate the project states
+    from circuitique.verify.engines.base import Context
+    from circuitique.verify.engines.ngspice import NgspiceEngine
+    from circuitique.verify.model import Requirement
+    b = tolerant_divider(tmp_path, N1)
+    b.project.intent.requirements.append(Requirement("RATE", "stat.corners", "", "", None, {"of": "Q1"}))
+    (tmp_path / "work").mkdir()
+    res = NgspiceEngine().run(Context(b.project, design=b.design, workdir=str(tmp_path / "work"), timeout=30), b.project.intent.requirements[:1])
+    r = res.results[0]
+    assert r.verdict is PASS and "judged by RATE" in r.evaluation["scenario"]["detail"], r.reason
+
+
+DUAL = MODELS + ".subckt DUAL outa ina_n ina_p vn inb_p inb_n outb vp\nxa ina_p ina_n vp vn outa IDEAL\nxb inb_p inb_n vp vn outb IDEAL\n.ends\n"
+DUAL_TYPES = {"1": ("OUTA", "output"), "2": ("-A", "input"), "3": ("+A", "input"), "4": ("V-", "power_in"), "5": ("+B", "input"), "6": ("-B", "input"),
+              "7": ("OUTB", "output"), "8": ("V+", "power_in")}
+
+
+@needs_ngspice
+def test_one_amplifier_of_a_dual_package_without_feedback_is_found(tmp_path):
+    # F5. Section A follows 1 V (fed back), section B integrates 0 V (no DC feedback): its output rests at 0 V only because the model
+    # has no offset; with 1 mV at an input the ideal section B would be at 1e5 x 1 mV = 100 V, far beyond its 5 V supply
+    nets = {"VP": ["J1.1", "U1.8"], "GND": ["J1.3", "U1.4", "U1.5", "J2.3"], "IN": ["J1.2", "R1.1"], "N": ["R1.2", "C1.1", "U1.6"], "OUTB": ["C1.2", "U1.7"],
+            "X": ["J2.1", "U1.3"], "OUTA": ["U1.1", "U1.2"]}
+    sc = {"s": {"ground": "J1.3", "sources": {"VP": {"kind": "V", "plus": "J1.1", "minus": "J1.3", "dc": "5 V"},
+                                               "VIN": {"kind": "V", "plus": "J1.2", "minus": "J1.3", "dc": "0 V"},
+                                               "VX": {"kind": "V", "plus": "J2.1", "minus": "J1.3", "dc": "1 V"}}, "analysis": {"type": "op"}}}
+    u = {"expect_value": "DUAL", "include": "m.lib", "subckt": "DUAL", "pins": [str(i) for i in range(1, 9)], "source": "test",
+         "valid_range": {"voltage": [{"between": ["8", "4"], "min": "1.8 V", "max": "6 V"}]}}
+    b = Bench(tmp_path, {"J1": J(), "J2": J(), "U1": ("Amp", "DUAL", "DUAL"), "R1": R("10k"), "C1": C("100nF")}, nets,
+              models={"J*": CONN, "U1": u}, scenarios=sc, files={"m.lib": DUAL},
+              requirements=[{"kind": "sim.voltage", "at": "U1.7", "min": "-10 mV", "max": "10 mV"}, {"kind": "sim.voltage", "at": "U1.1", "min": "0.99 V", "max": "1.01 V"}])
+    by = typed(b, pins=DUAL_TYPES).run()
+    assert by["Q1"].verdict is IND and "no DC feedback" in by["Q1"].reason and "zero offset" in by["Q1"].reason, by["Q1"].reason
+    assert by["Q2"].verdict is PASS and abs(value(by["Q2"]) - 1) < 1e-3, by["Q2"].reason
+
+
+@needs_ngspice
+def test_an_amplifier_without_feedback_that_drives_the_other_of_its_package_is_found(tmp_path):
+    # Section A integrates 0 V (no DC feedback) and drives section B, a follower: A's output reaches an input of the package, but
+    # not one of its own. Both outputs rest at 0 V only because the model has no offset; with 1 mV at an input of A, A would be at
+    # 1e5 x 1 mV = 100 V, and B with it, far beyond the 5 V supply
+    nets = {"VP": ["J1.1", "U1.8"], "GND": ["J1.3", "U1.4", "U1.3"], "IN": ["J1.2", "R1.1"], "N": ["R1.2", "C1.1", "U1.2"], "A": ["C1.2", "U1.1", "U1.5"],
+            "OUTB": ["U1.7", "U1.6", "J2.1"]}
+    sc = {"s": {"ground": "J1.3", "sources": {"VP": {"kind": "V", "plus": "J1.1", "minus": "J1.3", "dc": "5 V"},
+                                               "VIN": {"kind": "V", "plus": "J1.2", "minus": "J1.3", "dc": "0 V"}}, "analysis": {"type": "op"}}}
+    u = {"expect_value": "DUAL", "include": "m.lib", "subckt": "DUAL", "pins": [str(i) for i in range(1, 9)], "source": "test",
+         "valid_range": {"voltage": [{"between": ["8", "4"], "min": "1.8 V", "max": "6 V"}]}}
+    b = Bench(tmp_path, {"J1": J(), "J2": J(), "U1": ("Amp", "DUAL", "DUAL"), "R1": R("10k"), "C1": C("100nF")}, nets,
+              models={"J*": CONN, "U1": u}, scenarios=sc, files={"m.lib": DUAL}, requirements=[{"kind": "sim.voltage", "at": "J2.1", "min": "-10 mV", "max": "10 mV"}])
+    r = typed(b, pins=DUAL_TYPES).one()
+    assert r.verdict is IND and "U1 has no DC feedback" in r.reason and "zero offset" in r.reason, r.reason
+    assert abs(value(r)) < 1e-6, r.reason
+
+
+RR = """.subckt RR inp inn vp vn out
+rin inp inn 10meg
+rcp inp vn 1g
+rcn inn vn 1g
+rq vp vn 50k
+g1 vn n1 inp inn 1m
+r1 n1 vn 100meg
+c1 n1 vn 159.155p
+eh nh vn vp vn 1
+dh n1 nh dlim
+dl vn n1 dlim
+eo n2 vn value={min(max(v(n1,vn),0.02),v(vp,vn)-0.02)}
+ro n2 out 50
+.model dlim D(is=1e-14 n=0.1)
+.ends
+"""
+
+
+@needs_ngspice
+def test_a_comparator_decides_where_its_inputs_are_apart(tmp_path):
+    # F6. A rail-to-rail amplifier without feedback compares its input with the 2.5 V of a divider. At the operating point both are
+    # 2.5 V, a balance only the model's zero offset gives; at 1.5 ms the input is 3.0 V, 0.5 V apart, and the output is high whatever
+    # offset the part has: 5 V less the model's 20 mV, into 100k through its 50 ohm, 4.98 x 100k / 100.05k = 4.9775 V
+    nets = {"VP": ["J1.1", "U1.5", "R3.1"], "GND": ["J1.3", "U1.2", "R4.2", "R5.2"], "IN": ["J1.2", "U1.3"], "REF": ["R3.2", "R4.1", "U1.4"], "OUT": ["U1.1", "R5.1"]}
+    sc = {"s": {"ground": "J1.3", "sources": {"VP": {"kind": "V", "plus": "J1.1", "minus": "J1.3", "dc": "5 V"},
+                                               "VS": {"kind": "V", "plus": "J1.2", "minus": "J1.3", "pulse": {"initial": "2.5 V", "pulsed": "3 V", "delay": "0.5 ms",
+                                                      "rise": "1 us", "fall": "1 us", "width": "1 s"}}}, "analysis": {"type": "tran", "stop": "2 ms", "max_step": "2 us"}}}
+    b = Bench(tmp_path, {"J1": J(), "U1": ("Amp", "OPA", "OPA"), "R3": R("10k"), "R4": R("10k"), "R5": R("100k")}, nets, models={"J1": CONN, "U1": amp("RR")},
+              scenarios=sc, files={"m.lib": MODELS + RR}, requirements=[{"kind": "sim.tran_value", "at": "U1.1", "time": "1.5 ms", "min": "4.5 V"}])
+    r = typed(b).one()
+    assert r.verdict is PASS and abs(value(r) - 4.98 * 100e3 / 100.05e3) < 1e-3, r.reason
+
+
+@needs_ngspice
+def test_an_integrator_at_exactly_zero_between_its_rails_is_no_result(tmp_path):
+    # An integrator at exactly 0 V with an amplifier that stops 20 mV from its rails (RR, above), into 10k through its 50 ohm: the
+    # model rests at its low rail, 0.02 x 10k / 10.05k = 19.9 mV; 1 mV of offset sends it to the high one, 4.98 x 10k / 10.05k =
+    # 4.955 V, and a few microvolts put it anywhere between. 1 V to 4 V lies between: no result, though both runs fail it. 5 V at
+    # most and 10 mV at most don't depend on the offset: every output it can rest at is under 5 V and over 10 mV.
+    nets = {"VP": ["J1.1", "U1.5"], "GND": ["J1.3", "U1.2", "U1.3", "R9.2"], "IN": ["J1.2", "R1.1"], "FB": ["R1.2", "C1.1", "U1.4"],
+            "OUT": ["C1.2", "U1.1", "J1.4", "R9.1"]}
+    at = {"kind": "sim.voltage", "at": "J1.4"}
+    b = Bench(tmp_path, {"J1": J(), "U1": ("Amp", "OPA", "OPA"), "R1": R("10k"), "C1": C("100nF"), "R9": R("10k")}, nets,
+              models={"J1": CONN, "U1": amp("RR")}, scenarios=supplied(vin="0 V"), files={"m.lib": MODELS + RR},
+              requirements=[{**at, "min": "1 V", "max": "4 V"}, {**at, "max": "5 V"}, {**at, "max": "10 mV"}])
+    by = typed(b).run()
+    low = 0.02 * 10e3 / 10.05e3
+    assert by["Q1"].verdict is IND and "zero offset" in by["Q1"].reason and "smaller offset may meet them" in by["Q1"].reason, by["Q1"].reason
+    assert abs(value(by["Q1"]) - low) < 1e-4 and f"{4.98 * 10e3 / 10.05e3:.4g}" in by["Q1"].reason, by["Q1"].reason
+    assert by["Q2"].verdict is PASS and by["Q3"].verdict is FAIL, (by["Q2"].reason, by["Q3"].reason)
+
+
+@needs_ngspice
+def test_an_integrator_started_from_a_stated_state_is_decided(tmp_path):
+    # F6. The scenario states the start (0 V); from 1 ms the input is -0.1 V: 0.1 V / (10k x 100 nF) = 0.1 V/ms, so 0.5 V at 6 ms. An
+    # offset of 1 mV would add 1 mV x 6 ms / 1 ms = 6 mV, inside the 20 mV the limits leave
+    nets = {"VP": ["J1.1", "U1.5"], "GND": ["J1.3", "U1.2", "U1.3", "R9.2"], "IN": ["J1.2", "R1.1"], "FB": ["R1.2", "C1.1", "U1.4"], "OUT": ["C1.2", "U1.1", "J2.1", "R9.1"]}
+    sc = {"s": {"ground": "J1.3", "sources": {"VP": {"kind": "V", "plus": "J1.1", "minus": "J1.3", "dc": "5 V"},
+                                               "VS": {"kind": "V", "plus": "J1.2", "minus": "J1.3", "pulse": {"initial": "0 V", "pulsed": "-0.1 V", "delay": "1 ms",
+                                                      "rise": "1 us", "fall": "1 us", "width": "1 s"}}},
+                "initial": {"J2.1": "0 V"}, "analysis": {"type": "tran", "stop": "7 ms", "max_step": "10 us"}}}
+    b = Bench(tmp_path, {"J1": J(), "J2": J(), "U1": ("Amp", "OPA", "OPA"), "R1": R("10k"), "C1": C("100nF"), "R9": R("100k")}, nets,
+              models={"J*": CONN, "U1": amp()}, scenarios=sc, files={"m.lib": MODELS},
+              requirements=[{"kind": "sim.tran_value", "at": "J2.1", "time": "6 ms", "min": "0.48 V", "max": "0.52 V"}])
+    r = typed(b).one()
+    assert r.verdict is PASS and abs(value(r) - 0.5) < 2e-3, r.reason
+
+
+@needs_ngspice
+def test_parts_that_cannot_move_the_value_do_not_count_against_the_corner_check(tmp_path):
+    # F7. The divider's two resistors and 21 pairs of 100k from the held input to ground, all 1 %: only R1 and R2 move the output,
+    # 2.5 V at the netlist's values and 5 x 9.9 / 20 = 2.475 V, 5 x 10.1 / 20 = 2.525 V at the corners
+    parts, nets = {"J1": J(), "R1": R("10k"), "R2": R("10k")}, {"/IN": ["J1.1", "R1.1"], "/OUT": ["R1.2", "R2.1", "J1.2"], "GND": ["R2.2", "J1.3"]}
+    for i in range(3, 45, 2):
+        parts[f"R{i}"], parts[f"R{i + 1}"] = R("100k"), R("100k")
+        nets["/IN"].append(f"R{i}.1")
+        nets["GND"].append(f"R{i + 1}.2")
+        nets[f"/M{i}"] = [f"R{i}.2", f"R{i + 1}.1"]
+    sc = {"op": {"ground": "J1.3", "sources": {"VIN": {"kind": "V", "plus": "J1.1", "minus": "J1.3", "dc": "5 V"}}, "analysis": {"type": "op"}}}
+    b = Bench(tmp_path, parts, nets, scenarios=sc, requirements=[{"kind": "sim.voltage", "at": "J1.2", "min": "2.45 V", "max": "2.55 V"}])
+    b.project.intent.tolerances = {"R*": {"dist": "uniform", "tolerance": "1 %", "source": "1 % resistors"}}
+    r = b.one()
+    assert r.verdict is PASS, r.reason
+    assert abs(value(r, "voltage min at the tolerance corner") - 2.475) < 1e-5 and abs(value(r, "voltage max at the tolerance corner") - 2.525) < 1e-5
+
+
+@needs_ngspice
+def test_a_two_pin_model_needs_no_roles(tmp_path):
+    # F8. R2 is simulated by a two-port model (10k inside): what it does depends on its two nets only. 5 V x 10k / 20k = 2.5 V
+    b = divider(tmp_path, [{"kind": "sim.voltage", "at": "J1.2", "min": "2.45 V", "max": "2.55 V"}, {"kind": "sim.voltage", "at": "J1.2", "min": "2.51 V", "max": "2.6 V"}],
+                models={"J1": CONN, "R2": {"expect_value": "10k", "include": "m.lib", "subckt": "NTC", "pins": ["1", "2"], "source": "test"}},
+                files={"m.lib": ".subckt NTC a b\nr1 a b 10k\n.ends\n"})
+    by = b.run()
+    assert by["Q1"].verdict is PASS and by["Q2"].verdict is FAIL and abs(value(by["Q1"]) - 2.5) < 1e-5, by["Q1"].reason
+
+
+@needs_ngspice
+def test_a_part_whose_roles_nothing_tells_gets_a_concrete_suggestion(tmp_path):
+    # F8. A three-pin shunt reference on a symbol with passive pins K, A and REF: no sound default, so its roles are asked for; the
+    # suggestion comes from the names (REF is an input), not '...'
+    lib = ".subckt SHUNT k a ref\nr1 k a 10k\nrr ref a 1meg\n.ends\n"
+    nets = {"/IN": ["J1.1", "R1.1"], "/K": ["R1.2", "U1.1", "U1.3", "J1.2"], "GND": ["U1.2", "J1.3"]}
+    b = Bench(tmp_path, {"J1": J(), "R1": R("1k"), "U1": ("Ref", "SHUNT", "TL431")}, nets, models={"J1": CONN, "U1": {"expect_value": "TL431", "include": "m.lib",
+              "subckt": "SHUNT", "pins": ["1", "2", "3"], "source": "test"}}, scenarios=op(), files={"m.lib": lib},
+              requirements=[{"kind": "sim.voltage", "at": "J1.2", "min": "0 V", "max": "5 V"}])
+    typed(b, pins={"1": ("K", "passive"), "2": ("A", "passive"), "3": ("REF", "passive")})
+    r = b.one()
+    assert r.verdict is IND and "..." not in r.reason and '"3": input' in r.reason, r.reason
+
+
+@needs_ngspice
+def test_a_pin_the_model_uses_cannot_be_said_to_be_unconnected(tmp_path):
+    # the model's vn port carries rq and the output reference: a binding that calls that pin 'nc' would hide a missing supply
+    b = Bench(tmp_path, {"J1": J(), "U1": ("Amp", "OPA", "OPA")}, {"VP": ["J1.1", "U1.5"], "GND": ["J1.3", "U1.2"], "IN": ["J1.2", "U1.3"], "OUT": ["U1.1", "U1.4"]},
+              models={"J1": CONN, "U1": amp(roles={**ROLES, "2": "nc"})}, scenarios=supplied(), files={"m.lib": MODELS},
+              requirements=[{"kind": "sim.voltage", "at": "U1.1", "min": "0.99 V", "max": "1.01 V"}])
+    r = b.one()
+    assert r.verdict is NV and "not connected (nc)" in r.reason, r.reason
+
+
+def test_a_start_that_both_copies_share_is_no_departure():
+    # Linux CI (degen): both copies move 30 mV from where the solver started them, the same way and still accelerating at the end of
+    # the span, while the kick's own effect dies away: what the solver started them at, not an equilibrium that is left
+    from circuitique.verify.spice.simulate import _leaves
+    span = 2e-8
+    drift = lambda x: 0.03 * (x / span) ** 3      # noqa: E731
+    kick = lambda x: 1e-4 * math.exp(-(x - span / 50) / 1e-9) if x > span / 50 else 0.0      # noqa: E731
+    state, why = _leaves(deck(False), plot_of(1001, span, lambda x: 1.356 + drift(x), lambda x: 1.356 + drift(x) + kick(x)), span, True)
+    assert state == "", why
+
+
+def test_a_state_both_copies_leave_with_the_kicked_one_first_is_left():
+    # the same 5 mV drift, but the kicked copy departs from the other far sooner: the equilibrium is left
+    from circuitique.verify.spice.simulate import _leaves
+    span = 2e-6
+    a = lambda x: 1.356 + 5e-3 * (x / span) ** 3      # noqa: E731
+    b = lambda x: a(x) + (min(1.0, 1e-4 * math.exp((x - span / 50) / 1e-7)) if x > span / 50 else 0.0)      # noqa: E731
+    state, why = _leaves(deck(False), plot_of(1001, span, a, b), span, True)
+    assert state == "left" and "leaves" in why, why
+
+
+@pytest.mark.parametrize("con,state", [(FAIL, "differs"), (PASS, "not_established")])
+def test_every_simulated_result_says_what_is_known_about_the_board(tmp_path, con, state):
+    # F9. A failed board check withdraws the pass; where nothing shows the copper either way, the result stands as one about the netlist
+    # and says so, and the run is incomplete
+    from circuitique.verify.runner import run_project
+    from circuitique.verify.spice import contract
+    ev = contract.evaluation(executed="x", measured="2.5 V", gaps=[], compared=PASS)
+    sim = FakeEngine("ngspice", ["sim.voltage"], [RequirementResult("V", PASS, "2.5 V", "ngspice", Validity.VALID, Status.COMPLETED, evaluation=ev)])
+    drc = FakeEngine("kicad", ["drc.connected"], [RequirementResult("CON", con, "x", "kicad", Validity.VALID, Status.COMPLETED)])
+    rep = run_project(board_project(tmp_path), engines=[sim.e, drc.e])
+    v = next(r for r in rep["requirements"] if r["id"] == "V")
+    assert v["evaluation"]["board"]["state"] == state and rep["outcome"] == ("fail" if con is FAIL else "incomplete"), v
+
+
+def test_the_reports_numbers_say_whose_they_are_and_whether_they_are_verified(tmp_path):
+    # F10
+    from circuitique.verify.model import Measurement
+    from circuitique.verify.runner import run_project
+    sim = FakeEngine("ngspice", ["sim.voltage"], [RequirementResult("V", IND, "x", "ngspice", Validity.VALID, Status.COMPLETED, [Measurement("voltage", 2.5, "V")])])
+    sim_res = sim.e.run(None, [])
+    sim.e.run = lambda ctx, reqs: EngineResult("ngspice", Status.COMPLETED, "", "1", results=sim_res.results, measurements=[m for r in sim_res.results for m in r.measurements],
+                                               inputs=["netlist"])
+    rep = run_project(board_project(tmp_path), engines=[sim.e])
+    assert rep["measurements"] and rep["measurements"][0]["requirement"] == "V" and rep["measurements"][0]["verified"] is False
+
+
+@needs_ngspice
+def test_a_stat_result_carries_the_layers_too(tmp_path):
+    # F10. stat.corners of a 1 % divider: 2.475 V to 2.525 V, inside 2.45 V to 2.55 V
+    from test_stats_support import V, bench, run, stat_req
+    by = run(bench(tmp_path, [V("2.45 V", "2.55 V")], [stat_req("stat.corners", of="V1")]))
+    ev = by["S"].evaluation
+    assert by["S"].verdict is PASS and [ev[k]["state"] for k in ("execution", "measurement", "model", "scenario", "limits")] == \
+        ["established", "measured", "established", "established", "within"], ev
