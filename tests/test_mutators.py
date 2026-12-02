@@ -969,3 +969,14 @@ def test_the_recipe_is_the_one_the_requirement_states(tmp_path):
     m.apply(c)
     want = Path(k.bom(c.path("schematic"), group_by="Value").path).read_bytes()
     assert c.read("bom") == want and m.witness(c).state == "valid"
+
+
+def test_a_distribution_version_suffix_still_reproduces_the_netlist():
+    """Ubuntu's KiCad writes "Eeschema 10.0.8-10.0.8~ubuntu24.04.1"; the same release must still count as reproducing the
+    committed netlist, and another release must not."""
+    from circuitique.verify.mutators import _renet
+    base = (Path(__file__).parent.parent / "examples" / "opamp_buffer" / "opamp_buffer.net").read_bytes()
+    assert b'(tool "Eeschema 10.0.8")' in base
+    suffix = base.replace(b'(tool "Eeschema 10.0.8")', b'(tool "Eeschema 10.0.8-10.0.8~ubuntu24.04.1")')
+    other = base.replace(b'(tool "Eeschema 10.0.8")', b'(tool "Eeschema 10.0.1")')
+    assert _renet(suffix, base) == base and _renet(other, base) != base
