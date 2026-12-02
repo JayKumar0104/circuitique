@@ -14,14 +14,16 @@ from ..model import Capability, EngineResult, Finding, Measurement, RequirementR
 from ..quantity import show
 from ..spice import contract, corners, crosscheck
 from ..spice.bindings import parse_binding
-from ..spice.deck import build_deck, held_weakly, last_point, netlist_flags
-from ..spice.measure import (ABS_FLOOR, KINDS, RATING_UNIT, REL_FLOOR, SAFETY, RatingError, Unmeasurable, _ref, as_measurements, beyond_supply, decimate,
-                             gaps, judge, limits, measure, precheck, range_violations, rating_limit, read_scenarios, signal, stress, unit_of, validate,
-                             validate_component, _db)
+from ..spice.deck import build_deck, last_point, netlist_flags
+from ..spice.measure import (ABS_FLOOR, KINDS, RATING_UNIT, REL_FLOOR, RatingError, TooCoarse, Unmeasurable, _ref, as_measurements, beyond_supply,
+                             decimate, finer_sweeps, gaps, held_diagnosis, judge, limits, measure, precheck, range_violations, rating_limit, read_scenarios,
+                             signal, stress, unit_of, validate, validate_component, _db)
 from ..spice.simulate import OFFSET, QUALIFIED, find, identity, selftest, simulate
 from .base import Context, Engine, not_verified
 
 CROSS = "sim.deck_matches_kicad"
+REFINED = ("measured again on a sweep with more points per decade, because the scenario's own was too coarse for the response; a sweep is a sample, "
+           "so a feature narrower than its points can still be missed")
 
 
 class NgspiceEngine(Engine):
@@ -187,8 +189,11 @@ class NgspiceEngine(Engine):
         marks, rows = [], []
         shifted = [] if moot else self._offsets(ctx, deck, exe)      # where no model is known to apply, nothing can be decided anyway
         balance: set = set()
+        finer: dict = {}         # points per decade -> the scenario run again with them, for a sweep too coarse for the response
         for r in todo:
             compared, text, kw = self._judge(ctx, r, sim, marks)
+            if kw.pop("too_coarse", False):
+                compared, text, kw = self._refine(ctx, r, deck, exe, marks, finer, compared, text, kw)
             m = kw.pop("measured", None)
             found = gaps(r, sim, m) if compared is not Verdict.NOT_VERIFIED or m is not None else []
             if m is not None and compared in (Verdict.PASS, Verdict.FAIL):
@@ -220,7 +225,12 @@ class NgspiceEngine(Engine):
             if held:       # an explanation of the numerical uncertainty; the verdict stays what it is
                 ev["diagnosis"] = held
                 reason += ". " + held[0]["summary"] + (f" ({len(held) - 1} more such group{'s' if len(held) > 2 else ''} in the diagnosis)" if len(held) > 1 else "")
+            refined = kw.pop("refined", None)
+            if refined:
+                ev["refined"] = refined
             answer(r, verdict, reason, validity, Status.COMPLETED, ev, **kw)
+            if refined:
+                res.results[-1].caveats.append(REFINED)
             res.measurements += kw.get("measurements", [])
         wave = waveform(sim, todo, marks)
         if wave:
@@ -239,7 +249,7 @@ class NgspiceEngine(Engine):
         except RatingError as e:
             return Verdict.NOT_VERIFIED, str(e), {**kw, "validity": Validity.UNBOUND if e.unbound else Validity.NONE}
         except Unmeasurable as e:
-            return e.verdict, str(e), kw
+            return e.verdict, str(e), {**kw, **({"too_coarse": True} if isinstance(e, TooCoarse) else {})}
         verdict, reason, margin, unc = judge(fine, coarse, lo, hi)
         kw["measured"], kw["bounds"], kw["unc"], kw["coarse"] = fine, (lo, hi), unc, coarse
         kw["measurements"] = as_measurements(r, fine, margin, unc)
@@ -248,6 +258,35 @@ class NgspiceEngine(Engine):
         if r.kind in RATING_UNIT:
             reason += f" ({kw['limits']['max']})"
         return verdict, reason, kw
+
+    def _refine(self, ctx, r, deck, exe, marks, finer, compared, text, kw) -> tuple:
+        """A measurement the sweep is too coarse for (``measure.TooCoarse``), taken again on the same deck with more points per decade
+        (``measure.finer_sweeps``); each such run is shared by the requirements of the scenario, and the first that resolves the response
+        is used. What the model and scenario layers say still rests on the original run, whose operating point is the same. Variants of
+        the deck (an offset at an amplifier's input, a tolerance corner) are not refined: where their sweep is too coarse as well, the pass
+        stays withheld. The result keeps the original reason, the points per decade tried and the outcome (``refined``)."""
+        ppd = deck.scenario.analysis.p["ppd"]
+        tried, outcome = [], ""
+        for n in finer_sweeps(deck.scenario.analysis):
+            if n not in finer:
+                finer[n] = simulate(deck.with_points(n), exe, workdir=ctx.scratch("ngspice"), timeout=ctx.timeout, cancel=ctx.cancel, stability=False)
+            s = finer[n]
+            tried.append(n)
+            if s.status is not Status.COMPLETED:
+                outcome = f"the run with {n} points per decade did not complete: {s.message}"
+                break
+            mine: list = []
+            again, said, more = self._judge(ctx, r, s, mine)
+            if more.pop("too_coarse", False):
+                outcome = f"with {n} points per decade too: {said}"
+                continue
+            marks += mine
+            more["refined"] = {"reason": text, "points_per_decade": [ppd, *tried], "outcome": f"resolved with {n} points per decade"}
+            return again, f"{said} (with {n} points per decade; with the scenario's {ppd}: {text})", more
+        if not tried:
+            return compared, text, kw          # nothing finer may be run: the result is what it was
+        kw["refined"] = {"reason": text, "points_per_decade": [ppd, *tried], "outcome": f"not resolved: {outcome}"}
+        return compared, f"{text}; {outcome}", kw
 
     # ---- amplifiers without DC feedback
 
@@ -563,76 +602,12 @@ def _diagnosed(deck) -> dict:
     return ev
 
 
-def _unsettled(m, c) -> bool:
-    """Whether the finer and the other run disagree beyond the floors of ``judge``, so that their difference is the uncertainty."""
-    if m.decided or c.decided:
-        return m.decided is not c.decided
-    diff = max(abs(m.low - c.low), abs(m.high - c.high))
-    return SAFETY * diff > max(REL_FLOOR * max(abs(m.low), abs(m.high)), ABS_FLOOR.get(m.unit, 0.0), m.floor)
-
-
 def _held(sim, compared, m, coarse) -> list:
-    """For a result that the two runs leave undecided: a diagnosis of every group of nodes held only through junctions or high-impedance
-    model paths (``deck.held_weakly``) whose value the two runs put apart. An explanation of the numerical uncertainty, attached to
-    the result; the verdict does not change."""
-    if compared is not Verdict.INDETERMINATE or m is None or coarse is None or not _unsettled(m, coarse):
+    """For a result that the two runs leave undecided, the diagnosis of the nodes held only through junctions that they put apart
+    (``measure.held_diagnosis``). An explanation of the numerical uncertainty; the verdict does not change."""
+    if compared is not Verdict.INDETERMINATE or m is None or coarse is None:
         return []
-    out = []
-    for grp in held_weakly(sim.deck):
-        runs = _moved(sim, grp["nodes"])
-        if runs:
-            out.append(_weak(grp, runs))
-    return out
-
-
-def _moved(sim, nodes) -> list:
-    """{net, fine, coarse, at} of each node that the finer and the other run put apart by more than their tolerances could: at the operating
-    point, at the start of a transient (the operating point it starts from), at both ends of a sweep. AC: magnitudes."""
-    deck = sim.deck
-    kind = deck.scenario.analysis.type
-    out = []
-    for n in nodes:
-        a, b = sim.plot.data.get(f"v({n})"), sim.coarse.data.get(f"v({n})")
-        if not a or not b:
-            continue
-        for i in ([0] if kind in ("op", "tran") else [0, -1]):
-            x, y = a[i], b[i]
-            if abs(x - y) > 1e-4 * max(abs(x), abs(y)) + (1e-12 if kind == "ac" else 1e-6):
-                out.append({"net": deck.labels.get(n, n), "fine": abs(x) if kind == "ac" else x, "coarse": abs(y) if kind == "ac" else y, "at": _point(sim, i)})
-                break
-    return out
-
-
-def _point(sim, i) -> str:
-    a = sim.deck.scenario.analysis
-    if a.type == "op":
-        return "at the operating point"
-    if a.type == "tran":
-        return "at 0 s, the operating point the transient starts from"
-    x = sim.plot.scale[i]
-    if a.type == "ac":
-        return f"at {show(x, 'Hz')} (AC magnitude)"
-    src = sim.deck.scenario.source(a.p["source"])
-    return f"at {a.p['source']} = {show(x, 'A' if src is not None and src.kind == 'I' else 'V')}"
-
-
-def _weak(grp: dict, runs: list) -> dict:
-    """The diagnosis of a group of nodes held only through junctions, with what the two runs gave there."""
-    nets = ", ".join(grp["nets"])
-    junctions = [h["pin"] for h in grp["held_by"] if h["via"] == "junction"]
-    paths = [h["pin"] for h in grp["held_by"] if h["via"] != "junction"]
-    through = " and ".join(x for x in (f"{', '.join(junctions)} (junctions)" if junctions else "",
-                                       f"{', '.join(paths)} (model pins whose path inside the model is no low resistance)" if paths else "") if x)
-    seen = "; ".join(f"{x['net']} is {show(x['fine'], 'V', 4)} in the finer run and {show(x['coarse'], 'V', 4)} in the other, {x['at']}" for x in runs)
-    public = {k: v for k, v in grp.items() if k != "nodes"}       # deck node names mean nothing outside the deck
-    return {"kind": "held_by_junctions", "class": "design", **public, "runs": runs,
-            "missing": f"a resistor, inductor or source path that sets the DC level of {nets}",
-            "remedy": f"if {nets} is meant to have a defined DC level, the design lacks a path that sets it (a bias resistor); if the circuit relies on "
-                      "leakage there, no simulated verdict can rest on it",
-            "template": "",
-            "summary": f"{nets} is held only through {through}: no path of resistors, inductors or sources joins it to ground, so its DC level is set by "
-                       "currents that the models represent only roughly (junction leakage, and the conductance gmin that ngspice adds across every "
-                       f"junction and sets differently in the two runs); {seen}"}
+    return held_diagnosis(sim, m, coarse)
 
 
 def _judged_by(project) -> dict:

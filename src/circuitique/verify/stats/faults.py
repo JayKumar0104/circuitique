@@ -12,10 +12,13 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import itertools
 
+from ..model import Status, Verdict
 from ..project import ProjectError, need_id, need_keys, need_map, need_text
 from ..quantity import parse
 from ..spice.bindings import PRIMITIVE_UNIT, lookup, parse_binding
-from ..spice.deck import AnchorError, Element
+from ..spice.deck import HIGH_OHM, AnchorError, Element
+from ..spice.measure import TooCoarse, finer_sweeps, held_diagnosis, judge, measure
+from ..spice.simulate import simulate
 from ..spice.scenario import anchor, positive
 from ...model import LoadError
 from . import evaluate as ev
@@ -25,7 +28,7 @@ from .tolerances import variable_parts
 KINDS = ("open", "short", "drift", "value", "stuck")
 R_OPEN = (1e9, 1e12)         # both must agree unless the fault states one
 R_LEAK = 1e9                 # through which the sides of an open are pulled to other potentials
-OPEN_FROM = 1e8              # a stated or replaced resistance from here on is an open as well
+OPEN_FROM = HIGH_OHM         # a stated or replaced resistance from here on is an open as well
 MIN_STEPS = 2                # a fault in time must act for at least so many maximum steps before the last instant that is used
 R_SHORT = 0.01
 HELD_BELOW = 100.0           # a connection of at most this between two nodes that ideal sources hold says nothing: no real supply is ideal
@@ -343,6 +346,88 @@ def _switched(fault: Fault):
     return check
 
 
+def explained(bench, deck, reqs, check=None, notes: dict | None = None) -> dict:
+    """``bench.evaluate``, and then for every point it leaves unknown: one whose sweep was too coarse for the response is measured again
+    with more points per decade (``measure.finer_sweeps``; one run per level and deck, shared by the requirements), and the reason of one
+    that the two runs leave undecided is extended by the diagnosis of the nodes held only through junctions that the runs put apart
+    (``measure.held_diagnosis``). ``notes`` collects reason -> what belongs to it ('refined', 'diagnosis'). A point changes only where a
+    finer sweep resolves it, to what it would have been with that sweep from the start."""
+    seen: list = []
+
+    def keep(sim):
+        why = check(sim) if check else ""
+        seen.append((sim, why))
+        return why
+    got = bench.evaluate(deck, reqs, keep)
+    if len(seen) != 1:
+        return got
+    sim, wrong = seen[0]
+    finer: dict = {}
+    for r in reqs:
+        p = got.get(r.id)
+        if p is None or p.state != ev.UNKNOWN:
+            continue
+        extra, s = {}, sim
+        if _too_coarse(r, sim):
+            p, refined, s = _refine(bench, r, deck, wrong or sim.unstable, p, finer)
+            if refined:
+                extra["refined"] = refined
+        found = _undecided(bench, r, s, p) if s is not None and p.state == ev.UNKNOWN else []
+        if found:
+            p = replace(p, why=f"{p.why}. {found[0]['summary']}")
+            extra["diagnosis"] = found
+        got[r.id] = p
+        if extra and notes is not None:
+            notes[p.why] = extra
+    return got
+
+
+def _too_coarse(r, sim) -> bool:
+    try:
+        measure(r, sim)
+        measure(r, sim, sim.coarse)
+    except TooCoarse:
+        return True
+    except LoadError:
+        pass
+    return False
+
+
+def _refine(bench, r, deck, doubt, p, finer) -> tuple:
+    """(point, record, run) of a requirement whose sweep was too coarse for the response, measured again with more points per decade.
+    The run is None where none resolved it; the record None where nothing finer may be run. The original run's doubts still apply."""
+    ppd = deck.scenario.analysis.p["ppd"]
+    tried, outcome = [], ""
+    for n in finer_sweeps(deck.scenario.analysis):
+        if n not in finer:
+            finer[n] = simulate(deck.with_points(n), bench.exe, workdir=bench.workdir, timeout=bench.timeout, cancel=bench.cancel, stability=False)
+            bench.evaluated += 1
+        s = finer[n]
+        tried.append(n)
+        if s.status is not Status.COMPLETED:
+            outcome = f"the run with {n} points per decade did not complete: {s.message}"
+            break
+        q = bench._point(r, s, doubt)
+        if _too_coarse(r, s):
+            outcome = f"with {n} points per decade too: {q.why}"
+            continue
+        return (replace(q, why=f"{q.why} (with {n} points per decade; with the scenario's {ppd}: {p.why})"),
+                {"reason": p.why, "points_per_decade": [ppd, *tried], "outcome": f"resolved with {n} points per decade"}, s)
+    if not tried:
+        return p, None, None
+    return replace(p, why=f"{p.why}; {outcome}"), {"reason": p.why, "points_per_decade": [ppd, *tried], "outcome": f"not resolved: {outcome}"}, None
+
+
+def _undecided(bench, r, sim, p) -> list:
+    """The diagnosis of a point that the two runs leave undecided (``measure.held_diagnosis``); [] for any other."""
+    try:
+        fine, coarse = measure(r, sim), measure(r, sim, sim.coarse)
+        verdict, text, _, _ = judge(fine, coarse, *bench.limits(r))
+    except LoadError:
+        return []
+    return held_diagnosis(sim, fine, coarse) if verdict is Verdict.INDETERMINATE and p.why.startswith(text) else []
+
+
 def _class(p: Point) -> tuple:
     return {ev.OK: NOT_NOTICED, ev.VIOLATED: DETECTED, ev.UNSIMULATABLE: ev.UNSIMULATABLE, ev.NOT_RUN: ev.NOT_RUN}.get(p.state, INDETERMINATE), p.why
 
@@ -439,12 +524,13 @@ def respond(bench, fault: Fault, scenario, reqs) -> dict:
     cells: dict = {r.id: [] for r in reqs}
     value: dict = {}
     sides: dict = {}
+    notes: dict = {}         # reason of a point -> what explains it: 'diagnosis', 'refined' (explained)
     try:
         for ohm in ohms:
             deck = faulted(bench, fault, scenario, reqs, ohm)
-            got = bench.evaluate(deck, reqs, _switched(fault))
+            got = explained(bench, deck, reqs, _switched(fault), notes)
             if fault.time is not None:
-                finer = bench.evaluate(faulted(bench, fault, scenario, reqs, ohm, REFINE), reqs, _switched(fault))
+                finer = explained(bench, faulted(bench, fault, scenario, reqs, ohm, REFINE), reqs, _switched(fault), notes)
                 got = {k: converged(got[k], finer[k]) for k in got}
             for r in reqs:
                 cells[r.id].append(_class(got[r.id]))
@@ -458,7 +544,7 @@ def respond(bench, fault: Fault, scenario, reqs) -> dict:
             todo = [r for r in reqs if merged[r.id][0] in (DETECTED, NOT_NOTICED) and all(c == merged[r.id][0] for c, _ in pulled[r.id])]
             if not todo:
                 break
-            got = bench.evaluate(faulted(bench, fault, scenario, reqs, ohms[-1], leak=level), reqs, _switched(fault))
+            got = explained(bench, faulted(bench, fault, scenario, reqs, ohms[-1], leak=level), reqs, _switched(fault), notes)
             for r in todo:
                 pulled[r.id].append(_class(got[r.id]))
                 sides[r.id].append(_side(got[r.id], bench.limits(r)))
@@ -488,6 +574,7 @@ def respond(bench, fault: Fault, scenario, reqs) -> dict:
             c, why = INDETERMINATE, (f"not noticed until the last instant {r.id} looks at ({window(r, scenario)[1] - fault.time:.3g} s after the fault began), but not met with "
                                      f"the fault present from the start, so it may only need longer to show: {from_start[r.id].why}")
         out[r.id] = {"class": c, "why": why, "value": value.get(r.id)}
+        out[r.id].update(next((x for k, x in notes.items() if k in why), {}))
     return out
 
 

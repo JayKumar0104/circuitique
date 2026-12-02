@@ -204,11 +204,12 @@ def test_a_ground_anchor_on_a_net_nothing_simulated_uses(tmp_path):
 
 # ---- nodes held only through junctions
 
-def junction_level(is_up, is_down, gmin, v=5.0):
+def junction_level(is_up, is_down, gmin, v=5.0, pull=(0.0, math.inf)):
     """Node between a diode to the supply (anode at the node) and a diode from ground (cathode at the node), both blocking: the level at
-    which their currents, each with ngspice's gmin across the junction, cancel. Bisection on a function that falls with the level."""
-    def net(x):          # current into the node: through the lower diode, minus through the upper one
-        down = is_down * math.expm1(-x / VT) - gmin * x
+    which their currents, each with ngspice's gmin across the junction, cancel. ``pull``: (volts, ohms) of a further path to a fixed
+    level. Bisection on a function that falls with the level."""
+    def net(x):          # current into the node: through the lower diode and the pull, minus through the upper one
+        down = is_down * math.expm1(-x / VT) - gmin * x + (pull[0] - x) / pull[1]
         up = is_up * math.expm1((x - v) / VT) + gmin * (x - v)
         return down - up
     lo, hi = 0.0, v
@@ -257,6 +258,43 @@ def test_a_bias_further_down_the_chain_gets_the_explanation_too(tmp_path):
     [g] = r.evaluation["diagnosis"]
     assert g["nets"] == ["IN"] and [h["pin"] for h in g["held_by"]] == ["D1.2", "D2.1"] and abs(g["runs"][0]["coarse"] / coarse - 1) < 0.01
     assert "minimum 1.6 V: too close to decide (numerical uncertainty" in r.reason and ". IN is held only through D1.2, D2.1" in r.reason
+
+
+@needs_ngspice
+def test_a_fault_cell_left_undecided_by_a_weakly_held_node_is_explained(tmp_path):
+    # the bias resistor RB1 (100k from a 1 V divider, 40k/10k from 5 V) holds IN; the fault opens it, which the statistics engine models as
+    # 1e9 and then 1e12 ohm. Through 1e12 ohm plus 108k to 1 V, IN is set by the leakage of D1, D2 and by gmin, which the runs set apart
+    from test_stats_support import analysis, bench, one, stat_req
+    parts = {"J1": J(), "R1": R("40k"), "R2": R("10k"), "RB1": R("100k"), "D1": D("DLO"), "D2": D("DHI"), "U1": ("Amp", "AMP2", "AMP2"), "R3": R("10k")}
+    nets = {"VCC": ["J1.1", "R1.1", "D1.1"], "REF": ["R1.2", "R2.1", "RB1.1"], "IN": ["RB1.2", "D1.2", "D2.1", "U1.1"], "OUT": ["U1.2", "R3.1", "J1.2"],
+            "GND": ["J1.3", "R2.2", "D2.2", "U1.3", "R3.2"]}
+    b = bench(tmp_path, [{"id": "B1", "kind": "sim.voltage", "at": "J1.2", "min": "1.9 V", "max": "2.1 V"}],
+              [stat_req("fault.response", "F", of=["B1"], faults=["RB1_open"], expect="detected")], faults={"RB1_open": {"open": "RB1.2"}},
+              parts=parts, nets=nets, models={**OPEN_J1, "D1": diode("DLO"), "D2": diode("DHI"), "U1": AMP2}, files={"m.lib": LIB}, scenarios=op("5 V"))
+    pull = (5 * 10 / 50, 1e12 + 100e3 + 40e3 * 10e3 / 50e3)
+    fine, coarse = junction_level(1e-14, 1e-12, 1e-15, pull=pull), junction_level(1e-14, 1e-12, 1e-12, pull=pull)
+    assert abs(coarse - (1e-14 + 5e-12) / 3e-12) < 1e-3                 # 1.67 V: (1 - V) 1e-12 + Is1 + 5 gmin = Is2 + 2 gmin V
+    r = one(b)
+    cell = analysis(r)["matrix"]["RB1_open"]["B1"]
+    assert r.verdict is IND and cell["class"] == "indeterminate" and "too close to decide (numerical uncertainty" in cell["why"]
+    assert "IN is held only through D1.2, D2.1 (junctions) and fault RB1_open (resistances of 100 Mohm or more)" in cell["why"]
+    [g] = cell["diagnosis"]
+    assert {"element": "fault RB1_open", "kind": "resistance of 1e+12 ohm", "via": "a resistance of 100 Mohm or more"} in g["held_by"]
+    [run] = g["runs"]
+    assert run["net"] == "IN" and abs(run["fine"] / fine - 1) < 0.02 and abs(run["coarse"] / coarse - 1) < 0.01
+    assert r.evaluation["diagnosis"] == cell["diagnosis"] and cell["why"] in r.reason
+
+
+@needs_ngspice
+def test_tolerance_corners_left_undecided_are_explained(tmp_path):
+    from test_stats_support import bench, one, stat_req
+    reqs = [{"id": "B1", "kind": "sim.voltage", "at": "J1.2", "min": "1.6 V"}]
+    b = clamp(tmp_path, [], amplifier=True)
+    b = bench(tmp_path, reqs, [stat_req("stat.corners", "C", of="B1")], parts=b.parts, nets=b.nets, models=b.project.intent.models, files={"m.lib": LIB},
+              scenarios=op("5 V"))
+    r = one(b)
+    assert r.verdict is IND and "IN is held only through D1.2, D2.1 (junctions)" in r.reason
+    assert r.evaluation["diagnosis"][0]["nets"] == ["IN"]
 
 
 @needs_ngspice

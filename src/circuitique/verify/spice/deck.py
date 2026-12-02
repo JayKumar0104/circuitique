@@ -24,6 +24,7 @@ from .models import ModelError
 from .scenario import Scenario, parse_scenario
 
 ZERO_OHM = 1e-6      # what a 0 ohm resistor or a stated short is simulated as
+HIGH_OHM = 1e8       # a resistance from here on sets no DC level against junction leakage (and stands for an open in a fault)
 STOCK = {
     "R": ("R", "R_Small", "R_US", "R_Small_US"),
     "C": ("C", "C_Small", "C_US", "C_Small_US", "C_Polarized", "C_Polarized_Small", "C_Polarized_US", "C_Polarized_Small_US"),
@@ -216,6 +217,13 @@ class Deck:
         out += [" ".join([e.name, *e.nodes, "DC", repr(held.get(e.name, e.value))]) if e.letter in "VI" else e.card for e in self.elements]
         out += [".save " + " ".join(chunk) for chunk in _chunks(self.saved(), 40)]
         return "\n".join([*out, ".op", ".end", ""])
+
+    def with_points(self, ppd: int) -> "Deck":
+        """A copy of the deck whose AC sweep has ``ppd`` points per decade: a sweep too coarse for the response, run again finer."""
+        d = copy.deepcopy(self)
+        a = d.scenario.analysis
+        d.scenario = dataclasses.replace(d.scenario, analysis=dataclasses.replace(a, p={**a.p, "ppd": ppd}))
+        return d
 
     def with_offset(self, ref: str, pin: str, volts: float) -> "Deck":
         """A copy of the deck with ``volts`` in series with pin ``pin`` of model ``ref``, as an input offset of the part would be."""
@@ -977,6 +985,12 @@ _KIND = {"C": "capacitor", "R": "resistor", "L": "inductor", "D": "diode", "Q": 
          "V": "voltage source", "I": "current source"}
 _ROLE_WORD = {"drive": "output", "input": "input", "biased": "biased input", "passive": "passive", "nc": "not connected", "feed": "supply",
               "return": "ground", "power": "supply"}
+
+
+def _high(e: Element) -> bool:
+    return e.letter == "R" and e.value is not None and e.value >= HIGH_OHM
+
+
 # element letter -> the pairs of its node positions that a DC path joins (as in _check_topology)
 _DC_PAIRS = {"D": lambda e: [(0, 1)], "Q": lambda e: [(0, 1), (0, 2)], "J": lambda e: [(0, 1), (0, 2)],
              "M": lambda e: [(0, 2)] + ([(0, 3)] if len(e.nodes) > 3 else [])}
@@ -1214,12 +1228,13 @@ def _ground_diagnosis(d: Deck, design) -> dict:
 
 
 def held_weakly(d: Deck) -> list:
-    """Groups of nodes that a DC path joins to ground only through junctions (D, Q, J, M) or through model ports that the model itself
-    does not hold through a low resistance (``Element.firm``), never through a resistor, inductor or source of the deck or a model's
-    output: one {'nodes', 'nets', 'held_by'} per group, 'held_by' listing what joins it to the rest ({'pin', 'kind', 'via'}). The
-    DC level of such a node is set by the currents of those junctions and model paths alone; where they all block, that is their
-    leakage, which a simulation represents only roughly and to which ngspice adds a conductance of its own across every junction
-    (gmin). Works on any deck, also one with a fault inserted."""
+    """Groups of nodes that a DC path joins to ground only through junctions (D, Q, J, M), through model ports that the model itself
+    does not hold through a low resistance (``Element.firm``) or through resistances of HIGH_OHM or more (the open of a fault),
+    never through a lower resistance, an inductor, a source of the deck or a model's output: one {'nodes', 'nets', 'held_by'} per
+    group, 'held_by' listing what joins it to the rest ({'pin' or 'element', 'kind', 'via'}). The DC level of such a node is set
+    by the currents of those paths alone; where the junctions block, that is their leakage, which a simulation represents only
+    roughly and to which ngspice adds a conductance of its own across every junction (gmin). Works on any deck, also one with a
+    fault inserted."""
     strong: dict = {}
     full: dict = {}
     for e in d.elements:
@@ -1227,7 +1242,8 @@ def held_weakly(d: Deck) -> list:
             _root(strong, n)
             _root(full, n)
         if e.letter in ("R", "L", "V", "S"):
-            _join(strong, e.nodes[0], e.nodes[1])
+            if not _high(e):
+                _join(strong, e.nodes[0], e.nodes[1])
             _join(full, e.nodes[0], e.nodes[1])
         elif e.letter == "X":
             for labels, t in ((e.firm or e.groups, strong), (e.groups, full)):
@@ -1256,6 +1272,12 @@ def held_weakly(d: Deck) -> list:
                 for i, n in enumerate(e.nodes):
                     if n in nodes and (e.groups[i] == "0" or any(e.groups[j] == e.groups[i] and e.nodes[j] not in nodes for j in range(len(e.nodes)))):
                         held.append({"pin": _port_name(e, i), "kind": f"model {_target(d, e.ref)}", "via": "a path inside the model that is no low resistance"})
+            elif _high(e):
+                for i, j in ((0, 1), (1, 0)):
+                    if e.nodes[i] in nodes and e.nodes[j] not in nodes:
+                        terminals = d.terminals.get(e.ref, ())
+                        where = {"pin": f"{e.ref}.{terminals[i]}"} if not e.external and len(terminals) == 2 else {"element": e.ref}
+                        held.append({**where, "kind": f"resistance of {e.value:g} ohm", "via": f"a resistance of {HIGH_OHM / 1e6:g} Mohm or more"})
         nets = sorted({d.labels[n] for n in nodes if n[0] in "np" and n in d.labels}, key=_natural)
         if nets:
             out.append({"nodes": sorted(nodes, key=_natural), "nets": nets, "held_by": [dict(t) for t in dict.fromkeys(tuple(h.items()) for h in held)]})
