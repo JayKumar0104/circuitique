@@ -46,7 +46,7 @@ circuitique verify project.yaml --json r.json --html r.html
 circuitique status project.yaml r.json                # is that report still about these files?
 ```
 
-External programs are found on `PATH` or through `CIRCUITIQUE_KICAD_CLI` and `CIRCUITIQUE_NGSPICE`. `python -m pip install ".[stats]"` adds the sampler used by `stat.violation_rate`. Everything is optional: what can't be run is reported as not verified.
+External programs are found on `PATH` or through `CIRCUITIQUE_KICAD_CLI` and `CIRCUITIQUE_NGSPICE`. kicad-cli runs with a private configuration directory (seeded with your library tables, or KiCad's own) and the C locale; everything else, `HOME`, `TMPDIR` and `PATH` included, comes from the environment Circuitique runs in. `python -m pip install ".[stats]"` adds the sampler used by `stat.violation_rate`. Everything is optional: what can't be run is reported as not verified.
 
 Exit status of `verify`: 0 all requirements pass, 1 at least one fails, 2 input error, 3 nothing fails but something was not verified.
 
@@ -95,14 +95,14 @@ models:
     assumes: [E1]                       # requirements this model is simply given the answer to
 ```
 
-A connector or test point is bound with `{expect_symbol: "Connector_Generic:*", open: true}`. If parts from `Device` aren't recognised ("the netlist does not show that library 'Device' is KiCad's stock library"), the netlist was exported without KiCad's symbol library table; export it from a KiCad with its default tables, or bind the parts with `primitive` and `expect_value`.
+A connector or test point is bound with `{expect_symbol: "Connector_Generic:*", open: true}`; if its value says more than the symbol's name (a part number, a description), add `expect_value` or `expect_field`, so that the binding can't quietly cover another part. If parts from `Device` aren't recognised ("the netlist does not show that library 'Device' is KiCad's stock library"), the netlist was exported without KiCad's symbol library table; export it from a KiCad with its default tables, or bind the parts with `primitive` and `expect_value`.
 
 A part without a matching binding makes every requirement of the scenario not verified. A model outside its `valid_range` gives an indeterminate result, and so does a pass of a requirement the model `assumes`. Each analysis is run a second time with a finer step to estimate the numerical error, and a value closer to its limit than that error is indeterminate. A behavioural model often works on without power, so a part with supply pins needs the supply range its model was made for, stated as in the example and excluding zero, and every pin of a subcircuit model needs a known role (see *Supported domain* below). Pin order and roles in a binding can't be checked by the tool, so they have to come from the data sheet.
 
 Some kinds need more than a limit:
 
 - `sim.current` judges the magnitude unless a `pin` or `sign: signed` is stated.
-- `sim.ac_cutoff` is measured against the response at `reference_frequency`, which has to be in a flat part of the passband and at most 60 dB below the source (`min_reference` lowers that).
+- `sim.ac_cutoff` is measured against the response at `reference_frequency`, which has to be in a flat part of the passband and at most 60 dB below the source (`min_reference` lowers that). Where the response jumps in phase between two sweep points, too fast for the sweep to follow, the scenario is run again with four and then sixteen times the points per decade (never above 2000), and the result says so.
 - `rating.voltage` of a polarised capacitor also fails on more than 0.5 V of reverse voltage (`reverse_max`).
 - `sim.tran_bounds`, `rating.*` and `sim.dc_sweep_bounds` take a window as `from` / `to`. A sweep requirement without one can't pass, because shortening the sweep would otherwise quietly shorten the requirement.
 - `sim.settling_time` and `sim.overshoot` take `after` / `until`. Overshoot is how far the signal goes beyond the value it settles at by the end of the window, as a share of the step it makes; a settled value a little off `final` (a gain error, a part at the end of its tolerance) is no overshoot.
@@ -113,6 +113,13 @@ Operating points and transient states are disturbed slightly to see whether the 
 A source has to do what the scenario says: a sine, pulse or pwl in an analysis that isn't a transient needs an explicit `dc`, a pulse has to reach its level and a sine complete a period before the end, and a `dc` value may not contradict the shape or lie outside the sweep. Otherwise the scenario's requirements aren't verified. Quantities that an analysis makes zero (capacitor current, inductor voltage at an operating point) never pass, and neither does a result with a model's output outside its supply, unless the binding states a range for that pin.
 
 Scenarios state the ground pin, sources, loads and one analysis (`op`, `ac`, `tran` or `dc`). Anchors are pins (`J1.2`) of the actual design.
+
+Nodes without a DC path to ground leave the operating point undefined, and the scenario's requirements aren't verified. The report then says, for each group of such nodes, which pins are attached, why none of them gives a path (a capacitor, a connector the scenario leaves open, a part bound open, a model pin without a path) and where the gap lies:
+- In the scenario: a connector is left open; state a load there, such as `loads: {J4_T: {kind: R, a: J4.T, b: J2.1, value: 10 Mohm}}` with your own value.
+- In the bindings: a part that would conduct isn't simulated.
+- In the netlist itself: there is no resistor or source path, so leakage that the models leave out would set the level.
+
+A node held only through diode or transistor junctions is named when the fine and the coarse run disagree on it, which is what makes such a result indeterminate. None of this changes a verdict.
 
 ### Supported domain
 
@@ -190,7 +197,42 @@ The distributions are your claim, the sampled extremes aren't worst-case bounds,
 
 ### Manufacturing
 
-Coordinates mean nothing without a convention, so `manufacturing.placement` has to state the origin, axis direction, units, rotation sense and which point of the part is meant. Through-hole connectors are the usual trap: KiCad's position file gives the anchor (pin 1 for most headers), while assemblers normally want the body centre. Overhang, orientation and keep-outs are checked against what the requirement file states. None of this shows that a board can be assembled or that a connector is mechanically supported.
+Coordinates mean nothing without a convention. `manufacturing.placement` states the frame (origin, axis direction, units, rotation sense), which point of each part the file gives, where the assembler's zero rotation is for each part, and how far a row may be off:
+
+```yaml
+manufacturing:
+  placement:
+    convention: conventions/assembler.yaml   # optional, can be shared between projects
+    origin: drill_origin
+    point: anchor                  # for the parts nothing below covers
+    rotation_zero: footprint       # the assembler's zero rotation is the footprint's, for the parts nothing below covers
+    tolerance: 0.05 mm
+    rotation_tolerance: 0.5 deg
+    groups:
+      - match: {footprint: "Connector_*:*"}
+        point: pad_centre
+        tolerance: 2.5 mm
+        source: the candidate body centres of these footprints differ by up to 4.9 mm
+    parts:
+      J3: {point: pad_centre, rotation_offset: 270, source: the assembler's preview of J3}
+```
+
+For every part and every field, the first of these that states it wins: the part, a group, the convention file's parts, its groups, its default, the placement block. Two entries at one level that disagree leave the part uncompared. Nothing is assumed: a part whose reference point or zero rotation nobody states isn't compared in that respect, and the requirement can't pass. Up to this version a zero rotation of 0 was assumed, which let rows exported with KiCad's own rotations through, the commonest mistake in these files. Tolerances are the requirement author's and come from the requirement file only.
+
+A convention file says once what an assembler does, and how each statement is known (`status: documented` with a `reference`, `derived`, or `user`):
+
+```yaml
+circuitique_convention: 1
+name: assembler X, top side
+source: assembler X, placement guide, issue 3
+frame: {y_axis: up, units: mm, rotation: ccw}
+groups:
+  - {match: {footprint: "Package_SO:SOIC-*"}, rotation_offset: 270, status: documented, reference: "placement guide, issue 3, table 2"}
+```
+
+Each row in the result gives the expected and observed position and rotation, the difference, the tolerance used and where it came from, and where the point and the zero rotation came from and with what status. The tool doesn't check a reference or a status; it reports them. Through-hole connectors are the usual trap: KiCad's position file gives the anchor (pin 1 for most headers), while assemblers normally want the body centre.
+
+`mfg.board_size` compares the extents of the outline. With `orientation: either`, width and height may be exchanged, as for a board drawn a quarter turn from the stated orientation; that still compares extents, not shapes. Overhang, orientation and keep-outs are checked against what the requirement file states. None of this shows that a board can be assembled or that a connector is mechanically supported.
 
 ## Evidence
 
@@ -206,10 +248,49 @@ circuitique coverage project.yaml --max-per-operator 1 --workers 2 --json covera
 
 The counts depend on which operators apply to the project. They say what happened to those mutants and nothing about defects that weren't tried. A campaign takes minutes to tens of minutes; `--checkpoint` lets it be resumed. A checkpoint is trusted like the program's own memory, so don't use one that came with somebody else's project; the interface keeps its own and drops it when it stops.
 
+A campaign can be aimed at what matters instead of a random sample:
+
+```sh
+circuitique coverage project.yaml --select part=RF1,RG1 --select operator=value_*         # the gain resistors
+circuitique coverage project.yaml --select pin=U1.3 --select operator=pin_disconnected    # one input pin left unconnected
+circuitique coverage project.yaml --select part=D1 --select operator=polarity_reversed
+circuitique coverage project.yaml --select part=J3 --select artifact=placement --engine manufacturing
+```
+
+A selector is `KEY=VALUE[,VALUE...]`, with `operator`, `category`, `part`, `pin`, `net`, `footprint`, `pad`, `artifact` (the file that is wrong), `requirement` or `scenario` (for changes of the requirement file) as keys. Values are globs. The values of one selector are alternatives, and every selector must hold. Every value has to name something the project has, so a typing error stops the campaign before anything runs. With a selection, every matching target is tried unless `--max-per-operator` says otherwise. `--engine` runs only the engines named. The project file can keep named selections for `--target`, and the parts that matter most, which come first among recommendations of equal weight:
+
+```yaml
+coverage:
+  targets:
+    afe: {select: {part: [RF1, RG1, C3, C4]}, engines: [structural, ngspice], text: gain and filter of the front end}
+  critical: {RF1: sets the gain}
+```
+
+What each mutant changes is known before it is made only as far as its operator can tell: a deleted wire names no pin or net, so `pin=` and `net=` never select one. `pin_disconnected` pulls the wire end off one schematic pin. It is made only when a selection asks for it, and KiCad's own netlist export has to show that pin, and only that pin, moved. A selected mutant counts only if the independent check confirmed a change of what was selected. The report of a targeted campaign states the selection and that its counts are about those mutants alone. Without a selection, a campaign is the same as before.
+
+## Recommendations
+
+```sh
+circuitique recommend coverage.json --project project.yaml
+```
+
+reads a coverage, `mutate` or `verify` report and lists what to establish next, and why:
+- an unstated value, footprint, connection or rating whose change nothing noticed;
+- parts no placement requirement covers;
+- a BOM column nothing compares;
+- a file nothing shows to be current;
+- a rating whose scenarios never reach the stress;
+- a result withheld on a missing model or scenario fact;
+- a requirement that never failed on any mutant it could have seen.
+
+Each comes with the evidence, the kind of requirement that would examine it, a template whose values are placeholders, and a targeted coverage command to test the new requirement once it's written. Gaps seen on mutants or in results come first, ordered by how many defects nothing noticed; suggestions from the project file alone come after them, and so do exclusions you made on purpose. Coverage and verify reports carry the same list.
+
+None of this states a value or changes a verdict. The intended value has to come from the design intent, a data sheet or the assembler, never from the design: a value read from the schematic passes whatever the schematic says.
+
 ## Interface
 
 ```sh
 circuitique gui path/to/project.yaml
 ```
 
-opens a local page (this machine only, protected by a token, no external resources) for editing requirements and specifications, running engines and campaigns, and reading results. The specification editor can import references and pin numbers from the netlist to save typing, but never connections or values, because a specification read from the design verifies nothing.
+opens a local page (this machine only, protected by a token, no external resources) for editing requirements and specifications, running engines and campaigns (all of them, or the parts, pins, nets and operators you name), and reading results and recommendations. The specification editor can import references and pin numbers from the netlist to save typing, but never connections or values, because a specification read from the design verifies nothing.

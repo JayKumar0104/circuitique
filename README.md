@@ -24,8 +24,9 @@ Beyond the structure, it can check a design against independently written requir
 
 - KiCad's ERC, DRC and schematic parity, and whether exported files still match the design.
 - Simulation of the actual circuit with ngspice: DC, AC and transient limits, component stress, tolerances and faults.
-- Manufacturing files: BOM, placement coordinates, orientation, board edges, and Gerber and drill files.
-- Coverage analysis: which deliberately introduced defects each check notices, and what nothing notices.
+- Manufacturing files: BOM, placement coordinates under the assembler's stated conventions, orientation, board edges, and Gerber and drill files.
+- Coverage analysis: which deliberately introduced defects each check notices, and what nothing notices, for the whole design or for the parts, pins and nets you choose.
+- Recommendations: which independent fact or requirement would close a gap that coverage or verification found.
 - A browser interface that runs locally, and standalone HTML reports.
 
 Only the structural and manufacturing checks work on their own. The others need KiCad, ngspice or spicefault installed.
@@ -106,10 +107,12 @@ requirements:
 circuitique engines                                # what can run on this machine
 circuitique verify project.yaml --html report.html
 circuitique coverage project.yaml                  # how much do these checks notice?
+circuitique coverage project.yaml --select part=R1 --json coverage.json   # only defects of R1
+circuitique recommend coverage.json --project project.yaml                # what to establish next
 circuitique gui project.yaml                       # the same in a browser
 ```
 
-A requirement that couldn't be evaluated is reported as not verified or indeterminate, never as a pass. The simulated circuit is built from the KiCad netlist, so a wrong value in the design is a wrong value in the simulation. [VERIFICATION.md](docs/VERIFICATION.md) describes the files and every engine.
+A requirement that couldn't be evaluated is reported as not verified or indeterminate, never as a pass. Recommendations ask for a fact (an intended value, a rating, the assembler's convention) and never supply it: it has to come from the design intent, not from the design. The simulated circuit is built from the KiCad netlist, so a wrong value in the design is a wrong value in the simulation. [VERIFICATION.md](docs/VERIFICATION.md) describes the files and every engine.
 
 ## Example
 
@@ -136,7 +139,7 @@ Result: FAIL (1 finding(s): value_mismatch x1)
 
 The example's specification and design were written together by the same author, so the two aren't truly independent. It shows how the tool works, not what an independently written specification would catch.
 
-A larger example, a [sensor amplifier](examples/sensor_frontend/) with a routed board and fabrication files, uses all engines: `circuitique verify examples/sensor_frontend/project.yaml`. Some of its requirements come out indeterminate on purpose, since the simulation models are generic ones that simply assume the answer.
+A larger example, a [sensor amplifier](examples/sensor_frontend/) with a routed board and fabrication files, uses all engines: `circuitique verify examples/sensor_frontend/project.yaml`. Some of its requirements come out indeterminate or not verified on purpose: the simulation models are generic ones that simply assume the answer, and its notes don't say where the assembler's zero rotation is, so placement rotations aren't verified.
 
 ## Documentation
 
