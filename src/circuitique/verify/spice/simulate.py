@@ -29,9 +29,9 @@ KICK_PATIENCE = 2.0       # s: then milder settings are tried
 KICKED = 1e-4             # V: what a kick is scaled to
 SAME = 1e-4               # V (and 1e-9 A): points of a sweep or a transient closer than this are checked once
 NOISE = 100.0             # a difference between the two copies counts only above this many times what they differed by before the kick
-LARGE = 10.0              # a copy that was not kicked has left its state if it moved this many slacks away, or is still moving away
-OFFSET = 1e-6             # V added in series with an input of an amplifier without DC feedback
-OPEN_GAIN = 1e4           # from an input to an output at DC: no stage with feedback has it, an amplifier without, in its linear range, does
+LARGE = 10.0              # a copy that was not kicked has left its state if it moved this many slacks away ...
+FAR = 0.1                 # ... and this fraction of the largest voltage of the circuit, or keeps moving away while the kicked one departs too
+OFFSET = 1e-3             # V in series with an input of an amplifier without DC feedback, either sign: an offset a general-purpose part may have
 MAX_RAW = 256 * 1024 * 1024
 PLOTS = {"op": "Operating Point", "dc": "DC transfer characteristic", "ac": "AC Analysis", "tran": "Transient Analysis"}
 # Messages after which a result is not used, whatever the exit code says.
@@ -59,7 +59,6 @@ class Sim:
     unsure: list = field(default_factory=list)    # (time of a transient, value of a swept source, or None; why its stability could not be established)
     notes: list = field(default_factory=list)     # caveats of this run
     beyond: list | None = None        # outputs of models that lie outside their supply (see measure.beyond_supply)
-    balanced: list = field(default_factory=list)  # (ref, pin, gain or None, why): amplifiers without DC feedback that rest where their inputs balance
     runtime_s: float = 0.0
     log: list = field(default_factory=list)
 
@@ -229,35 +228,10 @@ def simulate(deck: Deck, exe: str | None = None, *, workdir: str = "", timeout: 
         out.runtime_s += secs
         if plot is not None and not _accept(plot, need, (0.0, 0.0, 1), "op"):
             out.rests[t] = plot
-    open_loop_gain(deck, out, exe, workdir, timeout, cancel)
     if stability and deck.active and not deck.scenario.assume_stable:
         _stability(deck, out, exe, workdir, min(timeout, KICK_TIMEOUT), cancel)
         out.unstable = next((w for _, w in [*out.found, *out.unsure]), "")
     return out
-
-
-def _at(plot: Plot, node: str) -> float:
-    return 0.0 if node == "0" else plot.data[f"v({node})"][0]
-
-
-def open_loop_gain(deck: Deck, sim: Sim, exe, workdir, timeout, cancel) -> None:
-    """Amplifiers without DC feedback (``deck.open_loop``): does their output follow a microvolt added at an input? A real part has an
-    offset of a millivolt or so, which puts the output of an open loop at a rail; a model without one can rest exactly where its
-    inputs balance, an ideal integrator at 0 V for example, and every result there rests on that. Fills ``sim.balanced``."""
-    need = [v.lower() for v in deck.saved()]
-    for ref, ins, outs in deck.open_loop:
-        base = {p: _at(sim.op, deck.pins[(ref, p)]) for p in outs}
-        for pin in ins:
-            plot, status, msg, secs = run_text(deck.offset_text(ref, pin, OFFSET), "op", exe, workdir, timeout, cancel)
-            sim.runtime_s += secs
-            why = msg or (_accept(plot, need, (0.0, 0.0, 1), "op") if plot is not None else status.value)
-            if plot is None or why:
-                sim.balanced.append((ref, pin, None, why or status.value))
-                break
-            gain = max(abs(_at(plot, deck.pins[(ref, p)]) - base[p]) for p in outs) / OFFSET
-            if gain > OPEN_GAIN:
-                sim.balanced.append((ref, pin, gain, ""))
-                break
 
 
 def _stability(deck: Deck, sim: Sim, exe, workdir, timeout, cancel) -> None:
@@ -356,7 +330,7 @@ class _Kicker:
         start = None
         # a sample: the spans and kicks that the full check of the same circuit, at the same point, found to tell something
         point = (what, time is None)
-        known = _TOLD.get((self.key, point)) if self.deck.varied and self.key and not self.deck.resonant else None
+        known = _TOLD.get((self.key, point)) if self.deck.light and self.deck.varied and self.key and not self.deck.resonant else None
         if known:
             runs = dict(self._batch([(k, dict(g)) for k, g in known], held, None))
             if all(p is not None and not m for p, m in runs.values()) and all(abs(runs[known[0][0]][0].data[f"v({n})"][0] - v) <= _slack(v) for n, v in want.items()):
@@ -404,7 +378,7 @@ class _Kicker:
         why = look.end()
         if why:
             return why
-        if not self.deck.light and start is None and self.key and not look.lost:
+        if not self.deck.varied and not self.deck.light and start is None and self.key and not look.lost:
             _remember((self.key, point), told, {k: gains.get(k, gains[short[-1]]) for k in choice})
         self.seen.append((held, want))
         return ""
@@ -502,10 +476,14 @@ class _Look:
         self.grew: dict = {}          # span index -> what grew there
         self.gone: dict = {}          # span index -> why its run is of no use
         self.large, self.last, self.lost = "", None, ""
+        self.period = 0.0             # s: the shortest ringing a span has shown
 
     def add(self, k, gain, run, scaled=False) -> str:
         """Why the state is not stable ('' if this span shows nothing)."""
         plot, msg = run
+        if plot is not None and not msg:
+            ring = _ringing(self.deck, plot, self.deck.kick_grid()[k][0])[0]
+            self.period = min(self.period, ring) if self.period and ring else self.period or ring
         state, text = ("lost", msg) if msg or plot is None else self._see(k, gain, plot, scaled)
         if self.start is not None and state in ("left", "grows"):
             self.grew[k] = text       # the kick can shift the moment at which a moving circuit switches; does it stay away on a longer span?
@@ -517,6 +495,10 @@ class _Look:
             self.grew[k] = text
         elif state == "lost":
             self.gone[k] = f"{text}, over {self.deck.kick_grid()[k][0]:g} s"
+        elif (state == "" or _back(self.deck, plot)) and (self.grew or self.large) and self.period and \
+                self.deck.kick_grid()[k][1] > self.period / 6:
+            # a step too long for a ringing a shorter span showed damps it numerically: it cannot tell that the ringing is gone
+            self.gone[k] = f"its step cannot resolve the ringing of period {self.period:.3g} s that a shorter span showed, over {self.deck.kick_grid()[k][0]:g} s"
         elif state == "" or _back(self.deck, plot):
             self.grew = {j: w for j, w in self.grew.items() if j >= k}
             self.large = ""
@@ -547,8 +529,8 @@ class _Look:
         span, step = self.deck.kick_grid()[k]
         rest = self.start is None
         state, text = _leaves(self.deck, plot, span, rest, scaled)
-        if state == "rings":          # a circuit that is still moving can ring for a while, for example when a diode stops to conduct; and
-            return ("", "") if _back(self.deck, plot) else ("grows", text)       # at rest one span is no proof: a longer one has to show it too
+        if state == "rings":          # a circuit that is still moving can ring for a while, for example when a diode stops to conduct
+            return ("", "") if _back(self.deck, plot) else self._confirm(k, gain, plot, text)
         if state not in ("away", "grows"):
             return state, text
         peak = most = _peaks(self.deck, plot)
@@ -569,6 +551,47 @@ class _Look:
             return "large", text
         n = max(peak, key=peak.get)
         return ("left", text) if peak[n] > most[n] / 10 else ("large", text)
+
+    def _confirm(self, k, gain, plot, text) -> tuple:
+        """A ringing that grows on one span is a mode of the circuit if a kick ten times smaller gives a ringing about ten times smaller
+        that grows as well, and if a run five times as long, at the same step, finds it larger still. The solver's own alternation
+        does not scale with the kick, and a ringing that dies away later is no growth; a span ten times as long may not resolve the
+        ringing at all, so it is not left to that one."""
+        span, step = self.deck.kick_grid()[k]
+        _, amp, _ = _ringing(self.deck, plot, span)
+        if not amp:
+            return "", ""
+        small = {n: 0.1 * (gain or {}).get(n, 1.0) for n in self.deck.circuit_nodes()}
+        other, msg = self.run._run(self.deck.kick_text(span, step, self.held, self.start, small), span)
+        if msg or other is None:
+            return "lost", msg or "the run with a smaller kick did not complete"
+        _, amp2, growth2 = _ringing(self.deck, other, span)
+        if not (0.03 < amp2 / amp < 0.3 and growth2 > 1.05):
+            return "", ""
+        longer, msg = self.run._run(self.deck.kick_text(5 * span, step, self.held, self.start, gain), 5 * span)
+        if msg or longer is None:
+            return "left", f"{text}, until the run breaks off"
+        if not _back(self.deck, longer) and _ringing(self.deck, longer, 5 * span)[1] > 2 * amp:
+            return "left", f"{text}, and keeps growing over {5 * span:g} s"
+        return "", ""
+
+
+def _ringing(deck: Deck, plot: Plot, span: float) -> tuple:
+    """(period, largest difference over the last quarter, its growth from the third quarter) of the ringing of the kicked copy against
+    the other, at the node where it is largest late in the run; zeros where nothing rings with at least 20 crossings resolved."""
+    t = plot.scale
+    half = next((i for i, x in enumerate(t) if x >= span * 0.5), len(t) - 1)
+    q3 = next((i for i, x in enumerate(t) if x >= span * 0.75), len(t) - 1)
+    best = (0.0, 0.0, 0.0)
+    for n in deck.circuit_nodes():
+        d = list(map(operator.sub, plot.data[f"v({n})"], plot.data[f"v(k{n})"]))
+        crossed = _crossings(d[half:], [0.0] * (len(t) - half))
+        if not 20 <= crossed <= (len(t) - half) / 3:
+            continue
+        third, last = max(map(abs, d[half:q3]), default=0.0), max(map(abs, d[q3:]), default=0.0)
+        if last > best[1]:
+            best = (2 * (t[-1] - t[half]) / crossed, last, last / max(third, 1e-300))
+    return best
 
 
 def _peaks(deck: Deck, plot: Plot) -> dict:
@@ -594,13 +617,16 @@ def _leaves(deck: Deck, plot: Plot, span: float, rest: bool, scaled: bool = Fals
 
     Until the kick the two copies are the same circuit, so what they differ by there is what the solver leaves; a difference counts only
     far above it. A copy that was not kicked and moves only a little to a new point and stays there was started from a point the
-    solver's operating point and its transient do not quite agree on; it has left its state only if it moved far or is still moving away."""
+    solver's operating point and its transient do not quite agree on: both copies move the same way. It has left its state if it moved
+    far (a tenth of the circuit's largest voltage, and ten slacks), or if it is still moving away and the kicked copy departs from it
+    as well, as it does, sooner, from an equilibrium that is not stable."""
     t = plot.scale
     quarter = [0] + [next((i for i, x in enumerate(t) if x >= span * q), len(t) - 1) for q in (0.5, 0.75)] + [len(t)]
     quarter += [next((i for i, x in enumerate(t) if x >= span * q), len(t) - 1) for q in (0.09, 0.15)]
     kick = next((i for i, x in enumerate(t) if x >= span / 50), 0)          # the pulses begin at span / 50
     grown = [0.0, 0.0]
-    away, rings, chatter = "", False, False
+    away, rings, chatter, drift = "", False, False, ""
+    scale = max((abs(plot.data[f"v({n})"][0]) for n in deck.circuit_nodes()), default=0.0)
     for n in deck.circuit_nodes():
         a, b = plot.data[f"v({n})"], plot.data[f"v(k{n})"]
         d = list(map(abs, map(operator.sub, a, b)))
@@ -616,8 +642,11 @@ def _leaves(deck: Deck, plot: Plot, span: float, rest: bool, scaled: bool = Fals
             at = a[kick]
             moved = [max((abs(x - at) for x in a[i:j]), default=0.0) for i, j in ((quarter[1], quarter[2]), (quarter[2], len(t)))]
             wander = NOISE * max((abs(x - a[0]) for x in a[:kick + 1]), default=0.0)
-            if max(moved) > max(_slack(a[0]), wander) and (max(moved) > LARGE * _slack(a[0]) or moved[1] > 2 * moved[0]):
-                return "left", f"{name} leaves {a[0]:.4g} V by itself within {span:g} s"
+            if max(moved) > max(_slack(a[0]), wander):
+                if max(moved) > max(LARGE * _slack(a[0]), FAR * scale):
+                    return "left", f"{name} leaves {a[0]:.4g} V by itself within {span:g} s"
+                if moved[1] > 2 * moved[0]:
+                    drift = drift or f"{name} leaves {a[0]:.4g} V by itself within {span:g} s"
         if third > floor or last > floor:
             grown = [max(grown[0], third), max(grown[1], last)]
         tail = list(map(operator.sub, a[quarter[1]:], b[quarter[1]:]))
@@ -625,6 +654,9 @@ def _leaves(deck: Deck, plot: Plot, span: float, rest: bool, scaled: bool = Fals
         # a ringing has to be resolved by the step, several points to a period; the solver's own alternation is not one
         rings = rings or (last > floor and 20 <= crossed <= (len(t) - quarter[1]) / 3)
         chatter = chatter or crossed >= 0.8 * (len(t) - quarter[1])
+    # both copies drifting the same way is where the solver started them: an equilibrium that is left is left sooner by the copy that was kicked
+    if drift and away:
+        return "left", drift
     # a resonance with inductors can grow slowly; elsewhere the alternation of the trapezoidal rule would look the same
     ringing = rings and not chatter and (deck.inner_inductors or any(e.letter == "L" for e in deck.elements))
     if ringing and grown[1] > 1e-9 and grown[1] > 1.1 * grown[0] and grown[1] > 1e-3 * max(_peaks(deck, plot).values()):      # not what rounding leaves of one that has died away

@@ -20,7 +20,7 @@ from .bindings import EXPECT, identity_problems, lookup, parse_expect, part_fiel
 from .deck import AnchorError, Deck
 from .rawfile import Plot
 from .scenario import anchor, parse_scenario, positive
-from .simulate import OFFSET, Sim
+from .simulate import Sim
 
 REL_FLOOR = 1e-6
 ABS_FLOOR = {"V": 1e-6, "A": 1e-11, "W": 1e-9, "dB": 1e-5, "V/V": 1e-8, "Hz": 0.0, "s": 0.0, "%": 1e-4}
@@ -61,6 +61,8 @@ _KEYS = {   # kind -> (allowed, required)
     "rating.current": (("part", "pin", "basis", "rating_from", "field", "factor", "derating", "from", "to"), ("part",)),
     "sim.deck_matches_kicad": ((), ()),
 }
+# 'tolerances: nominal': the requirement is about the netlist's values; the stated tolerances are left to a stat requirement, or to nothing
+_KEYS.update({k: ((*a, "tolerances"), r) for k, (a, r) in _KEYS.items() if k != "sim.deck_matches_kicad"})
 
 
 class Unmeasurable(LoadError):
@@ -118,6 +120,8 @@ def _validate(req: Requirement, scenarios: dict) -> None:
     blank = next((x for x, v in p.items() if v is None), None)
     if blank is not None:
         raise ProjectError(f"{w}: {blank} is blank; remove it if it is not meant")
+    if "tolerances" in p and str(p["tolerances"]).strip().lower() != "nominal":
+        raise ProjectError(f"{w}: tolerances takes only 'nominal' (the requirement is about the netlist's values), not {p['tolerances']!r}")
     if k == "sim.deck_matches_kicad":
         if req.scenario is not None:
             raise ProjectError(f"{w}: {k} takes no scenario")
@@ -727,11 +731,13 @@ def _overshoot(req: Requirement, plot: Plot, y, a) -> Measured:
         raise Unmeasurable(f"the signal ends at {show(ys[-1], 'V')}, not near the stated final value {show(v1, 'V')}, so overshoot of that value says nothing")
     if _moves(xs, ys, t0, t1) > 2 * NEAR_END * abs(v1 - v0):
         raise Unmeasurable(f"the signal still moves by {show(_moves(xs, ys, t0, t1), 'V')} in the last tenth of the window, so its peak may lie after it")
-    actual = max((v - ys[0]) / (ys[-1] - ys[0]) for v in ys)
-    done = max(done, actual) if actual > 1 else done      # of the stated and of the actual step, the worse
-    pct = (done - 1) * 100
-    return Measured(pct, pct, "%", f"peak beyond {show(v1, 'V')} relative to the step from {show(v0, 'V')}", floor,
-                    marks=[{"type": "level", "y": v1}, {"type": "band", "x0": t0, "x1": t1}])
+    # beyond the value the signal settles at, of the step it makes: a settled value off 'final' (a gain error, a part at the end of its
+    # tolerance) is no overshoot, and a response that only rises has none
+    end = ys[-1]
+    peak = max(ys) if v1 > v0 else min(ys)
+    pct = (peak - end) / (end - ys[0]) * 100
+    return Measured(pct, pct, "%", f"peak beyond the value the signal settles at, {show(end, 'V')}, relative to its step from {show(ys[0], 'V')}", floor,
+                    marks=[{"type": "level", "y": end}, {"type": "band", "x0": t0, "x1": t1}])
 
 
 # ---- limits for ratings
@@ -823,8 +829,8 @@ def _implausible(sim: Sim) -> list:
     """A node at rest far beyond everything the scenario supplies: an amplifier model without limits that has run away, whose
     small-signal answer is then no more than arithmetic. Needs no knowledge of pins; a current source can make any voltage."""
     sources = [e for e in sim.deck.elements if e.external and e.letter in "VI"]
-    if any(e.letter == "I" and e.value for e in sources):
-        return []
+    if any(e.letter == "I" and e.value for e in sources) or not _plots(sim) or _plots(sim)[0] is not sim.op:
+        return []                 # a transient whose start the scenario states does not start from the operating point
     most = BEYOND * sum(abs(e.value or 0.0) for e in sources) + BATTERY
     stated = {sim.deck.pins.get((r, p)) for r, x, y, *_ in sim.deck.ranges for p in (x, y)}
     out = []
@@ -837,10 +843,17 @@ def _implausible(sim: Sim) -> list:
     return out
 
 
+def _plots(sim: Sim) -> list:
+    """The results a model's range is judged on: the operating point and the sweep or transient; not the operating point where the
+    scenario states the start of a transient (the transient does not start from it)."""
+    a = sim.deck.scenario.analysis.type
+    return ([] if a == "tran" and sim.deck.scenario.initial else [sim.op]) + ([sim.plot] if a in ("tran", "dc") else [])
+
+
 def range_violations(sim: Sim) -> list:
     """Stated validity ranges of models that the simulated circuit leaves. The model's answer is then not used."""
     out = []
-    plots = [sim.op] + ([sim.plot] if sim.deck.scenario.analysis.type in ("tran", "dc") else [])
+    plots = _plots(sim)
     for ref, x, y, lo, hi in sim.deck.ranges:
         apart = [p for p in (x, y) if (ref, p) not in sim.deck.raw or sim.deck.raw[(ref, p)] in sim.deck.isolated]
         if apart:
@@ -863,7 +876,7 @@ def beyond_supply(sim: Sim) -> list:
     """Outputs of models that lie outside their supply at an accepted point. Found once per simulation."""
     if sim.beyond is not None:
         return sim.beyond
-    plots = [sim.op] + ([sim.plot] if sim.deck.scenario.analysis.type in ("tran", "dc") else [])
+    plots = _plots(sim)
     sim.beyond = out = []
     for ref in sorted({r for r, *_ in sim.deck.outputs}):
         pairs = [(x, y) for r, x, y, lo, _ in sim.deck.ranges if r == ref and lo > 0]
@@ -902,11 +915,6 @@ def gaps(req: Requirement, sim: Sim, m: Measured | None) -> list:
                            "this range") for w in range_violations(sim)]
     out += [contract.model(w.split(". If this part can")[0], "if this part can" + w.split(". If this part can")[1] if ". If this part can" in w else "")
             for w in beyond_supply(sim)]
-    for ref, pin, gain, why in sim.balanced:
-        out.append(contract.model(f"{ref} has no DC feedback and rests where its inputs balance: 1 uV more at pin {pin} moves its output by {show(gain * OFFSET, 'V')}, "
-                                  "so its output is where the model's exact zero offset puts it, and a real part's offset would move it to a rail"
-                                  if gain is not None else f"{ref} has no DC feedback, and whether its output follows its input could not be computed ({why})",
-                                  "give the amplifier DC feedback, or drive its inputs apart by more than its offset"))
     unseen = unexercised(req, deck)
     if unseen:
         out.append(contract.scenario(unseen, "let the change come earlier in the run, or end the window later, so that it shows the response"))

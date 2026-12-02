@@ -71,6 +71,23 @@ class ModelFile:
         g = self.port_groups(name, firm=True)
         return [x == "0" or g.count(x) > 1 for x in g]
 
+    def units(self, name: str) -> list:
+        """For each port, the calls of the subcircuit's own body that it reaches through what conducts there, not through ground (a
+        package of two or four amplifiers is usually one call each), as a set of call indices."""
+        s = self.subckts[name.lower()]
+        parent: dict = {}
+
+        def find(x):
+            parent.setdefault(x, x)
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+        for a, b in s.dc:
+            if "0" not in (a, b):
+                parent[find(a)] = find(b)
+        return [{k for k, (_, nodes) in enumerate(s.calls) if any(n != "0" and find(n) == find(p) for n in nodes)} for p in s.ports]
+
     def port_groups(self, name: str, firm: bool = False) -> list:
         """For each port, a label; ports with the same label are joined by a DC path inside. Ground is label '0'."""
         parent: dict = {}

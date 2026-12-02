@@ -16,6 +16,7 @@ from ...model import LoadError
 from ..model import Capability, EngineResult, Measurement, RequirementResult, Status, Validity, Verdict
 from ..project import ProjectError, need_keys
 from ..quantity import parse, show
+from ..spice import contract
 from ..spice.deck import netlist_flags
 from ..spice.measure import ANALYSES, RATING_UNIT, RatingError, read_scenarios, unit_of, validate as validate_sim
 from ..spice.simulate import QUALIFIED, find, identity, selftest
@@ -268,20 +269,33 @@ class _Run:
             self.rows.setdefault(k, {})["nominal"] = an.point(p)
         out = {RATE: self.rate, CORNERS: self.corners, RESPONSE: self.response, COVERAGE: self.coverage}[r.kind](r, q, decks, nominal)
         a["simulated_variants"] = self.b.evaluated - before
+        if out.evaluation.get("execution", {}).get("detail"):
+            out.evaluation["execution"]["detail"] += f" ({a['simulated_variants']} simulated)"
         return out
 
     def _out(self, r, verdict, reason, status=Status.COMPLETED, validity=Validity.VALID) -> RequirementResult:
+        compared, text, gaps = verdict, reason, []
         if verdict is Verdict.PASS and r.kind != COVERAGE and self.assumed:
             rid, refs = next(iter(self.assumed.items()))
+            gaps.append(contract.model(f"the model of {', '.join(refs)} assumes what {rid} asks, so the result is no evidence for it", "", "pass"))
             verdict, reason = Verdict.INDETERMINATE, f"the model of {', '.join(refs)} assumes what {rid} asks, so the result is no evidence for it. Simulated: {reason}"
         if verdict is Verdict.PASS:
             for rid in self.scope["of"]:
                 v, why = self.base.get(rid, (Verdict.NOT_VERIFIED, "no result"))
                 if v is not Verdict.PASS:
+                    gaps.append(contract.model(f"{rid} itself does not pass without a variation or fault ({v.value.replace('_', ' ')})", "", "pass"))
                     verdict = Verdict.INDETERMINATE if v is Verdict.INDETERMINATE else Verdict.NOT_VERIFIED
                     reason = f"{rid} itself does not pass without a variation or fault ({v.value.replace('_', ' ')}: {why}), so this is no pass. Computed: {reason}"
                     break
-        return RequirementResult(r.id, verdict, reason, "statistics", validity, status, list(self.measures), dict(self.limits), self.scope, list(self.caveats))
+        ran = status is Status.COMPLETED and compared is not Verdict.NOT_VERIFIED or bool(self.measures)
+        evaluation = contract.evaluation(
+            executed="ngspice ran the variants of " + ", ".join(self.scope["of"]) if ran else "", measured="simulation output of the variants" if self.measures else "",
+            gaps=gaps, compared=compared if compared in (Verdict.PASS, Verdict.FAIL, Verdict.INDETERMINATE) else None, limits=text,
+            model_detail="the models of the requirements it is of, as their own results establish them",
+            scenario_detail="the variations are the stated distributions, corners or faults: what the project claims, not something shown here",
+            assessed=ran)
+        return RequirementResult(r.id, verdict, reason, "statistics", validity, status, list(self.measures), dict(self.limits), self.scope, list(self.caveats),
+                                 evaluation=evaluation)
 
     def finish(self, rows) -> None:
         table = an.comparison(self.intent, self.rows)

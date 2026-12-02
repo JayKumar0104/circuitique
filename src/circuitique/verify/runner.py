@@ -120,10 +120,20 @@ def _board_scope(project: Project, results: dict, findings) -> tuple:
     """A simulation is evidence about the netlist it simulated. Where the project names a board, a simulated pass holds for the board only
     if its copper implements that netlist: every connection routed (drc.connected), no copper joining two nets (KiCad's DRC), the pads
     on the schematic's nets (drc.parity or structure.board). Where a check shows the copper differs, simulated passes are withdrawn:
-    the design that was simulated is not the board. A failure stays: the schematic is part of the design. Returns (warnings, whether
-    nothing established that the copper implements the netlist)."""
+    the design that was simulated is not the board. A failure stays: the schematic is part of the design. Where nothing shows it either
+    way, each simulated result keeps its verdict as one about the netlist and says so (``evaluation['board']``), and the run is
+    incomplete. Returns (warnings, whether nothing established that the copper implements the netlist)."""
     sims = [rid for rid, r in results.items() if r.engine in SIMULATED and r.verdict in (Verdict.PASS, Verdict.FAIL, Verdict.INDETERMINATE)]
-    if "board" not in project.artifacts or not sims:
+    if not sims:
+        return [], False
+
+    def mark(state: str, detail: str) -> None:
+        for rid in sims:
+            if results[rid].evaluation:
+                results[rid].evaluation["board"] = {"state": state, "detail": detail}
+
+    if "board" not in project.artifacts:
+        mark("not_applicable", "the project names no board; the result is about the netlist")
         return [], False
     kinds = {r.id: r.kind for r in project.intent.requirements}
     differ, have = [], set()
@@ -145,11 +155,15 @@ def _board_scope(project: Project, results: dict, findings) -> tuple:
                 r.verdict = Verdict.INDETERMINATE
                 r.reason = f"withdrawn: {gap.fact}; the pass is about the schematic's netlist, not the board. {r.reason}"
                 r.evaluation = contract.withdraw(r.evaluation, gap)
+        mark("differs", gap.fact)
         return [f"the board's copper does not implement the simulated netlist ({differ[0][:200]}); simulated passes were withdrawn"], False
     proven = ("drc.connected", Verdict.PASS) in have and bool({("drc.parity", Verdict.PASS), ("structure.board", Verdict.PASS)} & have) and \
         any(k == "drc.clean" for k, _ in have)
     if proven:
+        mark("established", "drc.connected, drc.clean and drc.parity or structure.board show that the board's copper implements the simulated netlist")
         return [], False
+    mark("not_established", "nothing in the project shows that the board's copper implements the simulated netlist (drc.connected, drc.clean and "
+                            "drc.parity or structure.board do); the result is about the netlist, and the run is incomplete")
     return ["nothing established that the board's copper implements the simulated netlist (drc.connected, drc.clean and drc.parity or structure.board "
             "requirements do); simulated results are about the netlist"], True
 
@@ -273,12 +287,25 @@ def run_project(project: Project, *, engines=None, only=None, timeout: float = 6
                      "requirements": len(x.results), "findings": len(x.findings), "runtime_s": round(x.runtime_s, 3),
                      "evidence": plain(x.evidence)} for x in eng_out],
         "findings": [plain(f) for f in findings],
-        "measurements": [plain(m) for x in eng_out for m in x.measurements],
+        "measurements": _measurements(eng_out, all_results),
         "waveforms": {k: plain(v) for x in eng_out for k, v in x.waveforms.items()},
     }
     report = json.loads(json.dumps(report))      # what is digested is exactly what will be read back
     report["digest"] = report_digest(report)
     return report
+
+
+def _measurements(eng_out, results: dict) -> list:
+    """Every number of the run, with the requirement it belongs to and whether that one has a verdict (pass or fail): a number of a
+    requirement without one is simulation output, not a verified result."""
+    whose = {id(m): r for r in results.values() for m in r.measurements}
+    out = []
+    for x in eng_out:
+        for m in x.measurements:
+            r = whose.get(id(m)) or next((q for q in results.values() if m in q.measurements), None)
+            out.append({**plain(m), "requirement": r.requirement if r else None, "verdict": r.verdict.value if r else None,
+                        "verified": r.verdict in (Verdict.PASS, Verdict.FAIL) if r else None})
+    return out
 
 
 def _result(r: RequirementResult) -> dict:

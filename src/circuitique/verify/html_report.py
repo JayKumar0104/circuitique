@@ -109,6 +109,7 @@ def limit_bar(value, lo, hi, decided: bool = True, failed: bool = False) -> str:
 LAYERS = (("execution", "Simulator execution"), ("measurement", "Measurement"), ("model", "Model applicability"), ("scenario", "Scenario validity"),
           ("limits", "Against the limits"))
 _LAYER_MARK = {"established": ("✓", "ok"), "measured": ("✓", "ok"), "within": ("✓", "ok"), "not_established": ("✕", "no"), "violated": ("✕", "no"),
+               "differs": ("✕", "no"),
                "none": ("–", "na"), "not_assessed": ("–", "na"), "not_needed": ("–", "na"), "not_compared": ("–", "na"), "undecided": ("≈", "na")}
 
 
@@ -122,6 +123,11 @@ def basis(r: dict) -> str:
         st = str((ev.get(key) or {}).get("state", ""))
         mark, cls = _LAYER_MARK.get(st, ("?", "na"))
         rows.append(f'<li class="ly ly-{cls}"><span class="mark" aria-hidden="true">{mark}</span>{esc(name)}: {esc(st.replace("_", " "))}</li>')
+    board = ev.get("board") or {}
+    if board.get("state"):
+        mark, cls = _LAYER_MARK.get(board["state"], ("–", "na"))
+        rows.append(f'<li class="ly ly-{cls}" title="{esc(board.get("detail", ""))}"><span class="mark" aria-hidden="true">{mark}</span>'
+                    f'Board: {esc(board["state"].replace("_", " "))}</li>')
     return f'<ul class="basis" aria-label="What the verdict rests on">{"".join(rows)}</ul>'
 
 

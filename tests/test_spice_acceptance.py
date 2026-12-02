@@ -527,7 +527,8 @@ def test_a_part_with_supply_pins_needs_a_range_that_excludes_zero(tmp_path, rng,
         assert 'State in its binding' in r.reason and 'valid_range: {voltage: [{between: ["5", "2"], min: ..., max: ...}]}' in r.reason
         assert [f.kind for f in b.res.findings] == ["sim.no_supply_range"] + (["sim.pin_role_unknown"] if types else [])
     if types is BARE_PINS:
-        assert "the role of pin 1, 2, 3, 4, 5 is not known" in r.reason and 'roles: {"1": ..., "2": ..., "3": ..., "4": ..., "5": ...}' in r.reason
+        # the suggestion comes from the model's own port names (inp inn vp vn out on pins 3 4 5 2 1); it is only a suggestion
+        assert "the role of pin 1, 2, 3, 4, 5 is not known" in r.reason and 'roles: {"1": output, "2": ground, "3": input, "4": input, "5": supply}' in r.reason
         assert r.evaluation["model"]["state"] == "not_established" and abs(value(r) - 1) < 0.01      # the number is kept
 
 

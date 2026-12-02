@@ -31,6 +31,9 @@ def _basis(ev: dict) -> str:
     for key in ("execution", "measurement", "model", "scenario", "limits"):
         st = str((ev.get(key) or {}).get("state", "")).replace("_", " ")
         words.append(f"{_LAYER[key]} {st.upper() if st == 'not established' else st}")
+    board = (ev.get("board") or {}).get("state")
+    if board:
+        words.append(f"board {board.replace('_', ' ').upper() if board in ('not_established', 'differs') else board.replace('_', ' ')}")
     return "; ".join(words)
 
 

@@ -86,7 +86,7 @@ def test_rc_step(tmp_path):
     # band: 1 % of the change from v(10 us) to 1 V
     assert abs(value(by["Q2"]) - (t0 - 10e-6 + tau * math.log(100))) < 0.02e-6
     assert abs(value(by["Q3"], "tran_bounds max") - (1 - math.exp(-(1e-3 - t0) / tau))) < 1e-5
-    assert abs(value(by["Q4"]) + 100 * math.exp(-(1e-3 - t0) / tau)) < 1e-3
+    assert abs(value(by["Q4"])) < 1e-4       # an RC step only rises: nothing goes beyond the value it settles at
     end = 1 - math.exp(-(900e-6 - t0) / tau)
     assert abs(value(by["Q5"]) - (t0 - 10e-6 - tau * math.log(1 - end + 0.01))) < 0.05e-6
     assert [by[f"Q{i}"].verdict for i in range(1, 6)] == [PASS] * 4 + [FAIL if value(by["Q5"]) > 460e-6 else PASS]
