@@ -690,6 +690,12 @@ def _renet(new: bytes, base: bytes) -> bytes:
             a, b = (a.child(p) if a else None), (b.child(p) if b else None)
         if a is not None and b is not None and a.atom(1) and b.atom(1):
             doc.replace(a.atom(1), b.atom(1).raw)
+    a, b = doc.root.child("design"), old.root.child("design")      # a distribution's build adds to the version ("10.0.8-10.0.8~ubuntu24.04.1")
+    a, b = (a.child("tool") if a else None), (b.child("tool") if b else None)
+    if a is not None and b is not None and a.atom(1) and b.atom(1):
+        said = [re.match(r'"?([A-Za-z]+ \d+\.\d+\.\d+)', str(x.value(1))) for x in (a, b)]
+        if all(said) and said[0].group(1) == said[1].group(1):
+            doc.replace(a.atom(1), b.atom(1).raw)
     a, b = doc.root.child("libraries"), old.root.child("libraries")     # depends on the user's library table, not on the design
     if a is not None and b is not None:
         doc.replace(a, old.span(b))
