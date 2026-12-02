@@ -97,7 +97,7 @@ models:
 
 A connector or test point is bound with `{expect_symbol: "Connector_Generic:*", open: true}`. If parts from `Device` aren't recognised ("the netlist does not show that library 'Device' is KiCad's stock library"), the netlist was exported without KiCad's symbol library table; export it from a KiCad with its default tables, or bind the parts with `primitive` and `expect_value`.
 
-A part without a matching binding makes every requirement of the scenario not verified. A model outside its `valid_range` gives an indeterminate result, and so does a pass of a requirement the model `assumes`. Each analysis is run a second time with a finer step to estimate the numerical error, and a value closer to its limit than that error is indeterminate. A behavioural model often works on without power, so a part with supply pins (by the pin types or names of its symbol) needs the supply range its model was made for, stated as in the example and excluding zero; without it nothing passes in that scenario, and the result says what to add. Pin order in a binding can't be checked by the tool, so it has to come from the data sheet.
+A part without a matching binding makes every requirement of the scenario not verified. A model outside its `valid_range` gives an indeterminate result, and so does a pass of a requirement the model `assumes`. Each analysis is run a second time with a finer step to estimate the numerical error, and a value closer to its limit than that error is indeterminate. A behavioural model often works on without power, so a part with supply pins needs the supply range its model was made for, stated as in the example and excluding zero, and every pin of a subcircuit model needs a known role (see *Supported domain* below). Pin order and roles in a binding can't be checked by the tool, so they have to come from the data sheet.
 
 Some kinds need more than a limit:
 
@@ -113,6 +113,40 @@ Operating points and transient states are disturbed slightly to see whether the 
 A source has to do what the scenario says: a sine, pulse or pwl in an analysis that isn't a transient needs an explicit `dc`, a pulse has to reach its level and a sine complete a period before the end, and a `dc` value may not contradict the shape or lie outside the sweep. Otherwise the scenario's requirements aren't verified. Quantities that an analysis makes zero (capacitor current, inductor voltage at an operating point) never pass, and neither does a result with a model's output outside its supply, unless the binding states a range for that pin.
 
 Scenarios state the ground pin, sources, loads and one analysis (`op`, `ac`, `tran` or `dc`). Anchors are pins (`J1.2`) of the actual design.
+
+### Supported domain
+
+Every simulated result keeps five things apart, in the JSON report (`evaluation`), the text report (`basis:`) and the HTML report and interface:
+
+1. **execution**: ngspice ran, converged and wrote a complete result, and the read-back and the second, finer run agree;
+2. **measurement**: the numbers. They are always kept; where there is no verdict they are labelled simulation output, never styled as a pass;
+3. **model applicability**: every model that matters is used inside what it was made for, and the facts needed to know that come from the design and the bindings;
+4. **scenario validity**: the stimuli and the analysis exercise what the requirement asks about;
+5. **the limits**: within or violated.
+
+A pass needs 1, 3 and 4. A failure stands unless something could have made the number itself wrong: a model outside what it was made for can fail a requirement as easily as pass it. A gap that only leaves part of the requirement unexamined (tolerances that weren't covered, a window that ends before the response) withholds the pass and leaves a failure, because what was simulated is a case the requirement covers. Everything else is indeterminate, with the number kept, the missing fact named and how to state it.
+
+The facts a verdict needs:
+
+| Fact | Where it comes from | How to state it when it's missing |
+|---|---|---|
+| what each pin of a subcircuit model is for | the symbol's pin types (input, output, power_in, no_connect, ...); passive or no type says nothing | `roles: {"3": input, "4": input, "1": output, "5": supply, "2": ground}` in the binding; also `biased_input`, `open_collector`, `open_emitter`, `passive`, `nc` |
+| the supply the model was made for | `valid_range` with a minimum above 0 V | add it to the binding |
+| what feeds every supply and input pin | the design: a path to ground that doesn't run through the model itself | connect the pin; an input the part really biases itself (a timer's control pin) is `biased_input` |
+| the stated tolerance of a part | its `Tolerance` field, or the intent's `tolerances` | write it as a percentage |
+| that the board is the circuit that was simulated | `drc.connected`, `drc.clean` and `drc.parity` (or `structure.board`) requirements | add them |
+
+Without one of the first three facts the result is indeterminate whatever the numbers say, a failure included; without one of the last two only the pass is withheld.
+
+Pin names (VCC, GND, V-) are only hints: they are used to find more problems, never to establish a role. Diodes and transistors bound with `model` and `type` need no roles.
+
+Outside the supported domain, so indeterminate whatever the numbers say: a model outside its stated range; an output beyond its supply; a pin fed by nothing but the model; an amplifier without DC feedback that rests where its inputs balance (an ideal integrator at exactly 0 V: its output follows a microvolt at its input with a gain above 10^4, so the result rests on the model's zero offset); a state not known to be stable; a supply coming up from 0 V through a model whose range starts above it.
+
+Not exercised, so no pass (a failure stands): a window whose only change of the scenario begins in its last tenth, such as an edge at the very end of the run; a quantity the analysis makes zero or a source of the scenario holds; nothing arriving at the probe; an initial condition read back; a sweep requirement without `from` and `to`; a model that `assumes` the requirement.
+
+Stated tolerances are covered automatically. A pass at the netlist's values isn't a pass of the part that will be fitted, so one run per toleranced part shows which way it moves the result, and the corner towards each limit is simulated. A failure at a corner is a failure. If the corner doesn't agree with the single changes added up, the result isn't monotonic over the tolerances and the pass is withheld; `stat.corners` then examines every combination. In an operating point or a DC sweep only resistors vary, because capacitors and inductors don't enter the result. Sources, loads, temperature and model outputs don't vary: a regulator model that `assumes` its output gives that one value, not the range its requirement allows.
+
+A simulation is evidence about the netlist. Where the project names a board, a pass holds for the board only if its copper implements that netlist. If `drc.connected`, `drc.parity` or `structure.board` fails, or KiCad's DRC finds copper joining two nets, simulated passes are withdrawn; if nothing showed it, the run is incomplete.
 
 Ratings compare a simulated stress with data you supply: an entry in `components` with its source, or a field of the actual part (`rating_from: field`). Without that data the requirement isn't verified. With `components`, `basis` says which limit is meant, since they aren't interchangeable:
 

@@ -8,7 +8,7 @@ import time
 from ...model import LoadError
 from ..model import Status, Verdict
 from ..spice.deck import build_deck
-from ..spice.measure import RATING_UNIT, Unmeasurable, judge, limits, measure, no_evidence, precheck, range_violations, rating_limit
+from ..spice.measure import RATING_UNIT, Unmeasurable, gaps, judge, limits, measure, precheck, rating_limit
 from ..spice.simulate import simulate
 
 OK, VIOLATED, UNKNOWN, UNSIMULATABLE, NOT_RUN = "ok", "violated", "unknown", "unsimulatable", "not_run"
@@ -73,32 +73,38 @@ class Bench:
             return out
         if deck.blocked:
             return {**out, **{r.id: Point(UNSIMULATABLE, deck.blocked[0][1]) for r in todo}}
-        sim = simulate(deck, self.exe, workdir=self.workdir, timeout=self.timeout, cancel=self.cancel)
+        # where a model is known not to apply no point is an answer, so whether the state is stable does not matter
+        sim = simulate(deck, self.exe, workdir=self.workdir, timeout=self.timeout, cancel=self.cancel,
+                       stability=not (deck.unfed or deck.unranged or deck.unroled))
         self.evaluated += 1
         if sim.status is not Status.COMPLETED:
             state = NOT_RUN if sim.status is Status.CANCELLED else UNSIMULATABLE
             return {**out, **{r.id: Point(state, f"{sim.status.value}: {sim.message}") for r in todo}}
         wrong = check(sim) if check else ""
-        doubt = wrong or sim.unstable or "; ".join(f"model used outside its stated range: {x}" for x in range_violations(sim)[:1])
+        doubt = wrong or sim.unstable
         for r in todo:
             out[r.id] = self._point(r, sim, doubt)
         return out
 
     def _point(self, r, sim, doubt) -> Point:
+        """The answer of one variant, under the contract of a simulated verdict (``spice.contract``): no number that a gap of the model
+        or of the scenario may have made counts either way, and one that only leaves part of the requirement unexamined counts only as
+        a violation."""
         try:
             lo, hi = self.limits(r)
             fine, coarse = measure(r, sim), measure(r, sim, sim.coarse)
         except Unmeasurable as e:
-            return Point(VIOLATED if e.verdict is Verdict.FAIL and not doubt else UNKNOWN, str(e))
+            return Point(VIOLATED if e.verdict is Verdict.FAIL and not doubt and not any(g.blocks == "verdict" for g in gaps(r, sim, None)) else UNKNOWN, str(e))
         except LoadError as e:
             return Point(UNKNOWN, str(e))
         verdict, reason, margin, unc = judge(fine, coarse, lo, hi)
         state = {Verdict.PASS: OK, Verdict.FAIL: VIOLATED}.get(verdict, UNKNOWN)
         if doubt and state in (OK, VIOLATED):
             return Point(UNKNOWN, doubt)
-        weak = no_evidence(r, sim, fine) if state == OK else ""
-        if weak:
-            return Point(UNKNOWN, weak)
+        found = gaps(r, sim, fine)
+        stop = next((g.fact for g in found if g.blocks == "verdict" or state == OK), "")
+        if stop and state in (OK, VIOLATED):
+            return Point(UNKNOWN, stop)
         low, high = (None, None) if fine.decided else (fine.low, fine.high)
         return Point(state, reason, low, high, margin, unc)
 

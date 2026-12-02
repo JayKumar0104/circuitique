@@ -127,7 +127,7 @@ class StatisticsEngine(Engine):
 def _base(ctx, requirements) -> dict:
     """requirement id -> (verdict, reason) of the requirements that are to be varied, from the simulation engine itself."""
     ids = {x for r in requirements for x in ([r.params["of"]] if isinstance(r.params["of"], str) else r.params["of"])}
-    got = NgspiceEngine().run(ctx, [t for t in ctx.project.intent.requirements if t.id in ids])
+    got = NgspiceEngine(corners=False).run(ctx, [t for t in ctx.project.intent.requirements if t.id in ids])      # the variations are this engine's own
     return {x.requirement: (x.verdict, x.reason) for x in got.results}
 
 

@@ -104,10 +104,11 @@ def test_rlc_overshoot(tmp_path):
     assert x.verdict is FAIL and abs(value(x) - 100 * math.exp(-math.pi * z / math.sqrt(1 - z * z))) < 0.02
 
 
+# the test models have no positive supply: their reference pin carries the output's return current, which the circuit sets (passive)
 def gain_stage(tmp_path, r3="10k", r2="10k", reqs=None, **kw):
     models = {"J1": {"expect_value": "Conn", "open": True},
               "U1": {"expect_value": "OPX", "include": "m.lib", "subckt": "IDEAL_AMP", "pins": ["3", "4", "1", "2"], "source": "ideal",
-                     "fidelity": "ideal", **kw.pop("binding", {})}}
+                     "fidelity": "ideal", "roles": {"3": "input", "4": "input", "1": "output", "2": "passive"}, **kw.pop("binding", {})}}
     parts = {"J1": J(), "U1": ("Amp", "OPX", kw.pop("part_value", "OPX")), "R2": R(r2), "R3": R(r3), "R1": R("1k")}
     nets = {"/IN": ["J1.1", "R1.1"], "P": ["R1.2", "U1.3"], "FB": ["U1.4", "R2.1", "R3.1"], "OUT": ["U1.1", "R3.2", "J1.2"], "GND": ["J1.3", "R2.2", "U1.2"]}
     return Bench(tmp_path, parts, nets, models=kw.pop("models", models), scenarios=kw.pop("scenarios", op("1 V")),
@@ -373,7 +374,7 @@ def test_no_transition_is_not_a_fast_settling(tmp_path):
 
 def in_model(tmp_path, body, req=None, sc=None, nets=None, **binding):
     models = {"J1": {"expect_value": "Conn", "open": True},
-              "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "A", "pins": ["1", "2"], "source": "t", **binding}}
+              "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "A", "pins": ["1", "2"], "source": "t", "roles": {"1": "passive", "2": "passive"}, **binding}}
     nets = nets or {"/IN": ["J1.1", "R1.1"], "/OUT": ["R1.2", "U1.1", "J1.2"], "GND": ["J1.3", "U1.2"]}
     return Bench(tmp_path, {"J1": J(), "U1": ("X", "Y", "Z"), "R1": R("1k")}, nets, models=models, scenarios=sc or op(),
                  files={"m.lib": f".subckt A a b\n{body}\n.ends\n"}, requirements=[req or V("-100 V", "100 V")])
@@ -411,7 +412,7 @@ rs v out 1e9"""
 def test_amplifier_with_swapped_inputs_is_not_a_pass(tmp_path, pins, want):
     # the follower's equation has the same solution either way; with swapped inputs it is an unstable equilibrium
     models = {"J1": {"expect_value": "Conn", "open": True},
-              "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "A", "pins": pins, "source": "t"}}
+              "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "A", "pins": pins, "source": "t", "roles": {"3": "input", "4": "input", "2": "passive", "1": "output"}}}
     nets = {"/IN": ["J1.1", "R1.1"], "P": ["R1.2", "U1.3"], "/OUT": ["U1.1", "U1.4", "J1.2"], "GND": ["J1.3", "U1.2"]}
     b = Bench(tmp_path, {"J1": J(), "U1": ("X", "Y", "Z"), "R1": R("1k")}, nets, models=models, scenarios=op("1 V"),
               files={"m.lib": f".subckt A p m v out\n{AMP}\n.ends\n"}, requirements=[V("0.99 V", "1.01 V")])

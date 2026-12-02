@@ -21,6 +21,11 @@ from .models import ModelError, read_model
 
 EXPECT = ("expect_value", "expect_footprint", "expect_symbol", "expect_field")
 ACTIONS = ("include", "open", "short", "primitive")
+# What a pin of a subcircuit model is for, where the symbol's pin type does not say: the facts the checks of what feeds a pin
+# and of the supply range rest on. biased_input: an input that the part itself biases (its data sheet says so); open_collector,
+# open_emitter: an output that may be pulled beyond the supply on one side; passive: a terminal whose current the circuit sets
+# (a switch contact, a gain pin); nc: not connected inside the part.
+ROLES = ("input", "biased_input", "output", "open_collector", "open_emitter", "supply", "ground", "passive", "nc")
 PORTS = {"D": (2,), "Q": (3, 4), "M": (3, 4), "J": (3,)}
 PRIMITIVE_UNIT = {"R": "ohm", "C": "F", "L": "H"}
 OPEN = "open"
@@ -47,6 +52,7 @@ class Binding:
     temperature: tuple | None = None
     assumes: list = field(default_factory=list)
     voltages: list = field(default_factory=list)      # (pin, pin, min, max)
+    roles: dict = field(default_factory=dict)         # pin -> one of ROLES
 
 
 def parse_expect(d: dict, w: str) -> dict:
@@ -75,7 +81,7 @@ def parse_binding(key: str, raw) -> Binding:
     if not isinstance(key, str) or not key or not key.strip():
         raise ProjectError(f"{w}: expected a reference or a pattern")
     d = need_keys(need_map(raw, w), w, (*EXPECT, *ACTIONS, "subckt", "model", "type", "pins", "params", "source", "fidelity",
-                                        "valid_range", "assumes"))
+                                        "valid_range", "assumes", "roles"))
     expect = parse_expect(d, w)
     given = [a for a in ACTIONS if d.get(a) not in (None, False)]
     if len(given) != 1:
@@ -85,8 +91,8 @@ def parse_binding(key: str, raw) -> Binding:
     b.assumes = d.get("assumes") or []
     if not isinstance(b.assumes, list) or any(not isinstance(x, str) for x in b.assumes):
         raise ProjectError(f"{w}: assumes must be a list of requirement ids")
-    extra = {"include": ("subckt", "model", "type", "pins", "params", "valid_range")}.get(b.action, ())
-    for k in ("subckt", "model", "type", "pins", "params", "valid_range"):
+    extra = {"include": ("subckt", "model", "type", "pins", "params", "valid_range", "roles")}.get(b.action, ())
+    for k in ("subckt", "model", "type", "pins", "params", "valid_range", "roles"):
         if d.get(k) is not None and k not in extra:
             raise ProjectError(f"{w}: {k} does not go with {b.action}")
     if b.action == "open":
@@ -139,6 +145,12 @@ def parse_binding(key: str, raw) -> Binding:
             if b.type and b.params[n.lower()] <= 0:
                 raise ProjectError(f"{w}: instance parameter {n} must be positive")
         _valid_range(b, d.get("valid_range"), w)
+        for p, role in need_map(d.get("roles"), f"{w}: roles").items():
+            if role not in ROLES:
+                raise ProjectError(f"{w}: roles: pin {p} must be one of {', '.join(ROLES)}")
+            if b.model:
+                raise ProjectError(f"{w}: roles go with a subcircuit; the pins of a {b.type} model are known from its type")
+            b.roles[_pin(p, w)] = role
     return b
 
 

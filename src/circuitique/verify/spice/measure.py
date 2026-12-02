@@ -15,11 +15,12 @@ from ...model import LoadError, short_repr
 from ..model import Measurement, Requirement, Verdict
 from ..project import ProjectError, need_keys, need_map, need_text
 from ..quantity import QuantityError, parse, show
+from . import contract
 from .bindings import EXPECT, identity_problems, lookup, parse_expect, part_fields
 from .deck import AnchorError, Deck
 from .rawfile import Plot
 from .scenario import anchor, parse_scenario, positive
-from .simulate import Sim
+from .simulate import OFFSET, Sim
 
 REL_FLOOR = 1e-6
 ABS_FLOOR = {"V": 1e-6, "A": 1e-11, "W": 1e-9, "dB": 1e-5, "V/V": 1e-8, "Hz": 0.0, "s": 0.0, "%": 1e-4}
@@ -598,8 +599,8 @@ def _reverse(req: Requirement, deck: Deck, y) -> Measured | None:
     return Measured(back, back, "V", f"{p['part']} has {show(back, 'V')} in reverse (pin 2 above pin 1), at most {show(limit, 'V')} is allowed", decided=Verdict.FAIL)
 
 
-def _range(p, a, w, deck, begin=None) -> tuple:
-    u = "s" if a.type == "tran" else {"V": "V", "I": "A"}[deck.scenario.source(a.p["source"]).kind]
+def _range(p, a, w, deck, begin=None, unit=None) -> tuple:
+    u = unit or ("s" if a.type == "tran" else {"V": "V", "I": "A"}[deck.scenario.source(a.p["source"]).kind])
     return (parse(p["from"], w, u) if p.get("from") is not None else a.p["start"] if begin is None else begin,
             parse(p["to"], w, u) if p.get("to") is not None else a.p["stop"])
 
@@ -884,49 +885,124 @@ def beyond_supply(sim: Sim) -> list:
     return out
 
 
-def no_evidence(req: Requirement, sim: Sim, m: Measured) -> str:
-    """Why a value within the limits is no evidence for the requirement ('' if it is): the kind of analysis or the scenario itself
-    sets it, or nothing arrives at all. Only passes are withheld for this."""
+def gaps(req: Requirement, sim: Sim, m: Measured | None) -> list:
+    """What this simulation does not establish for this requirement (contract layers 3 and 4), as ``Gap``s. ``m``: the measurement,
+    None where there is none. The gaps of the engine itself (a model that assumes the requirement, stability, tolerances) are added
+    by it."""
     deck = sim.deck
+    out = [contract.model(w, "connect it to what should feed it; if it is meant to be open, state that in the binding (pins: 'open')") for w in deck.unfed]
+    out += [contract.model(w.split(". State in its binding")[0], "state in its binding" + w.split(". State in its binding")[1] if ". State in its binding" in w else "")
+            for w in deck.unranged]
+    for ref, pins, how in deck.unroled:
+        out.append(contract.model(f"{ref}: the role of pin {', '.join(pins)} is not known (its symbol gives no pin type other than passive, and its binding "
+                                  "states none), so it cannot be established that the model is fed and supplied as the part needs",
+                                  f"state the role of every pin in the binding of {ref}: {how} (input, biased_input, output, open_collector, open_emitter, supply, ground, "
+                                  "passive or nc)"))
+    out += [contract.model(f"a model is used outside its stated range: {w}", "keep the part inside the range its model was made for, or bind a model made for "
+                           "this range") for w in range_violations(sim)]
+    out += [contract.model(w.split(". If this part can")[0], "if this part can" + w.split(". If this part can")[1] if ". If this part can" in w else "")
+            for w in beyond_supply(sim)]
+    for ref, pin, gain, why in sim.balanced:
+        out.append(contract.model(f"{ref} has no DC feedback and rests where its inputs balance: 1 uV more at pin {pin} moves its output by {show(gain * OFFSET, 'V')}, "
+                                  "so its output is where the model's exact zero offset puts it, and a real part's offset would move it to a rail"
+                                  if gain is not None else f"{ref} has no DC feedback, and whether its output follows its input could not be computed ({why})",
+                                  "give the amplifier DC feedback, or drive its inputs apart by more than its offset"))
+    unseen = unexercised(req, deck)
+    if unseen:
+        out.append(contract.scenario(unseen, "let the change come earlier in the run, or end the window later, so that it shows the response"))
     p, k, a = req.params, req.kind, deck.scenario.analysis
     ref = p.get("part") or p.get("through")
-    if deck.unfed or deck.unranged:
-        return [*deck.unfed, *deck.unranged][0]
-    if beyond_supply(sim):
-        return beyond_supply(sim)[0]
     if a.type in ("op", "dc"):
         kinds = {e.letter for e in deck.elements if e.ref == ref and not e.external and e.letter in "RCL"} if deck.scenario.source(ref or "") is None else set()
         what = k.split(".")[1]
         if kinds == {"C"} and what in ("current", "power") or kinds == {"L"} and what in ("voltage", "power"):
-            return f"the {what} of {'a capacitor' if kinds == {'C'} else 'an inductor'} is 0 in this analysis ({a.type}) whatever the circuit does; it needs a transient"
+            out.append(contract.scenario(f"the {what} of {'a capacitor' if kinds == {'C'} else 'an inductor'} is 0 in this analysis ({a.type}) whatever the "
+                                         "circuit does", "use a transient scenario"))
         idle = _idle(deck, ref, p) if what in ("current", "power", "voltage", "dc_sweep_bounds") and deck.scenario.source(ref or "") is None else ""
         if idle:
-            return f"{idle}, so what it carries is 0 in this analysis ({a.type}) whatever the circuit does; it needs a transient"
+            out.append(contract.scenario(f"{idle}, so what it carries is 0 in this analysis ({a.type}) whatever the circuit does", "use a transient scenario"))
         ends = {deck.node(p["at"]), deck.node(_ref(req, deck))} if "at" in p else set()
         # a net that an inductor of the design ties to ground is 0 V because of the design; the voltage across one is not
         if ends and "0" not in ends and ends <= _by_inductors(deck, min(ends)):
-            return f"the voltage across an inductor is 0 in this analysis ({a.type}) whatever the circuit does; it needs a transient"
+            out.append(contract.scenario(f"the voltage across an inductor is 0 in this analysis ({a.type}) whatever the circuit does", "use a transient scenario"))
     if k in RATING_UNIT and a.type != "tran":
         s = next((s for s in deck.scenario.sources if s.shape), None)
         if s is not None:
-            return f"source {s.name} has a {s.shape[0]}, which this analysis ({a.type}) replaces by its dc value; a rating needs the transient"
-    if k == "sim.ac_gain" and m.high < (NOTHING_DB if p["unit"] == "dB" else 10 ** (NOTHING_DB / 20)):
-        return f"the response is below {NOTHING_DB:g} dB relative to the source: nothing arrives at {p['at']}"
-    if k == "sim.current" and p["through"] in deck.sources:
+            out.append(contract.scenario(f"source {s.name} has a {s.shape[0]}, which this analysis ({a.type}) replaces by its dc value", "judge the rating in the transient"))
+    if m is not None and k == "sim.ac_gain" and m.high < (NOTHING_DB if p["unit"] == "dB" else 10 ** (NOTHING_DB / 20)):
+        out.append(contract.scenario(f"the response is below {NOTHING_DB:g} dB relative to the source: nothing arrives at {p['at']}",
+                                     "check that the input reaches the probe through the design"))
+    if m is not None and k == "sim.current" and p["through"] in deck.sources:
         most, flow = max(abs(x) for x in limits(req) if x is not None), max(abs(m.low), abs(m.high))
         if flow < NOTHING * most:
-            return f"practically no current flows; source {p['through']} carries {show(flow, 'A')} against a limit of {show(most, 'A')}, as it would with nothing connected"
+            out.append(contract.scenario(f"practically no current flows; source {p['through']} carries {show(flow, 'A')} against a limit of {show(most, 'A')}, as it "
+                                         "would with nothing connected", "check that the source feeds the design"))
     if k == "sim.dc_sweep_bounds" and (p.get("from") is None or p.get("to") is None):
-        return "the requirement does not state the range it is about (from and to)"
-    if k in ("sim.tran_value", "sim.tran_bounds") and deck.scenario.initial:
+        out.append(contract.scenario("the requirement does not state the range it is about (from and to)", "state from and to"))
+    if m is not None and k in ("sim.tran_value", "sim.tran_bounds") and deck.scenario.initial:
         t = parse(p["time"] if k == "sim.tran_value" else p["to"], f"requirement {req.id}", "s")
         held = {deck.node(x): v for x, v in deck.scenario.initial.items()}
         x, y = deck.node(p["at"]), deck.node(_ref(req, deck))
         if t <= 2 * a.p["step"] and {x, y} <= {"0", *held}:
             v0 = held.get(x, 0.0) - held.get(y, 0.0)
             if max(abs(m.low - v0), abs(m.high - v0)) <= 0.01 * max(abs(held.get(x, 0.0)), abs(held.get(y, 0.0)), 1e-3):
-                return f"at the start of the run {p['at']} is where the scenario's initial condition puts it"
-    return ""
+                out.append(contract.scenario(f"at the start of the run {p['at']} is where the scenario's initial condition puts it", "judge it later in the run"))
+    return out
+
+
+def no_evidence(req: Requirement, sim: Sim, m: Measured) -> str:
+    """Why a value within the limits is no evidence for the requirement ('' if it is). The first of ``gaps``."""
+    return next((g.fact for g in gaps(req, sim, m)), "")
+
+
+def window(req: Requirement, a) -> tuple | None:
+    """(start, end) of the part of a transient that a requirement judges as a whole; None for a single time or another analysis."""
+    p, w = req.params, f"requirement {req.id}"
+    if a.type != "tran":
+        return None
+    if req.kind in ("sim.settling_time", "sim.overshoot"):
+        return parse(p["after"], w, "s"), parse(p["until"], w, "s") if p.get("until") is not None else a.p["stop"]
+    if req.kind == "sim.tran_bounds" or req.kind in RATING_UNIT:
+        return _range(p, a, w, None, _begin(req.kind, a) if req.kind in RATING_UNIT else None, "s")
+    return None
+
+
+def changes(s, stop: float) -> list:
+    """(start, end) of every change of a source of a transient up to ``stop``."""
+    kind, v = s.shape or ("", ())
+    if kind == "pulse" and v[0] != v[1]:
+        lo, hi, td, tr, tf, pw, per = v
+        out, t0 = [], td
+        while t0 < stop and len(out) < 2000:
+            out += [(t0, t0 + tr), (t0 + tr + pw, t0 + tr + pw + tf)]
+            if per is None:
+                break
+            t0 += per
+        return out
+    if kind == "sine" and v[1]:
+        return [(v[3], stop)]
+    if kind == "pwl":
+        return [(t0, t1) for (t0, x), (t1, y) in zip(v, v[1:]) if x != y]
+    return []
+
+
+def unexercised(req: Requirement, deck: Deck) -> str:
+    """Why a window of a transient cannot show the response to a change that the scenario makes in it ('' if it can): every change
+    that falls into the window begins in its last tenth, as a step at the very end of a run does, so the window ends before the
+    circuit can answer it. Changes before or after the window, and a window in which nothing changes, are what they are: the window
+    shows the state they leave. A single time (sim.tran_value) is what it is too: the requirement chose it."""
+    sc = deck.scenario
+    span = window(req, sc.analysis)
+    if span is None or sc.initial:
+        return ""
+    w0, w1 = span
+    late = w1 - (w1 - w0) / 10
+    inside = [(name, a, b) for name, a, b in ((s.name, a, b) for s in sc.sources for a, b in changes(s, sc.analysis.p["stop"])) if a < w1 and b > w0]
+    if not inside or any(a < late for _, a, _ in inside):
+        return ""
+    name, t, _ = min(inside, key=lambda x: x[1])
+    return (f"the only change of the scenario inside the window ({show(w0, 's')} to {show(w1, 's')}) is that of source {name} at {show(t, 's')}, in the "
+            "window's last tenth, so the window ends before the circuit can answer it")
 
 
 def _idle(deck: Deck, ref: str | None, p: dict) -> str:

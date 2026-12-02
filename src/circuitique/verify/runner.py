@@ -13,9 +13,10 @@ from ..pcb import load_pcb
 from ..provenance import utc_now
 from .engines.base import Context, not_verified
 from .evidence import code_digest, make_evidence, report_digest, snapshot
-from .model import EngineResult, RequirementResult, Status, Validity, Verdict, plain
+from .model import EngineResult, Gap, RequirementResult, Status, Validity, Verdict, plain
 from .project import Project
 from .registry import all_engines, engines_by_kind
+from .spice import contract
 
 REPORT_FORMAT = 1
 SETTLES = {"mfg.placement_position": "placement", "mfg.bom_consistency": "bom"}
@@ -24,6 +25,9 @@ SETTLES = {"mfg.placement_position": "placement", "mfg.bom_consistency": "bom"}
 # derived file describe something other than the current design, so they are withdrawn.
 CURRENCY = {"artifact.netlist_current": "netlist", "artifact.bom_current": "bom", "artifact.placement_current": "placement",
             "artifact.fabrication_current": "gerbers"}
+# Engines whose verdicts rest on a simulation of the netlist, and KiCad findings that show the board's copper joining two nets.
+SIMULATED = ("ngspice", "statistics")
+SHORTS = ("drc.shorting_items", "drc.tracks_crossing")
 
 
 def _load_design(ctx: Context) -> None:
@@ -110,6 +114,44 @@ def _withdraw_stale(project: Project, results: dict, engine_inputs: dict) -> tup
             warn.append(f"nothing established that the {role} file was exported from the current {source}")
             open_.append(role)
     return warn, open_
+
+
+def _board_scope(project: Project, results: dict, findings) -> tuple:
+    """A simulation is evidence about the netlist it simulated. Where the project names a board, a simulated pass holds for the board only
+    if its copper implements that netlist: every connection routed (drc.connected), no copper joining two nets (KiCad's DRC), the pads
+    on the schematic's nets (drc.parity or structure.board). Where a check shows the copper differs, simulated passes are withdrawn:
+    the design that was simulated is not the board. A failure stays: the schematic is part of the design. Returns (warnings, whether
+    nothing established that the copper implements the netlist)."""
+    sims = [rid for rid, r in results.items() if r.engine in SIMULATED and r.verdict in (Verdict.PASS, Verdict.FAIL, Verdict.INDETERMINATE)]
+    if "board" not in project.artifacts or not sims:
+        return [], False
+    kinds = {r.id: r.kind for r in project.intent.requirements}
+    differ, have = [], set()
+    for rid, kind in kinds.items():
+        r = results[rid]
+        if kind in ("drc.connected", "drc.parity", "structure.board", "drc.clean") and r.status is Status.COMPLETED:
+            have.add((kind, r.verdict))
+        if kind in ("drc.connected", "drc.parity", "structure.board") and r.verdict is Verdict.FAIL:
+            differ.append(f"{rid} failed: {r.reason}")
+    short = next((f for f in findings if f.engine == "kicad" and f.kind in SHORTS and f.severity != "info"), None)
+    if short is not None:
+        differ.append(f"KiCad's DRC: {short.message}")
+    if differ:
+        gap = Gap("model", f"the board's copper does not implement the simulated netlist ({differ[0][:300]})",
+                  "correct the board (or the schematic) so that its copper implements the netlist, and run again", "pass")
+        for rid in sims:
+            r = results[rid]
+            if r.verdict is Verdict.PASS:
+                r.verdict = Verdict.INDETERMINATE
+                r.reason = f"withdrawn: {gap.fact}; the pass is about the schematic's netlist, not the board. {r.reason}"
+                r.evaluation = contract.withdraw(r.evaluation, gap)
+        return [f"the board's copper does not implement the simulated netlist ({differ[0][:200]}); simulated passes were withdrawn"], False
+    proven = ("drc.connected", Verdict.PASS) in have and bool({("drc.parity", Verdict.PASS), ("structure.board", Verdict.PASS)} & have) and \
+        any(k == "drc.clean" for k, _ in have)
+    if proven:
+        return [], False
+    return ["nothing established that the board's copper implements the simulated netlist (drc.connected, drc.clean and drc.parity or structure.board "
+            "requirements do); simulated results are about the netlist"], True
 
 
 def _uncovered(project: Project, findings) -> list:
@@ -210,6 +252,9 @@ def run_project(project: Project, *, engines=None, only=None, timeout: float = 6
                 r.verdict, r.validity = Verdict.NOT_VERIFIED, Validity.STALE
                 r.reason = f"files changed while the run was in progress ({', '.join(changed)}). {r.reason}"
     lineage_warnings, unproven = _withdraw_stale(project, all_results, {x.engine: x.inputs for x in eng_out})
+    board_warnings, unrouted = _board_scope(project, all_results, findings)
+    lineage_warnings += board_warnings
+    unproven = [*unproven, *(["board"] if unrouted else [])]
     result = outcome(ordered)
     notes = [f"finding without a requirement that covers it: {f.message}" for f in _uncovered(project, findings)]
     if result == "pass" and (unproven or notes):
