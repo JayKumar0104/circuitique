@@ -1,0 +1,16 @@
+# Requirements for case 10_rc_step_window_ok, written from DESCRIPTION.md (not read from the netlist).
+circuitique_intent: 1
+title: RC low-pass, step response
+source: DESCRIPTION.md
+models:
+  "J*": {expect_symbol: "Connector_Generic:*", open: true}
+scenarios:
+  step:
+    ground: J1.2
+    sources:
+      VS: {kind: V, plus: J1.1, minus: J1.2, pulse: {initial: 0 V, pulsed: 1 V, delay: 4.9ms, rise: 100us, fall: 100us, width: 100ms}}
+    analysis: {type: tran, stop: 15ms, max_step: 10us}
+requirements:
+  - {id: T3, kind: sim.settling_time, scenario: step, at: J2.1, after: 4.9ms, until: 15ms, final: end, band: 1 %, max: 3 ms, text: "OUT settles to 1 % within 3 ms of the step"}
+  - {id: T6, kind: sim.settling_time, scenario: step, at: J2.1, after: 4.9ms, until: 15ms, final: end, band: 1 %, max: 6 ms, text: "OUT settles to 1 % within 6 ms of the step"}
+  - {id: V5, kind: sim.tran_value, scenario: step, at: J2.1, time: 9.9 ms, min: 0.985 V, max: 1.0 V, text: "5 ms after the step starts: 1 - 1.0517 e^-5 = 0.9929 V"}

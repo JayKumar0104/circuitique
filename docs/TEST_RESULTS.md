@@ -20,9 +20,19 @@ Run on 2026-11-30:
 | GitHub Actions (`ubuntu-latest`) | 3.10.22, 3.11.18, 3.12.16, 3.13.18 | 1095 passed, 1 skipped on each |
 | macOS (arm64) | 3.10.22, 3.11.18, 3.12.14, 3.13.9 | 1095 passed, 1 skipped on each |
 
-Those are the structural checker's results for v0.1. The tests of `verify` run in the same suite; how many pass depends on which optional tools are installed, so look at the run for the commit in question (`.github/workflows/verify.yml` runs them with and without ngspice, spicefault and KiCad). That workflow hasn't run on GitHub yet.
+Those are the structural checker's results for v0.1. The whole suite, with the tests of `verify`, on commit `1ae628e` (2026-12-01):
 
-The GitHub Actions figures are from [run 46554764478](https://github.com/JayKumar0104/circuitique/actions/runs/46554764478) (commit `a84ad62`), where each job also ran `check`, `mutate` and `hash` on the bundled example. The skipped test passes locally when enabled with KiCad 10.0.8.
+| Environment | Python | Tools | Result |
+|---|---|---|---|
+| macOS (arm64) | 3.10.22, 3.11.18, 3.12.14, 3.13.9, 3.14.7 | KiCad 10.0.8, ngspice 47, spicefault 0.6.0 | 3968 passed on each |
+| GitHub Actions, Ubuntu 24.04 (x86-64), [run 46829823625](https://github.com/JayKumar0104/circuitique/actions/runs/46829823625) | 3.12.16 | KiCad 10.0.8 (KiCad's Ubuntu packages), ngspice 47 built from source, spicefault | 3968 passed |
+| same run | 3.10 to 3.13 | ngspice and spicefault | 3808 passed, 160 skipped on each |
+| same run | 3.10 to 3.13 | ngspice | 3752 passed, 216 skipped on each |
+| same run | 3.10 to 3.13 | none | 3036 passed, 932 skipped on each |
+
+The skipped tests are those of tools that configuration doesn't install; the workflow checks that none is skipped for a tool it has. The same run installed the wheel on Ubuntu and macOS away from the checkout, ran `check`, `mutate` (233/233) and `hash` there, and on Ubuntu with KiCad ran both examples and the demonstration. The first runs on Linux found two product defects: the stability check called three stable circuits unstable on x86, and a distribution's version suffix (`10.0.8-10.0.8~ubuntu24.04.1`) made the netlist look unreproducible to `coverage`. The rest were in tests or CI: a stand-in crash that Ubuntu's crash reporter slowed beyond its time limit, a byte comparison that the same suffix broke, a test that looked for KiCad's libraries only where macOS keeps them, and KiCad processes of over 1 GB each that four test workers ran the runner out of memory with (the KiCad job now uses one).
+
+The v0.1 GitHub Actions figures in the first table are from [run 46554764478](https://github.com/JayKumar0104/circuitique/actions/runs/46554764478) (commit `a84ad62`), where each job also ran `check`, `mutate` and `hash` on the bundled example. The skipped test passes locally when enabled with KiCad 10.0.8.
 
 The `v0.1.0` tag predates a test fix. On GitHub Actions the tagged commit reports one failure, in a release-scanner test that didn't allow for the CI account's name.
 
@@ -50,26 +60,38 @@ Everything in this section was measured on one laptop (macOS, arm64) with KiCad 
 
 `benchmarks/` holds 101 cases built from five small designs: 39 design defects, 27 inconsistent artifacts, 9 infrastructure or evidence defects, 13 harmless changes, 5 clean designs and 8 defects that nothing here can see. The expected answers were frozen (SHA-256 of `expected.yaml` begins `c0e6c3ba`) after a harness check on three clean circuits and before any defect case was given to a tool. Afterwards, native KiCad was run on all cases, the routing of D11, D16 and D25 was rebuilt, and Circuitique was run on five cases (C04, D36 to D39) to test the harness. 34 cases are marked held out, but they are not independent of the tool's authors.
 
-"Original" is the first full run, which two later runs repeated with the same outcomes. "Revised" is the code after the acceptance review, with the corrected example requirements. Cells are detected / withheld (a pass was taken back) / silent.
+"Original" is the first full run, which two later runs repeated with the same outcomes. "Revised" is the code after the acceptance review, with the corrected example requirements. "Final" is a full rerun of all 101 cases on the code after the last correction pass (`ae4934d`, whose source the later commits leave unchanged). Cells are detected / withheld (a pass was taken back) / silent.
 
-| Kind of case | Cases | Original | Revised | Native KiCad |
-|---|---:|---|---|---|
-| design defect | 39 | 38 / 0 / 1 | 39 / 0 / 0 | 6 / 0 / 33 |
-| inconsistent artifact | 27 | 27 / 0 / 0 | 27 / 0 / 0 | 1 / 0 / 26 |
-| infrastructure or evidence defect | 9 | 5 / 3 / 1 | 5 / 4 / 0 | 0 / 1 / 7 of 8 |
-| harmless change, false alarms | 13 | 3 | 3 | 0 |
-| clean design, false alarms | 5 | 0 | 0 | 0 |
-| out of scope for every tool | 8 | 0 / 0 / 8 | 0 / 0 / 8 | 0 / 0 / 8 |
+| Kind of case | Cases | Original | Revised | Final | Native KiCad |
+|---|---:|---|---|---|---|
+| design defect | 39 | 38 / 0 / 1 | 39 / 0 / 0 | 39 / 0 / 0 | 6 / 0 / 33 |
+| inconsistent artifact | 27 | 27 / 0 / 0 | 27 / 0 / 0 | 27 / 0 / 0 | 1 / 0 / 26 |
+| infrastructure or evidence defect | 9 | 5 / 3 / 1 | 5 / 4 / 0 | 5 / 4 / 0 | 0 / 1 / 7 of 8 |
+| harmless change, false alarms | 13 | 3 | 3 | 3 | 0 |
+| clean design, false alarms | 5 | 0 | 0 | 0 | 0 |
+| out of scope for every tool | 8 | 0 / 0 / 8 | 0 / 0 / 8 | 0 / 0 / 8 | 0 / 0 / 8 |
 
 - **The two differences come from the requirements, not from better detection.** D10 (C2 rated 6.3 V, worst case 5.10 V, so 81 % against a limit of 80 %) was a missed defect: the rating was judged at the regulator model's 5.00 V. The ratings on that rail now use 78.4 %, which is 80 % at 5.10 V, as `DESCRIPTION.md` calculates. With the original lines the revised code still misses it. I03 (a sweep shortened from 5 V to 1 V) passed because E10 didn't state the range its text names; it now does, and a sweep requirement without a range can't pass any more.
 - **"Detected" means that something failed**, not that the violated requirement did. In 6 of the 39 design defects a requirement that the frozen answers call violated passed in the revised run, or no rating failed where one is violated: D05 and D06 violate E5, E6 or E7 only at a tolerance corner that the nominal scenarios don't cover, D32 and D33 are cuts and shorts in copper that a netlist simulation can't see, and D07 and D08 exceed power ratings only under conditions that the rating's scenario doesn't contain. Other checks caught all six. After the last correction pass only D07 and D08 remain: at the tolerance corners D05 now fails E5 and E6, and D06 fails E7, and D32 and D33 no longer claim simulated passes for a board whose copper differs. 7 of the 39 are noticed by the connectivity specification alone.
 - **False alarms:** Q03 and Q04 turn a resistor round, and the specification names its pins. Q08 renames R5 to R15 everywhere, which the specification and the BOM requirement both name, so a report is arguable.
-- **The last correction pass** changes no count in the table and no verdict on any control. Within cases, D23 now fails E5 and E6 at the corners, as its frozen answer says; D13's operating point, which its answer calls meaningless, is no longer a failure but no result; and D07 failed E8 at a corner, which its answer doesn't list: overshoot was measured against E8's stated final value, so the gain error of the corner (the output settles 21 mV above 2.2 V at gain 2.02) counted as overshoot. Since the review below, overshoot is measured beyond the value the signal settles at, and D07 passes E8 at 0 % again, as its answer says (rerun on D05 to D08, D13, D23, D32, D33 and the 18 controls, with no other change).
+- **The last correction pass** changes no count in the table and no verdict on any control; 8 cases change within. D05, D06 and D23 now fail E5, E6 or E7 at a tolerance corner, as their frozen answers say. In D32, D33, D34 and A18 the board's copper is shown not to implement the simulated netlist, so the simulated passes are withdrawn. D13's operating point, which its answer calls meaningless, is no result instead of a failure. A requirement the frozen answers call violated still passes in D07 and D08 (power ratings under conditions no scenario states), and in A01, A05, I02 and X06, where the netlist that was simulated is in fact right and the fault lies in a BOM, a widened limit or a part number.
 - **E7** was changed during development from a fixed final value of 2.2 V to `final: end`. With 1 % resistors the true final value moves by up to 22 mV, more than the 20 mV band, so half of the tolerance corners never settle, although E4 allows that gain. The description calculates against the final value (at most 523 us at the corners; limit 600 us). The original is in the history.
 
 ### Held-out set by another author
 
 Twelve cases were written by a different AI system that had the documentation and the examples but neither the source nor any earlier result; the answers were frozen before anything was run. On the code before the acceptance review, 1 of 12 was a serious error (a shortened sweep passed). On the revised code none is, but one of the two harmless controls is no longer decided with its original requirement file, because that states no usable supply range; with the range added it passes. After the last correction pass none is either, but two defects that failed are now indeterminate, still not passed: in 03 the regulator's stated range includes 0 V (with the example's range the overstressed capacitor fails again), and in 08 only the model's own leakage network holds the amplifier's input, which by the case's own notes leaves the real circuit without an operating point.
+
+### Known-answer circuits
+
+`benchmarks/known_answers/` holds 29 small projects with 57 requirements, written for the last correction pass by an author who had the documentation and examples but not the source and never ran Circuitique. Every expected outcome was derived in closed form and frozen before the first run. `score.py` counts a verdict as ok when the row accepts it, serious when a pass is wrong (or a fail where a pass is right), and useless when a right pass comes out as no result.
+
+| Code | ok | serious | useless |
+|---|---:|---:|---:|
+| before the last correction pass (`b2efcc0`) | 55 | 1 | 1 |
+| after it, before the review's corrections | 49 | 1 | 7 |
+| final (`1ae628e`) | 50 | 0 | 7 |
+
+The serious row before was an amplifier drawn with numbered pins only and no supply range, which passed; the one after was a nominal requirement failed at a tolerance corner although its project judges tolerances by a violation rate. Of the 50 final rows that are ok, 19 are passes, 13 failures and 18 results withheld where the project doesn't establish what a verdict needs. Of the 7 useless rows, five are the integrator cases 23 and 24, which expect a pass: an integrator without DC feedback rests wherever a real part's offset puts it, so the tool gives no verdict, and the independent review and I think that's right. Case 07 ships a regulator model with a port named `gnd`, which ngspice reads as its global ground, so the tool refuses it (so does case 25, where no verdict is acceptable; the reviewer confirmed both come out right with the port renamed). Case 20 states a supply range for a numbers-only symbol but not the roles of its other pins, so it stays undecided until they are stated.
 
 ### Coverage campaigns
 

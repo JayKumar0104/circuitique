@@ -1,0 +1,16 @@
+* OPAMP_NR: generic op-amp, behavioural, without supply limits. Written for these test cases; NOT a vendor model.
+* Ports: inp = non-inverting input, inn = inverting input, vp = positive supply, vn = negative supply, out = output.
+* DC gain 100 000, one pole at 10 Hz (gain-bandwidth 1 MHz), 50 ohm output resistance, 100 uA supply current at 5 V.
+* The output is referred to vn and is NOT limited by vp: the positive supply only draws the supply current.
+* Not modelled: output swing limits, offset, bias current, slew rate, noise.
+.subckt OPAMP_NR inp inn vp vn out
+rin inp inn 10meg
+rcp inp vn 1g
+rcn inn vn 1g
+rq vp vn 50k
+g1 vn n1 inp inn 1m
+r1 n1 vn 100meg
+c1 n1 vn 159.155p
+eo n2 vn n1 vn 1
+ro n2 out 50
+.ends

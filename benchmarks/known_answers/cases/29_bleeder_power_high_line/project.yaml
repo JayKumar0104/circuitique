@@ -1,0 +1,6 @@
+# The actual design files. What they are checked against is in requirements.yaml.
+circuitique_project: 1
+name: 29_bleeder_power_high_line
+intent: requirements.yaml
+artifacts:
+  netlist: input_bleeder.net

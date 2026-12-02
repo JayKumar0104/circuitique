@@ -1,0 +1,37 @@
+# Requirements for case 23_integrator_zero_input, written from DESCRIPTION.md (not read from the netlist).
+circuitique_intent: 1
+title: ideal inverting integrator
+source: DESCRIPTION.md
+models:
+  U1:
+    expect_value: IDEAL_OPAMP
+    expect_footprint: Package_TO_SOT_SMD:SOT-23-5
+    include: models/opamp_ideal.lib
+    subckt: OPAMP_IDEAL
+    pins: ["3", "4", "2", "5", "1"]       # inp, inn, vp, vn, out (pin 1 out, 2 V+, 3 +, 4 -, 5 V-)
+    source: generic behavioural model written for this test case, not a vendor model
+    fidelity: gain 1e6, single pole 10 MHz, output to 1 mV of the rails, no offset or bias current
+    valid_range:
+      voltage: [{between: ["2", "5"], min: 2 V, max: 36 V}]
+  "J*": {expect_symbol: "Connector_Generic:*", open: true}
+scenarios:
+  hold_op:
+    ground: J1.2
+    sources:
+      VP: {kind: V, plus: J1.1, minus: J1.2, dc: 2.5 V}
+      VN: {kind: V, plus: J1.3, minus: J1.2, dc: -2.5 V}
+      VIN: {kind: V, plus: J2.1, minus: J2.2, dc: 0 V}
+    loads: {RLOAD: {kind: R, a: J3.1, b: J3.2, value: 100k}}
+    analysis: {type: op}
+  hold:
+    ground: J1.2
+    sources:
+      VP: {kind: V, plus: J1.1, minus: J1.2, dc: 2.5 V}
+      VN: {kind: V, plus: J1.3, minus: J1.2, dc: -2.5 V}
+      VIN: {kind: V, plus: J2.1, minus: J2.2, dc: 0 V}
+    loads: {RLOAD: {kind: R, a: J3.1, b: J3.2, value: 100k}}
+    analysis: {type: tran, stop: 10ms, max_step: 10us}
+requirements:
+  - {id: H0, kind: sim.voltage, scenario: hold_op, at: J3.1, min: -0.01 V, max: 0.01 V, text: "input at 0 V: the ideal integrator's output is 0 V"}
+  - {id: H5, kind: sim.tran_value, scenario: hold, at: J3.1, time: 5 ms, min: -0.01 V, max: 0.01 V, text: "input at 0 V: the output is still 0 V after 5 ms"}
+  - {id: H10, kind: sim.tran_value, scenario: hold, at: J3.1, time: 10 ms, min: -0.01 V, max: 0.01 V, text: "input at 0 V: the output is still 0 V after 10 ms"}

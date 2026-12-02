@@ -1,0 +1,26 @@
+# Requirements for case 29_bleeder_power_high_line, written from DESCRIPTION.md (not read from the netlist).
+circuitique_intent: 1
+title: input bleeder resistor power
+source: DESCRIPTION.md
+models:
+  "J*": {expect_symbol: "Connector_Generic:*", open: true}
+scenarios:
+  nominal:
+    ground: J1.2
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 12 V}
+    analysis: {type: op}
+  high_line:
+    ground: J1.2
+    sources:
+      VIN: {kind: V, plus: J1.1, minus: J1.2, dc: 13.2 V}
+    analysis: {type: op}
+components:
+  R1:
+    expect_footprint: Resistor_SMD:R_0603_1608Metric
+    source: DESCRIPTION.md (0603 thick-film resistor, 0.1 W; design rule at most 50 %)
+    power: {absolute_maximum: 100 mW, derating: 50 %}
+requirements:
+  - {id: PW1, kind: rating.power, scenario: nominal, part: R1, basis: derated, text: "R1 at most 50 % of its rating at the nominal 12 V input"}
+  - {id: PW2, kind: rating.power, scenario: high_line, part: R1, basis: derated, text: "R1 at most 50 % of its rating at the highest stated input, 13.2 V"}
+  - {id: PW3, kind: rating.power, scenario: high_line, part: R1, basis: absolute_maximum, text: "R1 within its absolute maximum rating at 13.2 V input"}
