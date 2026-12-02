@@ -70,6 +70,8 @@ class Element:
     ports: list = field(default_factory=list)    # model: the actual pin of each port, in node order ('open' for an open port)
     port_names: list = field(default_factory=list)   # subcircuit: the model's own name of each port, in node order
     units: list = field(default_factory=list)        # subcircuit: the calls inside it that each port reaches (models.ModelFile.units)
+    firm: list = field(default_factory=list)         # subcircuit: label of each port; ports with the same label are joined inside through
+                                                     # at most models.FIRM_OHM per step and no junction ('0': to ground)
 
 
 @dataclass
@@ -111,6 +113,8 @@ class Deck:
     roles: dict = field(default_factory=dict)          # ref -> {pin: role} stated in the binding
     unroled: list = field(default_factory=list)        # (ref, pins, how to state them): parts whose pin roles nothing establishes
     open_loop: list = field(default_factory=list)      # (ref, input pins, output pins) of amplifiers whose outputs reach no input of their own at DC
+    actions: dict = field(default_factory=dict)        # ref -> what its binding in the intent file does: open, short, primitive or include
+    no_dc: list = field(default_factory=list)          # diagnosis of each group of nodes without a DC path to ground (see _diagnose)
 
     @property
     def simulatable(self) -> bool:
@@ -451,6 +455,8 @@ def stated_value(kind: str, text) -> float | None:
 
 
 _LABEL_LIBS = re.compile(r"(Connector|Mechanical|Jumper)")      # their Value is a label
+_CONNECTOR_LIBS = re.compile(r"(Connector|Mechanical)")         # what is attached to them is the scenario's to say
+_CONDUCTING = re.compile(r"(?i)(?:R|L|Fuse|Polyfuse|FerriteBead|Thermistor|NetTie)(?:_|\Z)")      # Device symbols of parts that conduct at DC
 _POLARISED = re.compile(r"(?i)(?:.*[^A-Z])?(?<!un)(?<!non)polari[sz]ed(?![a-z])|CP\d*(?:_Small|_US)?\Z")
 
 
@@ -552,7 +558,7 @@ def build_deck(design, project, scenario, overrides: dict | None = None, *, dnp=
         except AnchorError as e:
             d.unsupported.append(f"initial condition: {e}")
     if d.simulatable:
-        _check_topology(d, file_of)
+        _check_topology(d, design)
     if d.simulatable:
         _check_fed(d, design)
         _outputs(d, design)
@@ -610,6 +616,19 @@ class _Unbound(Exception):
     pass
 
 
+def _value_says_nothing(b, part) -> bool:
+    """Whether a binding that names the part by its symbol or footprint only (an open, a short or a primitive) leaves nothing of the
+    part unchecked. A binding must not replace a stated value, and a change of the part must unbind it; so the part's value has
+    to say nothing that the symbol does not. That holds for the label of a connector, mechanical part or jumper (unless it is a
+    quantity), and, for an open binding named by its symbol, for an empty value or one that is the symbol's own name (KiCad's
+    default value): any other value fails the test again, so a changed value still makes the binding not apply."""
+    if normalise_quantity(part.value or "") is not None:
+        return False
+    if _LABEL_LIBS.match(part.lib or ""):
+        return True
+    return b.action == "open" and "expect_symbol" in b.expect and (part.value or "").strip() in ("", (part.libpart or "").strip())
+
+
 def _number_nodes(d: Deck, design) -> None:
     members: dict = {}
     for key, raw in design.pins.items():
@@ -646,11 +665,14 @@ def _add_part(d, design, project, ref, overrides, probed, name, file_of, defined
     b = parse_binding(*hit)
     bad = identity_problems(b.expect, part)
     if bad:
-        raise _Unbound(f"model binding {b.key} was written for a different part: {'; '.join(bad)}")
-    if b.action != "include" and not any(k in b.expect for k in ("expect_value", "expect_field")) and \
-            not (_LABEL_LIBS.match(part.lib or "") and normalise_quantity(part.value or "") is None):
-        raise _Unbound(f"model binding {b.key} ({b.action}) names the part by footprint or symbol only, and the part carries the value "
-                       f"{short_repr(part.value)}: expect_value or expect_field is needed")
+        raise _Unbound(f"model binding {b.key} was written for a different part: {'; '.join(bad)}; correct the binding or the design")
+    if b.action != "include" and not any(k in b.expect for k in ("expect_value", "expect_field")) and not _value_says_nothing(b, part):
+        named = " and ".join(k[7:] for k in ("expect_footprint", "expect_symbol") if k in b.expect)
+        raise _Unbound(f"model binding {b.key} ({b.action}) names the part by its {named} only, and its value {short_repr(part.value)} may say what the part "
+                       "is, or be a value the binding would replace: add expect_value (the value the binding was written for) or expect_field (for "
+                       "example the MPN)" + ("; expect_symbol alone does for an open binding only where the value says nothing beyond the symbol (the "
+                                             "label of a connector, test point, jumper or mechanical part, or the symbol's own name)" if b.action == "open" else ""))
+    d.actions[ref] = b.action
     have = _pins_of(design, ref)
     connected = {p for r, p in design.pins if r == ref and d.raw[(r, p)] not in d.isolated}
     d.parts.append(ref)
@@ -746,7 +768,7 @@ def _add_part(d, design, project, ref, overrides, probed, name, file_of, defined
     d.roles[ref] = dict(b.roles)
     d.elements.append(Element(nm, letter, nodes, f"{nm} {' '.join(nodes)} {target}{tail}", ref, groups=ports, held=held,
                               inner=f.computed(b.subckt, nm) if b.subckt else [], ports=list(b.pins), port_names=list(sub.ports) if b.subckt else [],
-                              units=f.units(b.subckt) if b.subckt else []))
+                              units=f.units(b.subckt) if b.subckt else [], firm=f.port_groups(b.subckt, firm=True) if b.subckt else []))
     d.terminals[ref] = sorted(set(named))
     d.models[ref] = f"{target} from {rel} (sha256 {sha[:12]})"
     if automatic(design, ref)[0] is not None:
@@ -890,23 +912,26 @@ def _check_sources(d: Deck) -> None:
         d.caveats.append("no source changes during this transient" + ("" if d.scenario.initial else ": it only shows the operating point"))
 
 
-def _check_topology(d: Deck, file_of) -> None:
+def _root(t: dict, x: str) -> str:
+    t.setdefault(x, x)
+    while t[x] != x:
+        t[x] = t[t[x]]
+        x = t[x]
+    return x
+
+
+def _join(t: dict, a: str, b: str) -> bool:
+    ra, rb = _root(t, a), _root(t, b)
+    t[ra] = rb
+    return ra != rb
+
+
+def _check_topology(d: Deck, design) -> None:
     """Conditions ngspice answers with plausible numbers or with an unexplained failure: voltage sources in a loop, and
-    nodes without a DC path to ground."""
+    nodes without a DC path to ground (each group of them diagnosed, see ``_diagnose``)."""
     loop: dict = {}
     path: dict = {}
-
-    def root(t, x):
-        t.setdefault(x, x)
-        while t[x] != x:
-            t[x] = t[t[x]]
-            x = t[x]
-        return x
-
-    def join(t, a, b):
-        ra, rb = root(t, a), root(t, b)
-        t[ra] = rb
-        return ra != rb
+    root, join = _root, _join
 
     for e in d.elements:
         for n in e.nodes:
@@ -931,13 +956,310 @@ def _check_topology(d: Deck, file_of) -> None:
                 join(path, e.nodes[0], e.nodes[3])
     g = root(path, "0")
     if not any("0" in e.nodes for e in d.elements):
-        d.blocked.append(("sim.floating", "nothing in the simulated circuit is connected to the ground net", [d.scenario.ground]))
+        d.no_dc = [_ground_diagnosis(d, design)]
+        d.blocked.append(("sim.floating", d.no_dc[0]["summary"], [d.scenario.ground]))
         return
     floating = [n for n in d.circuit_nodes() if root(path, n) != g]
     if floating:
         names = sorted({_label(d, n) for n in floating})
-        d.blocked.append(("sim.floating", f"no DC path to ground from {', '.join(names[:6])}" + (" and others" if len(names) > 6 else "")
-                          + ": the operating point is undefined", names))
+        groups: dict = {}
+        for n in floating:
+            groups.setdefault(root(path, n), set()).add(n)
+        d.no_dc = sorted((_diagnose(d, design, nodes) for nodes in groups.values()), key=lambda x: [_natural(t) for t in x["nets"] or ["~"]])
+        said = [x["summary"] for x in d.no_dc]
+        d.blocked.append(("sim.floating", "; ".join(said[:3]) + (f"; and {len(said) - 3} more groups of nets without a DC path to ground" if len(said) > 3 else ""),
+                          names))
+
+
+# ---- why a group of nodes has no DC path to ground (see _diagnose), and which nodes are held only through junctions (see held_weakly)
+
+_KIND = {"C": "capacitor", "R": "resistor", "L": "inductor", "D": "diode", "Q": "transistor", "M": "MOSFET", "J": "JFET", "S": "switch",
+         "V": "voltage source", "I": "current source"}
+_ROLE_WORD = {"drive": "output", "input": "input", "biased": "biased input", "passive": "passive", "nc": "not connected", "feed": "supply",
+              "return": "ground", "power": "supply"}
+# element letter -> the pairs of its node positions that a DC path joins (as in _check_topology)
+_DC_PAIRS = {"D": lambda e: [(0, 1)], "Q": lambda e: [(0, 1), (0, 2)], "J": lambda e: [(0, 1), (0, 2)],
+             "M": lambda e: [(0, 2)] + ([(0, 3)] if len(e.nodes) > 3 else [])}
+# causes that make the class of a group 'model', in the order its remedy is chosen: something that conducts at DC is not represented
+_MODEL_CAUSES = ("conducts", "model_path", "port_open")
+
+
+def _natural(s: str) -> list:
+    return [(0, int(x), "") if x.isdigit() else (1, 0, x) for x in re.split(r"(\d+)", s) if x]
+
+
+def _target(d: Deck, ref: str) -> str:
+    return d.models.get(ref, "").split(" from ")[0] or "?"
+
+
+def _open_kind(part) -> str:
+    """What an open binding of a part means for a DC path: 'connector' (what is attached to it is the scenario's to say), 'conducts'
+    (a part that conducts at DC: a resistor, inductor, fuse, ferrite bead, thermistor, net tie or bridged jumper) or 'unsimulated'."""
+    lib, sym = (part.lib or "", part.libpart or "") if part is not None else ("", "")
+    if (lib == "Device" and _CONDUCTING.match(sym)) or re.search(r"(?i)bridged|nettie", sym):
+        return "conducts"
+    if _CONNECTOR_LIBS.match(lib) or re.search(r"(?i)test_?point", sym):
+        return "connector"
+    return "unsimulated"
+
+
+def _index(e: Element, pin: str, here: set) -> int:
+    """Position of a pin of the part among the nodes of its element."""
+    if e.ports and pin in e.ports:
+        return e.ports.index(pin)
+    if not e.ports and pin in ("1", "2") and len(e.nodes) == 2:
+        return int(pin) - 1
+    return next(k for k, n in enumerate(e.nodes) if n in here)
+
+
+def _reach(e: Element, i: int) -> set:
+    """Positions of the element's nodes that a DC path through it joins to position i, i included."""
+    if e.letter in ("R", "L", "V", "S"):
+        return {0, 1} if i in (0, 1) else {i}
+    pairs = _DC_PAIRS[e.letter](e) if e.letter in _DC_PAIRS else []
+    seen, todo = {i}, [i]
+    while todo:
+        k = todo.pop()
+        for a, b in pairs:
+            for x, y in ((a, b), (b, a)):
+                if x == k and y not in seen:
+                    seen.add(y)
+                    todo.append(y)
+    return seen
+
+
+def _port_name(e: Element, i: int) -> str:
+    """REF.PIN of position i of a model, or the port where the binding leaves it open."""
+    if i < len(e.ports) and e.ports[i] != OPEN:
+        return f"{e.ref}.{e.ports[i]}"
+    return f"{e.ref} port {i + 1}"
+
+
+def _pin_cause(d: Deck, design, ref: str, pin: str, inner: dict) -> dict:
+    """One design pin attached to a group of nodes without a DC path: what it is, its role where something establishes it, why it
+    gives no DC path, a few words for the summary ('brief') and the cause that decides the class (see _diagnose)."""
+    part = design.parts.get(ref)
+    sym = f"{part.lib or ''}:{part.libpart or ''}" if part is not None else "?"
+    node = d.pins[(ref, pin)]
+    here = {node} | {s for s, o in inner.items() if o == node}
+    row: dict = {"pin": f"{ref}.{pin}"}
+
+    def done(kind, why, cause, brief, role=""):
+        row.update(kind=kind, **({"role": role} if role else {}), why=why, brief=brief, cause=cause)
+        return row
+
+    if ref in d.dnp:
+        return done(f"{sym}, not fitted", "the netlist marks the part do-not-populate, so it is left out", "dnp", "not fitted")
+    if d.actions.get(ref) == "open":
+        what = _open_kind(part)
+        if what == "connector":
+            return done(f"{sym}, connector", "nothing is attached to it in this scenario: its binding leaves the connector out (open: true), and the "
+                        "scenario states no source or load at this pin", what, "connector bound open, nothing attached in this scenario")
+        return done(f"{sym}, bound open", "it is not simulated (open: true)" + (", although such a part conducts at DC" if what == "conducts" else
+                                                                                     ", so whatever it conducts at this pin is not represented"),
+                    what, f"{sym} bound open, not simulated")
+    own = [e for e in d.elements if not e.external and e.ref == ref and set(e.nodes) & here]
+    if not own:
+        return done(sym, "nothing of the part is simulated at this pin" + (" (its binding shorts other pins only)" if d.actions.get(ref) == "short" else ""),
+                    "unsimulated", "not simulated at this pin")
+    e = own[0]
+    kind = f"model {_target(d, ref)}" if e.letter == "X" else "short (stated in the intent file)" if d.actions.get(ref) == "short" else \
+        _KIND.get(e.letter, e.letter)
+    if d.raw.get((ref, pin)) in d.isolated:
+        return done(kind, "it is connected to nothing else in the netlist", "alone", f"{kind}, connected to nothing else")
+    i = _index(e, pin, here)
+    if e.letter == "C":
+        return done(kind, "a capacitor passes no DC", "capacitor", kind)
+    if e.letter == "M" and i == 1:
+        return done(kind, "the gate of a MOSFET passes no DC", "gate", "MOSFET gate")
+    if e.letter != "X":
+        to = sorted({_label(d, inner.get(e.nodes[k], e.nodes[k])) for k in _reach(e, i)} - {_label(d, node)}, key=_natural)
+        return done(kind, f"it leads only to {', '.join(to)}, which has no DC path to ground either" if to else "all its pins are on this net", "inside",
+                    f"{kind} to {', '.join(to)}" if to else kind)
+    role, how = _role(d, design, ref, pin)
+    word = _ROLE_WORD.get(role, "") if how not in ("", "name") else ""
+    target = _target(d, ref)
+    mates = [j for j, x in enumerate(e.groups) if x == e.groups[i] and j != i]
+    if mates:
+        to = sorted({_port_name(e, j) for j in mates}, key=_natural)
+        return done(kind, f"inside model {target} it leads only to {', '.join(to)}, which has no DC path to ground either", "inside",
+                    f"{kind}, to {', '.join(to)} inside the model", word)
+    port = e.port_names[i] if e.port_names else str(i + 1)
+    why = f"model {target} has no DC path from this pin (port {port}) to another pin or to ground"
+    if word in ("input", "not connected"):
+        return done(kind, why + ("; the input of a real part takes no more than bias and leakage currents" if word == "input" else
+                                 "; a pin that is not connected inside the part takes no current"), "input", f"{kind}, {word} pin without a DC path in the model", word)
+    return done(kind, why + (f"; the real part conducts at its {word} pin" if word else "; nothing establishes what the pin is (its role)"), "model_path",
+                f"{kind}, " + (f"{word} pin" if word else "pin of unknown role") + " without a DC path in the model", word)
+
+
+def _public(row: dict) -> dict:
+    return {k: v for k, v in row.items() if k not in ("brief", "cause")}
+
+
+def _diagnose(d: Deck, design, nodes: set) -> dict:
+    """Why a group of nodes has no DC path to ground, as plain data: its nets, every design pin attached to them (REF.PIN, what it is,
+    its role where known, why it gives no DC path), the scenario's sources and loads and the model ports attached ('other'), the
+    missing fact, a remedy and a YAML template whose values are placeholders for the engineer, never values of the design. The
+    class says where the missing fact belongs:
+
+    - 'model': a part that conducts at DC is attached but not represented (a resistor-like part bound open, a model without the DC
+      path the part has at that pin, a model port the binding leaves open), or a part bound open that is not a connector;
+    - 'scenario': otherwise, a connector bound open is attached, so what holds the net is the scenario's to say, as a load;
+    - 'design': every attached part is simulated (or not fitted) and the netlist itself gives the group no resistor, inductor or
+      source path, only capacitors, high-impedance inputs and the like.
+
+    It says what the netlist and the models do and do not establish, never that a net of the board floats."""
+    inner = {e.nodes[1]: e.nodes[0] for e in d.ammeters.values()}
+    nets = sorted({d.labels[n] for n in nodes if n[0] in "np" and n in d.labels}, key=_natural)
+    pins = sorted(((r, p) for (r, p), n in d.pins.items() if n in nodes), key=lambda x: (_natural(x[0]), _natural(x[1])))
+    rows = [_pin_cause(d, design, r, p, inner) for r, p in pins]
+    other = []
+    for e in d.elements:
+        if e.external and set(e.nodes) & nodes:
+            what, kind = f"{'source' if e.ref in d.sources else 'load'} {e.ref}", f"{_KIND.get(e.letter, e.letter)} of the scenario"
+            if e.letter in ("I", "C"):
+                why = "a current source sets a current, not a voltage" if e.letter == "I" else "a capacitor passes no DC"
+                other.append({"element": what, "kind": kind, "why": why, "brief": kind, "cause": "current" if e.letter == "I" else "capacitor"})
+            else:
+                to = sorted({_label(d, n) for n in e.nodes} - set(nets), key=_natural)
+                other.append({"element": what, "kind": kind, "why": "it leads only to nets of this group" + (f" ({', '.join(to)})" if to else ""),
+                              "brief": kind, "cause": "inside"})
+        elif e.letter == "X" and not e.external:
+            for i, (n, p) in enumerate(zip(e.nodes, e.ports)):
+                if p == OPEN and n in nodes:
+                    port = e.port_names[i] if e.port_names else str(i + 1)
+                    mates = [j for j, x in enumerate(e.groups) if x == e.groups[i] and j != i]
+                    other.append({"element": f"{e.ref} port {i + 1} ({port})", "kind": f"model {_target(d, e.ref)}",
+                                  "why": "the binding leaves this port of the model open, and the model joins it to "
+                                         + (f"{', '.join(_port_name(e, j) for j in mates)} only" if mates else "no other port and not to ground"),
+                                  "brief": "model port left open", "cause": "inside" if mates else "port_open"})
+    causes = [x["cause"] for x in [*rows, *other]]
+    cls = "model" if any(c in _MODEL_CAUSES for c in causes) else "scenario" if "connector" in causes else "model" if "unsimulated" in causes else "design"
+    where = ", ".join(nets) or ", ".join(x["element"] for x in other) or "?"
+    listed = [f"{x.get('pin') or x['element']} ({x['brief']})" for x in [*rows, *other]]
+    attached = "; ".join(listed[:6]) + (f"; and {len(listed) - 6} more" if len(listed) > 6 else "")
+    sc = d.scenario.name
+    if cls == "scenario":
+        loose = [x["pin"] for x in rows if x["cause"] == "connector"]
+        name = re.sub(r"\W", "_", loose[0])
+        name = name if name not in {ld.name for ld in d.scenario.loads} else name + "_load"
+        out = {"missing": f"what holds {' or '.join(loose)} in scenario {sc}: the binding leaves the connector open, and the scenario attaches nothing there",
+               "remedy": f"state what is connected at {loose[0]} in scenario {sc} as a load (or a source); the scenario's ground is {d.scenario.ground}"
+                         + (f"; one load at any of {', '.join(loose)} gives {where} a DC path" if len(loose) > 1 else ""),
+               "template": f'loads: {{{name}: {{kind: R, a: {loose[0]}, b: "<ENGINEER: the pin it returns to>", '
+                           f'value: "<ENGINEER: resistance at {loose[0]} in this scenario>"}}}}'}
+        summary = f"the scenario leaves {where} with no DC path to ground: {attached}. State a load at {' or '.join(loose)}"
+    elif cls == "model":
+        out = _model_remedy(d, design, [*rows, *other])
+        summary = f"the model bindings leave {where} with no DC path to ground: {attached}. {out['remedy'][:1].upper()}{out['remedy'][1:]}"
+    else:
+        out = {"missing": f"a resistor, inductor or source path from {where} to ground: the netlist has none",
+               "remedy": "nothing in the intent file can supply it. If the design is meant to have one (a bias or bleed resistor), the netlist lacks it; if the "
+                         "circuit relies on leakage or bias currents there, its DC level cannot be simulated with these models",
+               "template": ""}
+        summary = (f"the netlist has no resistor, inductor or source path from {where} to ground, so the simulated circuit has no DC path there either: "
+                   f"{attached}. Its DC level then depends on leakage and bias currents that the models do not represent")
+    return {"kind": "no_dc_path", "class": cls, "nets": nets, "pins": [_public(x) for x in rows], "other": [_public(x) for x in other], **out,
+            "summary": summary}
+
+
+def _model_remedy(d: Deck, design, rows: list) -> dict:
+    """Missing fact, remedy and template of a group of class 'model', for its first cause in the order of _MODEL_CAUSES, then 'unsimulated'."""
+    first = next(x for c in (*_MODEL_CAUSES, "unsimulated") for x in rows if x["cause"] == c)
+    if first["cause"] == "port_open":
+        ref = first["element"].split(" ")[0]
+        return {"missing": f"what {first['element']} of model {_target(d, ref)} is connected to: the binding of {ref} leaves the port open",
+                "remedy": f"bind the port to the pin of {ref} it stands for, or use a model that does not need it",
+                "template": f'models: {{{ref}: {{pins: "<ENGINEER: the pin of each port, in port order>"}}}}'}
+    ref, pin = first["pin"].rsplit(".", 1)
+    if first["cause"] == "conducts":
+        stock = automatic(design, ref)[0]
+        if stock is not None:
+            return {"missing": f"what {ref} conducts at DC: it is bound open (open: true), so it is not simulated",
+                    "remedy": f"remove the open binding of {ref}: a stock {_KIND[stock]} is simulated with its value from the netlist",
+                    "template": ""}
+        return {"missing": f"what {ref} conducts at DC: it is bound open (open: true), so it is not simulated",
+                "remedy": f"bind {ref} as what it is, for example as a resistor with the value from its data sheet",
+                "template": f'models: {{{ref}: {{expect_value: "<ENGINEER: the value the binding is written for>", primitive: {{kind: R, value: '
+                            f'"<ENGINEER: its resistance>"}}, source: "<ENGINEER: where that comes from>"}}}}'}
+    if first["cause"] == "model_path":
+        role = first.get("role", "")
+        return {"missing": f"the DC path of {ref} at pin {pin}" + (f" ({role})" if role else ", and what the pin is (its role)")
+                           + f": model {_target(d, ref)} has none there",
+                "remedy": f"bind a model of {ref} that has the DC path the part has at pin {pin}" + ("" if role else ", and state the pin's role (roles)"),
+                "template": f'models: {{{ref}: {{include: "<ENGINEER: model file>", subckt: "<ENGINEER: a subcircuit with a DC path at pin {pin}>", '
+                            'pins: "<ENGINEER: the pin of each port, in port order>"'
+                            + ("" if role else f', roles: {{"{pin}": "<ENGINEER: the role from the data sheet>"}}') + "}}"}
+    return {"missing": f"what {ref} conducts at pin {pin}: it is not simulated",
+            "remedy": f"bind a model of {ref}, or, if nothing of it conducts there and something else holds the net in this scenario, state that as a load",
+            "template": f'models: {{{ref}: {{expect_value: "<ENGINEER: the value the model is written for>", include: "<ENGINEER: model file>", '
+                        'subckt: "<ENGINEER: subcircuit>", pins: "<ENGINEER: the pin of each port, in port order>", '
+                        'source: "<ENGINEER: where the model comes from>"}}'}
+
+
+def _ground_diagnosis(d: Deck, design) -> dict:
+    """Nothing simulated touches the ground net: the scenario's ground anchor is on a net the simulated circuit does not use."""
+    inner = {e.nodes[1]: e.nodes[0] for e in d.ammeters.values()}
+    pins = sorted(((r, p) for (r, p), n in d.pins.items() if n == "0"), key=lambda x: (_natural(x[0]), _natural(x[1])))
+    rows = [_pin_cause(d, design, r, p, inner) for r, p in pins]
+    net = d.labels.get("0", "0")
+    listed = "; ".join(f"{x['pin']} ({x['brief']})" for x in rows[:6]) + (f"; and {len(rows) - 6} more" if len(rows) > 6 else "")
+    return {"kind": "no_dc_path", "class": "scenario", "nets": [net], "pins": [_public(x) for x in rows], "other": [],
+            "missing": "a ground anchor on a net that the simulated circuit uses",
+            "remedy": f"anchor the ground of scenario {d.scenario.name} at a pin of the circuit's reference net",
+            "template": 'ground: "<ENGINEER: REF.PIN on the reference net>"',
+            "summary": f"nothing in the simulated circuit is connected to the ground net ({d.scenario.ground}, net {net}" + (f": {listed}" if listed else "")
+                       + f"). Anchor the ground of scenario {d.scenario.name} at a pin of the circuit's reference net"}
+
+
+def held_weakly(d: Deck) -> list:
+    """Groups of nodes that a DC path joins to ground only through junctions (D, Q, J, M) or through model ports that the model itself
+    does not hold through a low resistance (``Element.firm``), never through a resistor, inductor or source of the deck or a model's
+    output: one {'nodes', 'nets', 'held_by'} per group, 'held_by' listing what joins it to the rest ({'pin', 'kind', 'via'}). The
+    DC level of such a node is set by the currents of those junctions and model paths alone; where they all block, that is their
+    leakage, which a simulation represents only roughly and to which ngspice adds a conductance of its own across every junction
+    (gmin). Works on any deck, also one with a fault inserted."""
+    strong: dict = {}
+    full: dict = {}
+    for e in d.elements:
+        for n in e.nodes:
+            _root(strong, n)
+            _root(full, n)
+        if e.letter in ("R", "L", "V", "S"):
+            _join(strong, e.nodes[0], e.nodes[1])
+            _join(full, e.nodes[0], e.nodes[1])
+        elif e.letter == "X":
+            for labels, t in ((e.firm or e.groups, strong), (e.groups, full)):
+                first: dict = {"0": "0"}
+                for n, label in zip(e.nodes, labels):
+                    _join(t, n, first.setdefault(label, n))
+        elif e.letter in _DC_PAIRS:
+            for a, b in _DC_PAIRS[e.letter](e):
+                _join(full, e.nodes[a], e.nodes[b])
+    if "0" not in full:
+        return []
+    weak: dict = {}
+    for n in d.circuit_nodes():
+        if _root(full, n) == _root(full, "0") and _root(strong, n) != _root(strong, "0"):
+            weak.setdefault(_root(strong, n), set()).add(n)
+    out = []
+    for nodes in weak.values():
+        held = []
+        for e in d.elements:
+            if e.letter in _DC_PAIRS:
+                for a, b in _DC_PAIRS[e.letter](e):
+                    for i, j in ((a, b), (b, a)):
+                        if e.nodes[i] in nodes and e.nodes[j] not in nodes:
+                            held.append({"pin": _port_name(e, i), "kind": _KIND[e.letter], "via": "junction"})
+            elif e.letter == "X" and len(e.groups) == len(e.nodes):
+                for i, n in enumerate(e.nodes):
+                    if n in nodes and (e.groups[i] == "0" or any(e.groups[j] == e.groups[i] and e.nodes[j] not in nodes for j in range(len(e.nodes)))):
+                        held.append({"pin": _port_name(e, i), "kind": f"model {_target(d, e.ref)}", "via": "a path inside the model that is no low resistance"})
+        nets = sorted({d.labels[n] for n in nodes if n[0] in "np" and n in d.labels}, key=_natural)
+        if nets:
+            out.append({"nodes": sorted(nodes, key=_natural), "nets": nets, "held_by": [dict(t) for t in dict.fromkeys(tuple(h.items()) for h in held)]})
+    return sorted(out, key=lambda x: [_natural(t) for t in x["nets"]])
 
 
 # Pin types (KiCad) through which a part takes current or a signal, and those with which it drives.

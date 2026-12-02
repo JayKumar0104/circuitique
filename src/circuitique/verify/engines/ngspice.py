@@ -1,6 +1,7 @@
 """Simulation engine: ngspice (external program) computes; Circuitique builds the deck, guards the run and judges."""
 from __future__ import annotations
 
+import copy
 from fnmatch import fnmatchcase
 import os
 import time
@@ -13,8 +14,8 @@ from ..model import Capability, EngineResult, Finding, Measurement, RequirementR
 from ..quantity import show
 from ..spice import contract, corners, crosscheck
 from ..spice.bindings import parse_binding
-from ..spice.deck import build_deck, last_point, netlist_flags
-from ..spice.measure import (ABS_FLOOR, KINDS, RATING_UNIT, REL_FLOOR, RatingError, Unmeasurable, _ref, as_measurements, beyond_supply, decimate,
+from ..spice.deck import build_deck, held_weakly, last_point, netlist_flags
+from ..spice.measure import (ABS_FLOOR, KINDS, RATING_UNIT, REL_FLOOR, SAFETY, RatingError, Unmeasurable, _ref, as_measurements, beyond_supply, decimate,
                              gaps, judge, limits, measure, precheck, range_violations, rating_limit, read_scenarios, signal, stress, unit_of, validate,
                              validate_component, _db)
 from ..spice.simulate import OFFSET, QUALIFIED, find, identity, selftest, simulate
@@ -116,6 +117,8 @@ class NgspiceEngine(Engine):
         seen = {f.key for f in res.findings}
         for kind, why, items in deck.blocked:
             f = Finding(self.name, kind, f"scenario {name}: {why}", [name, *items])
+            if kind == "sim.floating" and deck.no_dc:
+                f.detail = {"diagnosis": copy.deepcopy(deck.no_dc)}
             if f.key not in seen:
                 res.findings.append(f)
 
@@ -152,7 +155,8 @@ class NgspiceEngine(Engine):
         if deck.blocked:
             for r in todo:
                 why = "; ".join(w for _, w, _ in deck.blocked[:3])
-                answer(r, Verdict.INDETERMINATE, "not simulated: " + why, Validity.NONE, Status.UNSUPPORTED, unrun(contract.scenario(why, "correct the design or the scenario", "verdict")))
+                answer(r, Verdict.INDETERMINATE, "not simulated: " + why, Validity.NONE, Status.UNSUPPORTED,
+                       _diagnosed(deck) if deck.no_dc else unrun(contract.scenario(why, "correct the design or the scenario", "verdict")))
             return
         cfg["deck"], cfg["deck_sha256"] = deck.render(), deck.digest()
         # where a model is known not to apply, no number can become a verdict, so whether the state is stable does not matter
@@ -211,7 +215,12 @@ class NgspiceEngine(Engine):
             ev = contract.evaluation(executed=executed, measured=measured, gaps=found, compared=compared, limits=text,
                                      scenario_detail=kw.pop("tolerances", "") or (f"no part of this scenario carries a stated tolerance" if st is not None and not st.parts and not st.problems else ""),
                                      extra={"corners": kw.pop("corners")} if kw.get("corners") else None)
-            answer(r, verdict, contract.reason(verdict, compared, found, text), validity, Status.COMPLETED, ev, **kw)
+            reason = contract.reason(verdict, compared, found, text)
+            held = _held(sim, compared, m, kw.pop("coarse", None))
+            if held:       # an explanation of the numerical uncertainty; the verdict stays what it is
+                ev["diagnosis"] = held
+                reason += ". " + held[0]["summary"] + (f" ({len(held) - 1} more such group{'s' if len(held) > 2 else ''} in the diagnosis)" if len(held) > 1 else "")
+            answer(r, verdict, reason, validity, Status.COMPLETED, ev, **kw)
             res.measurements += kw.get("measurements", [])
         wave = waveform(sim, todo, marks)
         if wave:
@@ -232,7 +241,7 @@ class NgspiceEngine(Engine):
         except Unmeasurable as e:
             return e.verdict, str(e), kw
         verdict, reason, margin, unc = judge(fine, coarse, lo, hi)
-        kw["measured"], kw["bounds"], kw["unc"] = fine, (lo, hi), unc
+        kw["measured"], kw["bounds"], kw["unc"], kw["coarse"] = fine, (lo, hi), unc, coarse
         kw["measurements"] = as_measurements(r, fine, margin, unc)
         marks += [{"requirement": r.id, "unit": unit_of(r), **m, **({"min": lo} if lo is not None else {}), **({"max": hi} if hi is not None else {})}
                   for m in (fine.marks or [{"type": "level"}])]
@@ -535,6 +544,95 @@ def _doubt(sim, r) -> str:
     """Why the state requirement ``r`` rests on is not known to be stable. What comes after the last point it looks at does not concern it."""
     end = last_point(r, sim.deck.scenario)
     return next((why for x, why in [*sim.found, *sim.unsure] if x is None or x <= end), "")
+
+
+def _diagnosed(deck) -> dict:
+    """The layers of a result that is not simulated because nodes have no DC path to ground, with the diagnosis of each group
+    (``deck._diagnose``): its fact in the model layer where a binding leaves out what conducts, else in the scenario layer."""
+    found = []
+    for kind, why, _ in deck.blocked[:3]:
+        if kind != "sim.floating":
+            found.append(contract.scenario(why, "correct the design or the scenario", "verdict"))
+            continue
+        for g in deck.no_dc:
+            how = g["remedy"] + (f"; for example, in scenario {deck.scenario.name}: {g['template']}" if g["template"].startswith(("loads", "ground"))
+                                 else f"; for example: {g['template']}" if g["template"] else "")
+            found.append((contract.model if g["class"] == "model" else contract.scenario)(g["summary"], how, "verdict"))
+    ev = contract.evaluation(executed="", measured="", gaps=found, compared=None, assessed=False)
+    ev["diagnosis"] = copy.deepcopy(deck.no_dc)
+    return ev
+
+
+def _unsettled(m, c) -> bool:
+    """Whether the finer and the other run disagree beyond the floors of ``judge``, so that their difference is the uncertainty."""
+    if m.decided or c.decided:
+        return m.decided is not c.decided
+    diff = max(abs(m.low - c.low), abs(m.high - c.high))
+    return SAFETY * diff > max(REL_FLOOR * max(abs(m.low), abs(m.high)), ABS_FLOOR.get(m.unit, 0.0), m.floor)
+
+
+def _held(sim, compared, m, coarse) -> list:
+    """For a result that the two runs leave undecided: a diagnosis of every group of nodes held only through junctions or high-impedance
+    model paths (``deck.held_weakly``) whose value the two runs put apart. An explanation of the numerical uncertainty, attached to
+    the result; the verdict does not change."""
+    if compared is not Verdict.INDETERMINATE or m is None or coarse is None or not _unsettled(m, coarse):
+        return []
+    out = []
+    for grp in held_weakly(sim.deck):
+        runs = _moved(sim, grp["nodes"])
+        if runs:
+            out.append(_weak(grp, runs))
+    return out
+
+
+def _moved(sim, nodes) -> list:
+    """{net, fine, coarse, at} of each node that the finer and the other run put apart by more than their tolerances could: at the operating
+    point, at the start of a transient (the operating point it starts from), at both ends of a sweep. AC: magnitudes."""
+    deck = sim.deck
+    kind = deck.scenario.analysis.type
+    out = []
+    for n in nodes:
+        a, b = sim.plot.data.get(f"v({n})"), sim.coarse.data.get(f"v({n})")
+        if not a or not b:
+            continue
+        for i in ([0] if kind in ("op", "tran") else [0, -1]):
+            x, y = a[i], b[i]
+            if abs(x - y) > 1e-4 * max(abs(x), abs(y)) + (1e-12 if kind == "ac" else 1e-6):
+                out.append({"net": deck.labels.get(n, n), "fine": abs(x) if kind == "ac" else x, "coarse": abs(y) if kind == "ac" else y, "at": _point(sim, i)})
+                break
+    return out
+
+
+def _point(sim, i) -> str:
+    a = sim.deck.scenario.analysis
+    if a.type == "op":
+        return "at the operating point"
+    if a.type == "tran":
+        return "at 0 s, the operating point the transient starts from"
+    x = sim.plot.scale[i]
+    if a.type == "ac":
+        return f"at {show(x, 'Hz')} (AC magnitude)"
+    src = sim.deck.scenario.source(a.p["source"])
+    return f"at {a.p['source']} = {show(x, 'A' if src is not None and src.kind == 'I' else 'V')}"
+
+
+def _weak(grp: dict, runs: list) -> dict:
+    """The diagnosis of a group of nodes held only through junctions, with what the two runs gave there."""
+    nets = ", ".join(grp["nets"])
+    junctions = [h["pin"] for h in grp["held_by"] if h["via"] == "junction"]
+    paths = [h["pin"] for h in grp["held_by"] if h["via"] != "junction"]
+    through = " and ".join(x for x in (f"{', '.join(junctions)} (junctions)" if junctions else "",
+                                       f"{', '.join(paths)} (model pins whose path inside the model is no low resistance)" if paths else "") if x)
+    seen = "; ".join(f"{x['net']} is {show(x['fine'], 'V', 4)} in the finer run and {show(x['coarse'], 'V', 4)} in the other, {x['at']}" for x in runs)
+    public = {k: v for k, v in grp.items() if k != "nodes"}       # deck node names mean nothing outside the deck
+    return {"kind": "held_by_junctions", "class": "design", **public, "runs": runs,
+            "missing": f"a resistor, inductor or source path that sets the DC level of {nets}",
+            "remedy": f"if {nets} is meant to have a defined DC level, the design lacks a path that sets it (a bias resistor); if the circuit relies on "
+                      "leakage there, no simulated verdict can rest on it",
+            "template": "",
+            "summary": f"{nets} is held only through {through}: no path of resistors, inductors or sources joins it to ground, so its DC level is set by "
+                       "currents that the models represent only roughly (junction leakage, and the conductance gmin that ngspice adds across every "
+                       f"junction and sets differently in the two runs); {seen}"}
 
 
 def _judged_by(project) -> dict:
