@@ -30,6 +30,7 @@ PORTS = {"D": (2,), "Q": (3, 4), "M": (3, 4), "J": (3,)}
 PRIMITIVE_UNIT = {"R": "ohm", "C": "F", "L": "H"}
 OPEN = "open"
 _NOT_IDENTITY = ("tolerance", "voltage", "power", "current", "temperature", "datasheet", "description", "footprint", "package", "dielectric", "manufacturer")
+_WHAT = {"expect_value": "value", "expect_footprint": "footprint (library:name)", "expect_symbol": "symbol (library:name)"}
 _INSTANCE = {"D": ("area", "m"), "Q": ("area", "m"), "M": ("w", "l", "m", "ad", "as", "pd", "ps"), "J": ("area", "m")}
 
 
@@ -65,14 +66,17 @@ def parse_expect(d: dict, w: str) -> dict:
         for n, v in f.items():
             need_text(v, f"{w}: expect_field {n}")
         if f and all(re.sub(r"[\s_\-]", "", str(n).lower()) in _NOT_IDENTITY for n in f):
-            raise ProjectError(f"{w}: expect_field {', '.join(map(str, f))} does not identify a part (many parts share it); use the MPN, for example")
+            raise ProjectError(f"{w}: expect_field {', '.join(map(str, f))} does not identify a part (many parts share it); add a field that does to "
+                               "expect_field, the MPN for example, or add expect_value")
         if f:
             out["expect_field"] = dict(f)
     for k in EXPECT[:3]:
         if k in out and not out[k].strip("*?[]:"):
-            raise ProjectError(f"{w}: {k} {out[k]!r} matches anything")
+            raise ProjectError(f"{w}: {k} {out[k]!r} matches anything; write the {_WHAT[k]} it was written for, or a pattern that names it")
     if not out:
-        raise ProjectError(f"{w}: states no identity (one of {', '.join(EXPECT)}), so nothing ties it to the actual part")
+        raise ProjectError(f"{w}: states no identity, so nothing ties it to the actual part: add expect_value (the value it was written for) or "
+                           "expect_field (the MPN, for example)" + ("; a connector or test point bound open may give expect_symbol instead"
+                                                                    if w.startswith("model ") else ""))
     return out
 
 
@@ -133,7 +137,8 @@ def parse_binding(key: str, raw) -> Binding:
         if b.model and len(b.pins) not in PORTS[b.type]:
             raise ProjectError(f"{w}: a {b.type} model has {' or '.join(map(str, PORTS[b.type]))} terminals")
         if not any(k in expect for k in ("expect_value", "expect_field")):
-            raise ProjectError(f"{w}: a model needs expect_value or expect_field; a footprint or a symbol does not identify the part")
+            raise ProjectError(f"{w}: a model needs expect_value or expect_field, since a footprint or a symbol does not identify the part: add "
+                               "expect_value (the value the model was written for) or expect_field (the MPN, for example)")
         if not b.source:
             raise ProjectError(f"{w}: source must say where the model comes from")
         for n, v in need_map(d.get("params"), f"{w}: params").items():
@@ -209,23 +214,24 @@ def part_fields(part) -> dict:
 
 
 def identity_problems(expect: dict, part) -> list:
-    """Why the actual part is not the one a binding or component entry was written for (empty list = it is)."""
+    """Why the actual part is not the one a binding or component entry was written for (empty list = it is), each naming the key
+    that disagrees with the part."""
     bad = []
     v = expect.get("expect_value")
     if v is not None and (part.value is None or not (part.value == v or values_equal(part.value, v))):
-        bad.append(f"value is {part.value!r}, expected {v!r}")
+        bad.append(f"expect_value {v!r} does not match its value {part.value!r}")
     f = expect.get("expect_footprint")
     if f is not None and not (part.footprint and (part.footprint == f or fnmatchcase(part.footprint, f))):
-        bad.append(f"footprint is {part.footprint!r}, expected {f!r}")
+        bad.append(f"expect_footprint {f!r} does not match its footprint {part.footprint!r}")
     s = expect.get("expect_symbol")
     sym = f"{part.lib or ''}:{part.libpart or ''}"
     if s is not None and not (sym == s or fnmatchcase(sym, s)):
-        bad.append(f"symbol is {sym!r}, expected {s!r}")
+        bad.append(f"expect_symbol {s!r} does not match its symbol {sym!r}")
     fields = part_fields(part)
     for n, want in (expect.get("expect_field") or {}).items():
         got = fields.get(n, set())
         if got != {want}:
-            bad.append(f"field {n} is {', '.join(sorted(map(repr, got))) or 'absent'}, expected {want!r}")
+            bad.append(f"expect_field {n} {want!r} does not match its field {n}, which is {', '.join(sorted(map(repr, got))) or 'absent'}")
     return bad
 
 

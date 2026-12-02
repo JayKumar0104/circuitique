@@ -58,13 +58,15 @@ class Requirement:
 
 @dataclass
 class Finding:
-    """A discrepancy reported by an engine. ``key`` is stable between runs, so two runs can be compared."""
+    """A discrepancy reported by an engine. ``key`` is stable between runs, so two runs can be compared. ``detail``: structured
+    data behind the message (a diagnosis), not part of the key and written to a report only when there is some."""
 
     engine: str
     kind: str
     message: str
     items: list = field(default_factory=list)
     severity: str = "error"      # error | warning | info
+    detail: dict = field(default_factory=dict, metadata={"omit_empty": True})
 
     @property
     def key(self) -> tuple:
@@ -154,7 +156,8 @@ def plain(obj):
 
 
 def _fields(obj) -> dict:
-    return {f: getattr(obj, f) for f in obj.__dataclass_fields__}
+    """Every field, except one marked ``omit_empty`` while it is empty: a report without it reads exactly as before it existed."""
+    return {f: getattr(obj, f) for f, d in obj.__dataclass_fields__.items() if not (d.metadata.get("omit_empty") and not getattr(obj, f))}
 
 
 __all__ = ["Status", "Verdict", "Validity", "Requirement", "Finding", "Measurement", "Gap", "RequirementResult", "Capability",
