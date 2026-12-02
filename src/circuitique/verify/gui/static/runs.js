@@ -129,7 +129,7 @@ document.addEventListener("click", e => {
     if (running()) throw new Error("A run is in progress; wait for it or cancel it.");
     const run = JSON.parse(b.dataset.run || "null");
     if (!run || !run.select || !run.select.length) throw new Error("This recommendation states no selection to run.");
-    C.job = await api("coverage", {select: run.select, engines: run.engines || [], workers: 2, timeout: 60});
+    C.job = await api("coverage", {select: run.select, engines: run.engines || [], ...(run.cap != null ? {cap: run.cap} : {}), workers: 2, timeout: 60});
     location.hash = "#coverage";
     poll(); show();
   })();

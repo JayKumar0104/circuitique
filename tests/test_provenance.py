@@ -113,3 +113,7 @@ def test_kicad_cli_version_follows_the_variable_the_engines_use(tmp_path, monkey
     assert provenance.kicad_cli_version() is None
     monkeypatch.delenv("CIRCUITIQUE_KICAD_CLI")
     assert provenance.kicad_cli_version() == "9.0.0"
+    # neither the variable nor PATH: KiCad's usual install location, as the engines find it
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr("circuitique.verify.kicad_cli.LOCATIONS", (str(named / "kicad-cli"),))
+    assert provenance.kicad_cli_version() == "10.0.8"

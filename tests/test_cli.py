@@ -97,6 +97,7 @@ def test_kicad_cli_version_picked_up_from_path(tmp_path, monkeypatch):
 def test_no_kicad_cli_is_fine(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.delenv("CIRCUITIQUE_KICAD_CLI", raising=False)
+    monkeypatch.setattr("circuitique.verify.kicad_cli.LOCATIONS", ())
     out = tmp_path / "m.json"
     assert main(["hash", SPEC, "-o", str(out)]) == 0
     assert json.loads(out.read_text())["kicad_cli_version"] is None
