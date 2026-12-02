@@ -1344,3 +1344,56 @@ def test_pin_disconnected_refuses_pins_drawn_without_a_wire(kicad_plan):
             op.build(kicad_plan.bench, t).apply(c)
         assert c.changed_files() == []
         c.cleanup()
+
+
+# ---- resistors, capacitors and inductors whose reference does not say so
+
+@pytest.mark.parametrize("ref, symbol, want", [
+    ("R1", "", "R"), ("C12", "Device:R", "C"),               # where the reference says it, the reference decides (as it always did)
+    ("RF1", "Device:R", "R"), ("RG1", "Device:R_Small_US", "R"), ("CG1", "Device:C_Small", "C"), ("CX1", "Device:CP", "C"),
+    ("RB1", "Device:C_Polarized_Small", "C"), ("LX1", "Device:L", "L"), ("U1", "Device:L_Small", "L"),
+    ("RF1", "Device:R_Potentiometer", None), ("RF1", "", None), ("RF1", "MyLib:R", None), ("D1", "Device:D", None)])
+def test_passive_kind(ref, symbol, want):
+    assert mutators.passive_kind(ref, {"symbol": symbol} if symbol else {}) == want
+
+
+def test_a_selected_value_that_makes_no_mutant_is_reported(tmp_path, no_kicad):
+    from circuitique.verify.selection import build as select
+    p = load_project(str(build(sub(tmp_path))))
+    pl = generate(p, workdir=str(tmp_path / "a"), cap=0, selection=select(["part=C1,R9", "operator=placement_shift"]))
+    # by hand: C1 has a placement row; R9 is only in the BOM
+    assert [m.id for m in pl.mutations] == ["placement_shift:C1"] and pl.unused == [{"selector": "part=R9", "reason": "no selected operator changes it"}]
+    pl = generate(p, workdir=str(tmp_path / "b"), cap=1, selection=select(["part=C1,C2", "operator=placement_shift"]))
+    # both rows match; the limit of one keeps C2 (the seeded choice, the same as without a selection: UNTARGETED[1]), so C1 is left out
+    assert [m.id for m in pl.mutations] == ["placement_shift:C2"]
+    assert pl.unused == [{"selector": "part=C1", "reason": "the limit of 1 per operator left out the 1 mutant(s) that change it"}]
+    pl = generate(p, workdir=str(tmp_path / "c"), cap=0, selection=select(["net=/INP,/OUT", "operator=bom_value,placement_shift"]))
+    # nets exist (netlist file, board), but no table mutant names a net
+    assert pl.mutations == [] and pl.unused == [{"selector": "net=/INP", "reason": "no selected operator changes it"},
+                                                {"selector": "net=/OUT", "reason": "no selected operator changes it"}]
+
+
+@needs_kicad
+def test_a_resistor_or_capacitor_named_otherwise_is_known_by_its_symbol(tmp_path):
+    """The example with R1 and C1 renamed RF1 and CG1 (as gain resistors and a gain-leg capacitor are on real boards): their
+    stock symbols Device:R and Device:C say what they are, so their values are mutated like the others'."""
+    d = sub(tmp_path)
+    path = build(d, board=None, bom=None, placement=None)
+    sch = d / "opamp_buffer.kicad_sch"
+    text = sch.read_text()
+    for old, new in (("R1", "RF1"), ("C1", "CG1")):
+        assert text.count(f'(property "Reference" "{old}"') == 1
+        text = text.replace(f'(property "Reference" "{old}"', f'(property "Reference" "{new}"').replace(f'(reference "{old}")', f'(reference "{new}")')
+    sch.write_text(text)
+    shutil.copy(EXAMPLE / "opamp_buffer.kicad_pro", d)      # without it KiCad writes the path of the copy into the netlist
+    shutil.copy(kicad_cli.KicadCli(str(tmp_path / "k")).netlist(str(sch)).path, d / "opamp_buffer.net")
+    pl = generate(load_project(str(path)), workdir=str(tmp_path / "w"), cap=0, operators=["value_x10", "value_swap"])
+    assert pl.bench.facts.parts["RF1"]["symbol"] == "Device:R" and pl.bench.facts.parts["CG1"]["symbol"] == "Device:C"
+    # by hand: the example's four resistors and four capacitors, two of them renamed, sorted by reference
+    assert [m.id for m in pl.mutations if m.operator == "value_x10"] == [f"value_x10:{r}" for r in ("C2", "C3", "C4", "CG1", "R2", "R3", "R4", "RF1")]
+    swaps = [m.subjects["parts"] for m in pl.mutations if m.operator == "value_swap"]
+    assert any("RF1" in s for s in swaps) and any("CG1" in s for s in swaps)
+    assert all(mutators.passive_kind(a, pl.bench.facts.parts[a]) == mutators.passive_kind(b, pl.bench.facts.parts[b]) for a, b in swaps)
+    m, c = get(pl, "value_x10:RF1"), fresh(pl, "rf1")
+    assert set(m.apply(c)) == {"schematic", "netlist"} and m.witness(c).state == "valid"
+    assert c.read_facts().parts["RF1"]["value"] == "100k"      # 10k times ten

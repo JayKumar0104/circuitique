@@ -43,7 +43,7 @@ from . import kicad_cli
 from .evidence import snapshot
 from .model import Status
 from .project import DIR_ROLES, Project, hash_path, load_project, load_yaml, sheet_files
-from .selection import ARTIFACTS
+from .selection import ARTIFACTS, CONFIRMED, Condition, holds
 from .sexp_edit import Atom, Doc, Node, like, number, numbers, parse_spans, prop, quote, set_at
 
 CATEGORIES = ("design", "inconsistency", "infrastructure", "control_clean", "control_equivalent")
@@ -1424,8 +1424,24 @@ def _quietly(fn, default=()):
         return default
 
 
+# KiCad's stock symbols of resistors, capacitors and inductors: they tell what a part is where its reference does not (RF1, CG1)
+PASSIVE_SYMBOLS = {"R": ("Device:R", "Device:R_Small", "Device:R_US", "Device:R_Small_US"),
+                   "C": ("Device:C", "Device:C_Small", "Device:C_Polarized", "Device:C_Polarized_Small", "Device:C_Polarized_US",
+                         "Device:C_Polarized_Small_US", "Device:CP", "Device:CP_Small"),
+                   "L": ("Device:L", "Device:L_Small")}
+
+
+def passive_kind(ref: str, part: dict) -> str | None:
+    """"R", "C" or "L" for a resistor, capacitor or inductor: by its reference (R1, C2, L3), else by its stock KiCad symbol
+    (``part["symbol"]``, from the netlist's libsource); None for anything else."""
+    if re.match(r"[RCL]\d", ref):
+        return ref[0]
+    return next((k for k, names in PASSIVE_SYMBOLS.items() if part.get("symbol") in names), None)
+
+
 def rlc(bench) -> list:
-    return [r for r in sorted(bench.facts.parts) if re.match(r"[RCL]\d", r) and r in all_symbols(bench)
+    """Resistors, capacitors and inductors drawn once in the schematic whose value can be scaled."""
+    return [r for r in sorted(bench.facts.parts) if passive_kind(r, bench.facts.parts[r]) and r in all_symbols(bench)
             and scaled_value(bench.facts.parts[r]["value"], Decimal(10))]
 
 
@@ -1474,7 +1490,8 @@ for _name, _f, _cls in (("value_x10", "10", "value wrong by a decade"), ("value_
 def _swap_targets(bench) -> list:
     refs = rlc(bench)
     v = {r: normalise_quantity(bench.facts.parts[r]["value"]).value for r in refs}      # 0.1uF and 100nF are the same value
-    return [(a, b) for i, a in enumerate(refs) for b in refs[i + 1:] if a[0] == b[0] and v[a] != v[b]]
+    kind = {r: passive_kind(r, bench.facts.parts[r]) for r in refs}                     # only parts of one kind are exchanged
+    return [(a, b) for i, a in enumerate(refs) for b in refs[i + 1:] if kind[a] == kind[b] and v[a] != v[b]]
 
 
 @operator("value_swap", "design", "two parts exchanged", "value", "schematic kicad", _swap_targets)
@@ -2677,7 +2694,7 @@ def _symmetric(bench) -> list:
     """Resistors whose two nets carry no copper yet, so exchanging the pins changes nothing physical."""
     nets = set(copper_nets(Doc(bench.base.read("board")))) if bench.has("board") else set()
     pn = bench.facts.pin_net()
-    return [r for r in rlc(bench) if r.startswith("R") and not ({pn.get(p) for p in pn if p[0] == r} & nets)
+    return [r for r in rlc(bench) if passive_kind(r, bench.facts.parts[r]) == "R" and not ({pn.get(p) for p in pn if p[0] == r} & nets)
             and len([p for p in pn if p[0] == r]) == 2]
 
 
@@ -3051,6 +3068,8 @@ class Plan:
     recipes: dict = field(default_factory=dict)          # role -> how consistent mutants make it, or why they cannot
     selected: list = field(default_factory=list)         # with a selection: {operator, targets, matched, made, excluded, failed}
     unmatched: list = field(default_factory=list)        # with a selection: {operator, reason} of operators that made no mutant
+    unused: list = field(default_factory=list)           # with a selection: {selector, reason} of values no mutant was made for
+    matched: list = field(default_factory=list, repr=False)     # with a selection: every mutant it matched, before the limit
 
 
 def _stream(seed: int, name: str) -> Rng:
@@ -3173,7 +3192,27 @@ def plan(bench: Bench, *, seed: int = 0, cap: int = 4, categories=None, operator
                 out.mutations.append(m)
             except (Invalid, Unavailable, ValueError) as e:
                 out.inapplicable.append({"operator": op.name, "reason": f"{t}: {e}"[:300]})
+    if chosen:
+        out.unused = unused_values(selection, out, lambda r: fps.get(r, ()), cap)
     return out
+
+
+def unused_values(selection, out: Plan, footprints, cap: int) -> list:
+    """Values of part, pin, net, footprint and pad selectors that no mutant was made for, with the reason: a value can name
+    something the project has and still be changed by none of the selected operators, or only by mutants the limit left out."""
+    made, rows, done = {m.id for m in out.mutations}, [], set()
+    for c in (c for k in selection.clauses for c in k if c.key in CONFIRMED):
+        for v in c.values:
+            if (c.key, v) in done:
+                continue
+            done.add((c.key, v))
+            one = Condition(c.key, (v,))
+            hit = [m for m in out.matched if holds(one, m, footprints)
+                   and any(x.key == c.key and v in x.values for i in m.selected or () for x in selection.clauses[i])]
+            if not any(m.id in made for m in hit):
+                rows.append({"selector": one.text, "reason": f"the limit of {cap} per operator left out the {len(hit)} mutant(s) that change it"
+                             if hit else "no selected operator changes it"})
+    return rows
 
 
 def _select(out: Plan, op: Operator, targets: list, ids: set, selection, footprints, seed: int, cap: int, targeted: bool) -> None:
@@ -3189,6 +3228,7 @@ def _select(out: Plan, op: Operator, targets: list, ids: set, selection, footpri
         m.selected = selection.matches(m, lambda r: footprints(r, ()), targeted)
         if m.selected:
             built.append(m)
+    out.matched += built
     picked = built
     if cap and len(built) > cap:
         picked = [built[i] for i in sorted(_stream(seed, op.name).sample(range(len(built)), cap))]

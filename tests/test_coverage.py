@@ -1092,10 +1092,12 @@ def test_only_the_engines_named_are_run(tmp_path):
     base = rep["baseline"]
     assert (base["not_run"], base["checks_not_run"], base["not_passing"], base["checks_without_a_pass"]) == (["Q0"], ["bom"], [], [])
     c = cells(rep, "placement", "inconsistency")      # the placement check still detects both shifted rows
-    assert (c["placement_shift:C1"], c["placement_shift:C2"]) == ("detected", "detected") and coverage.exit_code(rep) == 0
+    assert (c["placement_shift:C1"], c["placement_shift:C2"]) == ("detected", "detected")
     assert rep["selection"]["clauses"] == [] and rep["selection"]["engines"] == [q.name] and rep["cap"] == 0
     text = render_text(rep)
     assert f"ENGINES RUN: {q.name} only" in text and "not evaluated: 1 requirement(s) of engines this campaign does not run (Q0)" in text
+    # Q0 was never evaluated, so the campaign is incomplete: 3; the same project with both engines run is complete: 0
+    assert coverage.exit_code(rep) == 3 and coverage.exit_code(run(load_project(p.path), [consistent(p), q])) == 0
 
 
 def test_targeted_records_are_kept_apart_in_the_checkpoint(tmp_path):
@@ -1158,3 +1160,27 @@ def test_engines_alone_do_not_make_a_campaign_targeted(tmp_path):
     assert rep["selection"]["selectors"] == [] and not recommend.targeted(rep)
     assert any(n.startswith(f"only {q.name} was run") for n in rep["recommendation_notes"])
     assert not any("targeted campaign" in n for n in rep["recommendation_notes"])
+
+
+def test_a_selected_part_that_no_mutant_changes_is_reported(tmp_path):
+    p = project(tmp_path, "mfg.bom_consistency")
+    rep = run(p, [consistent(p)], selection=select(["part=C1,R9", "operator=placement_shift"]))
+    # by hand: C1 has a placement row; R9 is only in the BOM, so no placement mutant changes it, though the project has R9
+    assert [m["id"] for m in rep["mutants"]] == ["placement_shift:C1"]
+    assert rep["selection"]["unused_values"] == [{"selector": "part=R9", "reason": "no selected operator changes it"}]
+    assert "  part=R9 selected no mutant: no selected operator changes it" in render_text(rep)
+    rep = run(load_project(p.path), [consistent(p)], selection=select(["part=C1"]))
+    assert rep["selection"]["unused_values"] == [] and "selected no mutant" not in render_text(rep)
+    with pytest.raises(coverage.NoMutation) as x:          # nothing at all: every value is named in the message
+        run(load_project(p.path), [consistent(p)], selection=select(["part=R9", "operator=placement_shift"]))
+    assert "\n  part=R9 selected no mutant: no selected operator changes it\n" in str(x.value) and x.value.unused == [
+        {"selector": "part=R9", "reason": "no selected operator changes it"}]
+
+
+def test_a_resistor_or_capacitor_known_by_its_symbol_has_untested_values():
+    parts = {"RF1": {"symbol": "Device:R"}, "CG1": {"symbol": "Device:C_Small"}, "R9": {}, "X1": {"symbol": "Device:D"},
+             "U1": {"symbol": "Amplifier_Operational:MCP6001"}}
+    # by hand: a value is a fact of R9 by its reference and of RF1 and CG1 by their stock symbols; not of the diode or the amplifier
+    untested = {x["part"]: x["aspects"] for x in coverage.part_table([], ["a"], parts)["untested"]}
+    assert untested == {"CG1": ["footprint", "population", "value"], "R9": ["footprint", "population", "value"],
+                        "RF1": ["footprint", "population", "value"], "U1": ["footprint", "population"], "X1": ["footprint", "population"]}
