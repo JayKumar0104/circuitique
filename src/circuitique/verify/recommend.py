@@ -5,7 +5,8 @@ report or the project and say, per gap, what is missing: the fact to establish a
 intent, a data sheet, the assembler), the kind of requirement that states it, a template whose every value is an
 ``<ENGINEER: ...>`` placeholder, and a targeted command that shows whether the new requirement notices the defect. ``merge``
 groups recommendations that ask for the same thing and orders them. Pure functions over plain data and the loaded project
-(of which they read the specification and the project file, never a design file); deterministic; no network.
+(of which they read the specification and the project file, and the netlist only for the stock symbol of a part, never a
+value); deterministic; no network.
 
 A recommendation never states a value, a rating, a threshold or a convention, never says that a scenario or a part does not
 matter, and changes no verdict and no count: withheld, unsupported and missed stay what they are, and a defect that some check
@@ -48,6 +49,8 @@ CONCERNS = ("independent intent", "model applicability", "scenario", "artifact c
 ORIGINS = ("coverage", "mutation", "verification", "configuration")
 OBSERVED = ORIGINS[:3]
 SELECT_KEYS = ("part", "pin", "net", "footprint", "pad", "artifact", "requirement", "scenario", "category", "operator")
+SUBJECT_KEYS = ("part", "pin", "net", "footprint", "pad")
+BROAD_CAP = 4           # targets per operator of a recommended selection that names no subject
 VALUE_OPERATORS = ("value_x10", "value_div10", "value_plus20pct")
 _ENGINE = (("structure.", "structural"), ("erc.", "kicad"), ("drc.", "kicad"), ("artifact.", "kicad"), ("sim.", "ngspice"),
            ("rating.", "ngspice"), ("mfg.", "manufacturing"), ("stat.", "statistics"), ("fault.", "statistics"))
@@ -93,6 +96,11 @@ _KIND_NEEDS = {"artifact.netlist_current": ("schematic", "netlist"), "artifact.b
 _RATING_DATA = re.compile(r"has no (?:\S+ )+field in the actual design|there is no component data for|names no source for its ratings|"
                           r"has no (?:voltage|power|current) rating|needs absolute_maximum and derating|has no (?:absolute_maximum|recommended)\b|"
                           r"is not a rating with the unit")
+# KiCad's stock symbols of resistors, capacitors and inductors: what a part is where its reference does not say (RF1, CG1). The
+# same list as the value operators use (mutators.PASSIVE_SYMBOLS), so a recommended selection makes the mutant it names.
+PASSIVE_SYMBOLS = frozenset({"Device:R", "Device:R_Small", "Device:R_US", "Device:R_Small_US", "Device:C", "Device:C_Small", "Device:C_Polarized",
+                             "Device:C_Polarized_Small", "Device:C_Polarized_US", "Device:C_Polarized_Small_US", "Device:CP", "Device:CP_Small",
+                             "Device:L", "Device:L_Small"})
 _PIN_LINE = re.compile(r"(?P<ref>[^\s.:]+)\.(?P<pin>[^\s:]+): (?P<old>\S+) -> ")
 # operators whose subjects are the net of a label or power symbol (pin= would not select them), and one with no subject at all
 _NET_OPERATORS = ("label_deleted", "label_renamed", "power_symbol_deleted", "copper_not_updated", "schematic_net_stale")
@@ -133,6 +141,19 @@ def _names(items, limit: int = 8) -> str:
     return head + (f" and {len(items) - limit} more" if len(items) > limit else "")
 
 
+_NUMBER = re.compile(r"(?<![\w.:/-])[-+]?\d+(?:\.\d+)?(?![\w.])")
+
+
+def _plain(text: str, limit: int = 240) -> str:
+    """The words of a reason or a finding without the design's numbers: parenthesised details that hold a number are left out, and
+    the text ends before the first number that is not part of a name (a coordinate, a value, a measurement)."""
+    text = re.sub(r"\s*\([^()]*\d[^()]*\)", "", str(text or ""))
+    m = _NUMBER.search(text)
+    if m:
+        text = text[:m.start()].rstrip(" ,;:=(") + " ..."
+    return text[:limit]
+
+
 def _plural(n: int, word: str, many: str | None = None) -> str:
     return f"{n} {word if n == 1 else many or word + 's'}"
 
@@ -162,13 +183,19 @@ def _cmd(args) -> str:
 
 
 def _coverage_cmd(project_file: str, select: dict, engine: str | None = None, extra=()) -> str:
+    """A targeted coverage command. A selection that names no subject (part, pin, net, footprint, pad) would make every target of
+    the operators it keeps, so it is capped at ``BROAD_CAP`` targets per operator."""
     args = ["circuitique", "coverage", project_file]
     if engine:
         args += ["--engine", engine]
+    named = False
     for key in SELECT_KEYS:
         vals = [v for v in select.get(key, []) if v and "," not in v]
         if vals:
             args += ["--select", f"{key}={','.join(sorted(set(vals)))}"]
+            named = named or key in SUBJECT_KEYS
+    if not named and "--max-per-operator" not in extra:
+        args += ["--max-per-operator", str(BROAD_CAP)]
     return _cmd([*args, *extra])
 
 
@@ -209,9 +236,26 @@ class Intent:
         self.file = os.path.basename(project.path) if project is not None and project.path else "project.yaml"
         self.spec = _load_spec(project)
         self.critical = critical_parts(project)
+        self._symbols: dict | None = None
 
     def known(self) -> bool:
         return self.project is not None
+
+    def passive(self, ref: str) -> bool:
+        """Whether ``ref`` is a resistor, capacitor or inductor the value operators change: by its reference (R1, C2, L3), else by
+        its stock symbol in the project's netlist. Only the symbol is read there, never a value."""
+        if re.match(r"[RCL]\d", ref):
+            return True
+        if self._symbols is None:
+            self._symbols = {}
+            path = self.project.artifact("netlist") if self.project is not None else None
+            if path and os.path.isfile(path):
+                from ..netlist import load_netlist
+                try:
+                    self._symbols = {r: f"{p.lib}:{p.libpart}" for r, p in load_netlist(path).parts.items() if p.lib and p.libpart}
+                except (LoadError, OSError, RecursionError, ValueError):
+                    pass
+        return self._symbols.get(ref) in PASSIVE_SYMBOLS
 
     def kind_of(self, rid: str) -> str | None:
         r = self.reqs.get(rid)
@@ -665,10 +709,10 @@ def _verification_obs(rep: dict, it: Intent) -> list:
             items = [str(i) for i in f.get("items") or []]
             text = f.get("message", "")
             for i in items:
-                text = re.sub(rf"^{re.escape(i)}(?: \([^)]*\))?", "<part>", text)
+                text = re.sub(rf"^{re.escape(i)}(?: \([^)]*\))?:?\s*", "", text)
             out.append(_obs("information_missing", "verification", {"finding": kind, "items": items},
                             parts=items, requirements=[r["id"] for r in reqs if r["kind"] == req_kind and r.get("verdict") != "pass"],
-                            available=_available(statuses, engine_of(req_kind)), kind=req_kind, text=text, project_file=it.file))
+                            available=_available(statuses, engine_of(req_kind)), kind=req_kind, hint=_plain(text), project_file=it.file))
     stated_kinds = {r["kind"] for r in reqs}
     for f in rep.get("findings") or []:
         if f.get("engine") == "structural" and f.get("severity") == "error":
@@ -679,16 +723,57 @@ def _verification_obs(rep: dict, it: Intent) -> list:
                                 states="the comparison the structural engine makes anyway, which found differences no requirement asks about",
                                 project_file=it.file, defect_class="structural finding without a requirement"))
     for w in rep.get("lineage_warnings") or []:
-        out += _lineage_obs(w, "verification", it, stated_kinds, statuses)
+        out += _lineage_obs(w, "verification", it, reqs, statuses)
     return out
 
 
-def _lineage_obs(w: str, origin: str, it: Intent, stated_kinds: set, statuses: dict) -> list:
+# the requirement kinds the runner accepts as showing that a derived file is current (runner.CURRENCY and runner.SETTLES)
+_ESTABLISHES = {"netlist": ("artifact.netlist_current",), "bom": ("artifact.bom_current", "mfg.bom_consistency"),
+                "placement": ("artifact.placement_current", "mfg.placement_position"), "kicad_pos": ("artifact.placement_current",),
+                "gerbers": ("artifact.fabrication_current",), "drill": ("artifact.fabrication_current",), "ipc356": ("artifact.fabrication_current",)}
+_IDLE = ("unavailable", "not_run", "cancelled", "timeout")
+
+
+def _establishing(results: list, role: str) -> list:
+    """The requirement results of a verify report whose kind would show that the ``role`` file is current."""
+    return [r for r in results if r.get("kind") in _ESTABLISHES.get(role, ()) and not (
+        r.get("kind") == "artifact.placement_current" and (r.get("params") or {}).get("role", "placement") != role)]
+
+
+def _stated_obs(w: str, origin: str, it: Intent, statuses: dict, found: list, what: str, artifacts: list) -> list:
+    """Requirements that would establish ``what`` exist, so none is to be added. One that did not run says nothing here (the notes
+    give the execution status), one that failed is a finding about the design; one that ran and did not pass, or passed while
+    comparing only part of the file, is named with its reason."""
+    out = []
+    for r in found:
+        verdict, params = r.get("verdict"), r.get("params") or {}
+        if r.get("status") in _IDLE or verdict in ("fail", "not_applicable"):
+            continue
+        if verdict == "pass":
+            limited = sorted({"parts", "compare"} & set(params))
+            if not limited:
+                continue
+            reason = f"it passes, but compares only what its {' and '.join(limited)} name, so it does not show the whole file is current"
+        else:
+            reason = _plain(r.get("reason") or "")
+        out.append(_obs("stated", origin, {"requirement": r["id"], "verdict": verdict, "warning": w[:200]}, requirements=[r["id"]],
+                        artifacts=artifacts, available=_available(statuses, engine_of(r.get("kind"))), kind=r.get("kind"), rid=r["id"],
+                        verdict=verdict, reason=reason, establishes=what, project_file=it.file))
+    return out
+
+
+def _lineage_obs(w: str, origin: str, it: Intent, results: list, statuses: dict) -> list:
+    stated_kinds = {r.get("kind") for r in results}
     m = re.match(r"nothing established that the (\w+) file was exported from the current (\w+)", w)
     if m:
         role, source = m.groups()
-        kind = next((k for k in _CURRENCY.get(role, ("", ["artifact.netlist_current"]))[1] if k not in stated_kinds), None) or \
-            _CURRENCY.get(role, ("", ["artifact.netlist_current"]))[1][0]
+        found = _establishing(results, role)
+        if found:
+            return _stated_obs(w, origin, it, statuses, found, f"the {role} file is made from the current {source}", [role])
+        options = [k for k in _CURRENCY.get(role, (source, []))[1] if not it.known() or all(x in it.arts for x in _KIND_NEEDS.get(k, ()))]
+        kind = next((k for k in options if k not in stated_kinds), None)
+        if kind is None:
+            return []
         return [_obs("currency", origin, {"warning": w}, artifacts=[role], available=_available(statuses, engine_of(kind)), role=role,
                      source=source, kind=kind, project_file=it.file)]
     m = re.match(r"the project names no (\w+), so the (\w+) file was taken as it is", w)
@@ -696,9 +781,13 @@ def _lineage_obs(w: str, origin: str, it: Intent, stated_kinds: set, statuses: d
         source, role = m.groups()
         return [_obs("source_missing", origin, {"warning": w}, artifacts=[role, source], role=role, source=source)]
     if w.startswith("nothing established that the board's copper implements the simulated netlist"):
+        found = [r for r in results if r.get("kind") in ("drc.connected", "drc.parity", "structure.board")]
+        out = _stated_obs(w, origin, it, statuses, found, "the board's copper implements the simulated netlist", ["board"])
         missing = _board_kinds_missing(stated_kinds)
-        return [_obs("board_unestablished", origin, {"warning": w[:200]}, artifacts=["board"], available=_available(statuses, "kicad"),
-                     missing=missing, project_file=it.file)]
+        if missing:
+            out.append(_obs("board_unestablished", origin, {"warning": w[:200]}, artifacts=["board"], available=_available(statuses, "kicad"),
+                            missing=missing, project_file=it.file))
+        return out
     return []
 
 
@@ -747,7 +836,8 @@ def _configuration_obs(it: Intent, noticed=frozenset()) -> list:
             for ref in sorted(it.spec.parts):
                 if it.spec.parts[ref].get(what) in (None, "") and (ref, what) not in noticed:
                     out.append(_obs("statement", "configuration", {"statement": f"the specification states no {what} for {ref}"}, parts=[ref],
-                                    what=what, spec="unstated", mutate_cmd=cmd, no_requirement="structure.netlist" not in kinds))
+                                    what=what, spec="unstated", mutate_cmd=cmd, no_requirement="structure.netlist" not in kinds,
+                                    project_file=it.file, rlc=what == "value" and it.passive(ref)))
         for ref in sorted(it.critical):
             if not any(ch in ref for ch in "*?[,") and ref not in it.spec.parts:
                 out.append(_obs("part_unstated", "configuration", {"statement": f"the specification does not name {ref}"}, parts=[ref]))
@@ -824,7 +914,7 @@ def _test(g: list, fallback: dict | None = None, engine: str | None = None) -> s
     cmd = _info(g, "mutate_cmd")
     if any(o["origin"] == "mutation" for o in g) and cmd:
         return f"{cmd} --json after.json"
-    if fallback and fallback.get("operator") == list(VALUE_OPERATORS) and all(re.match(r"[RCL][0-9]", p) for p in fallback.get("part", [])):
+    if fallback and fallback.get("operator") == list(VALUE_OPERATORS) and g and all(o["info"].get("rlc") for o in g):
         return _coverage_cmd(_info(g, "project_file", "project.yaml"), fallback, engine)
     return f"{cmd} --json after.json" if cmd else None
 
@@ -1068,6 +1158,18 @@ def _b_currency(g: list) -> dict:
                    "edited file is not noticed and the run stays incomplete."}
 
 
+def _b_stated(g: list) -> dict:
+    rid, kind, verdict = _info(g, "rid"), _info(g, "kind"), _info(g, "verdict", "")
+    reason, what = _info(g, "reason", ""), _info(g, "establishes", "")
+    passes = verdict == "pass"
+    return {"category": "artifact_currency", "kind": kind, "verification": _verification(kind), "concern": "artifact consistency",
+            "missing": f"what {rid} needs to {'cover the whole file' if passes else 'pass'} on this project",
+            "gap": f"{rid} ({kind}) {'passes' if passes else 'is ' + verdict.replace('_', ' ')}" + (f": {reason}" if reason else "")
+                   + f"; so nothing shows that {what}",
+            "template": None, "test": _verify_test(g, engine_of(kind)),
+            "why": f"{rid} is the requirement that would show it, so no new one is needed; its reason in the report names what it lacks."}
+
+
 def _b_source_missing(g: list) -> dict:
     role, source = _info(g, "role"), _info(g, "source")
     return {"category": "artifact_currency", "kind": None, "verification": "artifact", "concern": "artifact consistency",
@@ -1102,16 +1204,20 @@ def _b_gap(g: list) -> dict:
 
 
 def _b_information(g: list) -> dict:
-    kind, text, parts = _info(g, "kind"), _info(g, "text", ""), _union(g, "parts")
+    kind, parts = _info(g, "kind"), _union(g, "parts")
+    hints = sorted({o["info"].get("hint") for o in g if o["info"].get("hint")})
     template = None
-    if "zero rotation" in text:
+    if any("zero rotation" in h for h in hints):
         template = "\n".join(["# requirements file: the assembler's convention, with its source", "manufacturing:", "  placement:", "    parts:"] + [
             line for p in parts for line in (f"      {_key(p)}:", f"        rotation_offset: {_ph('the assembler zero rotation for this footprint')}",
                                              f"        status: {_ph('documented, derived or user')}", f"        source: {_ph('the assembler document')}")])
-    return {"category": "missing_requirement", "kind": kind, "verification": _verification(kind), "concern": "artifact consistency" if kind.startswith(
-                "mfg.placement") else "independent intent",
-            "missing": text, "gap": f"{_names(_union(g, 'requirements'))} could not be evaluated for {_names(parts)}: {text}", "template": template,
-            "test": _verify_test(g, "manufacturing"), "why": "The check names what it needs; it is the assembler's or the design intent's to say."}
+    return {"category": "missing_requirement", "kind": kind, "verification": _verification(kind),
+            "concern": "artifact consistency" if kind.startswith("mfg.placement") else "independent intent",
+            "missing": f"the information {kind} says it needs for each listed part",
+            "gap": f"{_names(_union(g, 'requirements'))} could not be evaluated for {_names(parts)}"
+                   + (": " + "; ".join(hints[:2]) + (f" (and {len(hints) - 2} more)" if len(hints) > 2 else "") if hints else ""),
+            "template": template, "test": _verify_test(g, "manufacturing"),
+            "why": "The check names what it needs; it is the assembler's or the design intent's to say. Its findings in the report give it per part."}
 
 
 def _b_unexplained(g: list) -> dict:
@@ -1209,7 +1315,7 @@ def _b_part_unstated(g: list) -> dict:
             "why": "A part the specification does not name is compared only as present or absent, if at all."}
 
 
-_BUILDERS = {"statement": _b_statement, "connection": _b_connection, "population": _b_population, "rating_requirement": _b_rating_requirement,
+_BUILDERS = {"stated": _b_stated, "statement": _b_statement, "connection": _b_connection, "population": _b_population, "rating_requirement": _b_rating_requirement,
              "rating_data": _b_rating_data, "rating_scenario": _b_rating_scenario, "bom_compare": _b_bom_compare, "placement": _b_placement,
              "requirement": _b_requirement, "currency": _b_currency, "source_missing": _b_source_missing, "board_unestablished": _b_board,
              "model_gap": _b_gap, "scenario_gap": _b_gap, "information_missing": _b_information, "unexplained": _b_unexplained,
@@ -1224,9 +1330,6 @@ def _group_key(o: dict) -> tuple:
 
 
 def _build(group: list, critical: dict) -> dict:
-    seen_parts = {p for o in group if o["origin"] in OBSERVED for p in o["parts"]}
-    # a statement the project file lacks, about a part a mutant already shows unnoticed, is the same gap: the mutant is the evidence
-    group = [o for o in group if not (o["origin"] == "configuration" and o["parts"] and set(o["parts"]) <= seen_parts)] or group
     b = _BUILDERS[group[0]["cls"]](group)
     origins = sorted({o["origin"] for o in group}, key=ORIGINS.index)
     evidence, seen = [], set()
@@ -1267,9 +1370,18 @@ def _order(recs: list) -> list:
 
 
 def _finish(obs: list, critical: dict) -> list:
+    """Group, build and order. Observed and general observations are never grouped together; a general statement about a part an
+    observed one of the same kind already names is that gap, and the observed one is its evidence."""
+    keyed = [(_group_key(o), o) for o in sorted(obs, key=lambda o: json.dumps(o, sort_keys=True))]     # whatever the report's order
+    seen: dict = {}
+    for k, o in keyed:
+        if o["origin"] in OBSERVED:
+            seen.setdefault(k, set()).update(o["parts"])
     groups: dict = {}
-    for o in sorted(obs, key=lambda o: json.dumps(o, sort_keys=True)):      # the same answer whatever the order of the report
-        groups.setdefault(_group_key(o), []).append(o)
+    for k, o in keyed:
+        if o["origin"] == "configuration" and o["parts"] and set(o["parts"]) <= seen.get(k, set()):
+            continue
+        groups.setdefault((k, o["origin"] in OBSERVED), []).append(o)
     return _order([_build(g, critical) for g in groups.values()])
 
 
@@ -1285,7 +1397,7 @@ def merge(*lists, project=None, critical: dict | None = None) -> list:
     out = _finish(obs, critical) if obs else []
     joined: dict = {}
     for r in opaque:
-        k = (r.get("category"), r.get("requirement_kind") or "", r.get("missing_information"))
+        k = (r.get("category"), r.get("requirement_kind") or "", r.get("missing_information"), r.get("basis"))
         if k not in joined:
             joined[k] = json.loads(json.dumps({x: v for x, v in r.items() if not x.startswith("_")}))
             continue
@@ -1495,8 +1607,9 @@ def _evidence_text(e: dict) -> str:
 
 
 def targeted_run(cmd) -> dict | None:
-    """The selection a targeted coverage command states, as {"select": ["KEY=V,V", ...], "engines": [...]}, for an interface that
-    starts it; None for any other command and for a coverage command without a selector (which would be a whole campaign)."""
+    """The selection a targeted coverage command states, as {"select": ["KEY=V,V", ...], "engines": [...]} and, where the command
+    states one, "cap" (targets per operator), for an interface that starts it; None for any other command and for a coverage
+    command without a selector (which would be a whole campaign)."""
     try:
         args = shlex.split(cmd) if isinstance(cmd, str) else []
     except ValueError:
@@ -1506,13 +1619,18 @@ def targeted_run(cmd) -> dict | None:
     out: dict = {"select": [], "engines": []}
     it = iter(args[3:])
     for a in it:
-        key = {"--select": "select", "--engine": "engines"}.get(a)
+        key = {"--select": "select", "--engine": "engines", "--max-per-operator": "cap"}.get(a)
         if key is None:
             return None
         v = next(it, None)
         if v is None:
             return None
-        out[key].append(v)
+        if key == "cap":
+            if not v.isdecimal() or "cap" in out:
+                return None
+            out["cap"] = int(v)
+        else:
+            out[key].append(v)
     return out if out["select"] else None
 
 
