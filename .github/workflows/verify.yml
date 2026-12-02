@@ -92,12 +92,18 @@ jobs:
       - name: KiCad check timing (diagnostic)
         shell: bash
         run: |
-          d="$(mktemp -d)" && cp examples/opamp_buffer/opamp_buffer.kicad_sch examples/opamp_buffer/opamp_buffer.kicad_pcb "$d/"
-          for i in 1 2; do
-            /usr/bin/time -v timeout 600 kicad-cli sch erc --format json -o "$d/erc.json" "$d/opamp_buffer.kicad_sch" 2>&1 | grep -E "Elapsed|Maximum resident|Exit status|rror" || true
-            /usr/bin/time -v timeout 600 kicad-cli pcb drc --format json -o "$d/drc.json" "$d/opamp_buffer.kicad_pcb" 2>&1 | grep -E "Elapsed|Maximum resident|Exit status|rror" || true
-          done
-          ls -la "$d"
+          d="$(mktemp -d)" && cp examples/opamp_buffer/opamp_buffer.kicad_* "$d/" && c="$(mktemp -d)" && cp -R "$KICAD_CONFIG_HOME/." "$c/"
+          t() { echo "== $1"; shift; /usr/bin/time -f "%e s, exit %x" timeout 100 "$@" > "$d/out.txt" 2>&1; echo "status $?"; tail -c 400 "$d/out.txt"; echo; }
+          t plain kicad-cli sch erc --format json -o "$d/e1.json" "$d/opamp_buffer.kicad_sch"
+          t lc_all_c env LC_ALL=C LANG=C kicad-cli sch erc --format json -o "$d/e2.json" "$d/opamp_buffer.kicad_sch"
+          t setsid setsid -w kicad-cli sch erc --format json -o "$d/e3.json" "$d/opamp_buffer.kicad_sch"
+          t fresh_config env KICAD_CONFIG_HOME="$c" kicad-cli sch erc --format json -o "$d/e4.json" "$d/opamp_buffer.kicad_sch"
+          t stdin_null kicad-cli sch erc --format json -o "$d/e5.json" "$d/opamp_buffer.kicad_sch" < /dev/null
+          t circuitique timeout 100 python -c "
+          import sys, json
+          from circuitique.verify.kicad_cli import KicadCli
+          k = KicadCli(sys.argv[1], timeout=90); print('tables', k.tables)
+          o = k.erc(sys.argv[2]); print(o.status, o.runtime_s, o.message[-300:]); print(k.last_output[-600:])" "$(mktemp -d)" "$d/opamp_buffer.kicad_sch"
       - name: Test
         shell: bash
         run: python -m pytest -q -n 4 -rs | tee report.txt
