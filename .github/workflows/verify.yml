@@ -89,20 +89,9 @@ jobs:
           mkdir "$d/10.0" && cp /usr/share/kicad/template/sym-lib-table /usr/share/kicad/template/fp-lib-table "$d/10.0/"
           echo "KICAD_CONFIG_HOME=$d" >> "$GITHUB_ENV"
           echo "CIRCUITIQUE_TEST_KICAD=1" >> "$GITHUB_ENV"
-      - name: KiCad check timing (diagnostic)
+      - name: Test              # one worker: each kicad-cli takes over 1 GB, and a private repository's runner is small
         shell: bash
-        run: |
-          d="$(mktemp -d)" && cp examples/opamp_buffer/opamp_buffer.kicad_* "$d/"
-          nproc; free -m
-          echo "== one test alone under pytest"; /usr/bin/time -f "%e s" python -m pytest -q -p no:cacheprovider --durations=3 tests/test_engine_kicad.py::test_real_clean_example 2>&1 | tail -6
-          for n in 4 8; do
-            echo "== $n concurrent ERC"; s=$(date +%s.%N)
-            for i in $(seq $n); do (/usr/bin/time -f "%e s %M kB exit %x" timeout 200 kicad-cli sch erc --format json -o "$d/c$i.json" "$d/opamp_buffer.kicad_sch" > /dev/null 2> "$d/t$i.txt"; tail -1 "$d/t$i.txt") & done; wait
-            echo "wall $(echo "$(date +%s.%N) - $s" | bc) s"; free -m | sed -n 2p
-          done
-      - name: Test
-        shell: bash
-        run: python -m pytest -q -n 4 -rs | tee report.txt
+        run: python -m pytest -q -n 1 -rs | tee report.txt
       - run: "! grep -E 'SKIPPED.*(ngspice|spicefault|kicad-cli|KiCad) ' report.txt"
       - name: Examples          # 3: nothing fails, some requirements are not decided (stated in the examples)
         run: |
