@@ -64,7 +64,8 @@ KINDS = {
     "mfg.orientation": ("Parts point the stated way", [_PARTS]),
     "mfg.edge": ("Nothing reaches past the board edge", [_PARTS, ("others", "choice:fab|courtyard", False, "outline used for parts without a stated body"),
                                                           ("clearance", "mm", False, "required distance to the edge")]),
-    "mfg.board_size": ("Board size", [("width", "mm", True, ""), ("height", "mm", True, ""), ("tolerance", "mm", True, ""), ("rectangular", "bool", False, "")]),
+    "mfg.board_size": ("Board size", [("width", "mm", True, ""), ("height", "mm", True, ""), ("tolerance", "mm", True, ""), ("rectangular", "bool", False, ""),
+                                      ("orientation", "choice:as_drawn|either", False, "either: width and height may be exchanged (a quarter turn); as drawn if empty")]),
     "mfg.keepout": ("Keep-out areas are free", [("areas", "list", False, "only these areas"), ("others", "choice:fab|courtyard", False, "outline used for parts without a stated body")]),
     "mfg.fab_files": ("Fabrication files are complete and agree with the board", [
         ("checks", "list", False, "layers, set, job, pads, mask, paste, drill, outline, ipc356"), ("layers", "list", False, "required layers, for example F.Cu"),

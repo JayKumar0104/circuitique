@@ -2,8 +2,10 @@
 import pytest
 from test_mfg_common import SENSOR, board, fp, netlist, one, pad
 
+# rotation_zero: footprint states what the tests before B2 took for granted (the assembler's zero rotation is the footprint's);
+# without it no rotation is compared (test_mfg_conventions.py).
 CONV = {"origin": "drill_origin", "y_axis": "up", "units": "mm", "rotation": "ccw", "point": "anchor", "tolerance": "0.01 mm",
-        "bottom": {"mirror_x": False, "rotation": "as_stored"}, "include": {"through_hole": True}}
+        "bottom": {"mirror_x": False, "rotation": "as_stored"}, "include": {"through_hole": True}, "rotation_zero": "footprint"}
 HEAD = "Ref,Val,Package,PosX,PosY,Rot,Side\n"
 
 
@@ -246,13 +248,15 @@ def test_no_rows_expected_is_not_a_pass(tmp_path):
 
 # ---- the example
 
+# As examples/sensor_frontend/requirements.yaml states it: no zero-rotation convention (DESCRIPTION.md section 5 gives none).
 SENSOR_CONV = {"origin": "lower_left", "y_axis": "up", "units": "mm", "rotation": "ccw", "point": "anchor", "tolerance": "0.01",
                "include": {"through_hole": True, "not_in_bom": False},
                "parts": {"J1": {"offset": ["2.54", "-0.30"]}, "J2": {"offset": ["0", "2.54"]}, "J3": {"offset": ["4.86", "2.54"]}}}
+SENSOR_ZERO = {**SENSOR_CONV, "rotation_zero": "footprint"}      # what these tests assumed before B2
 present = pytest.mark.skipif(not (SENSOR / "fab/assembly_pos.csv").exists(), reason="example not present")
 
 
-def sensor(tmp, name="assembly_pos.csv", edit=lambda s: s, kind="mfg.placement_position", conv=SENSOR_CONV):
+def sensor(tmp, name="assembly_pos.csv", edit=lambda s: s, kind="mfg.placement_position", conv=SENSOR_ZERO):
     return one(tmp, kind, {"placement": conv}, None, placement=edit((SENSOR / "fab" / name).read_text()),
                board=(SENSOR / "sensor_frontend.kicad_pcb").read_text(), netlist=(SENSOR / "sensor_frontend.net").read_text())
 
@@ -262,6 +266,22 @@ def test_sensor_frontend_assembly_file(tmp_path):
     for kind in ("mfg.placement_position", "mfg.placement_rows"):
         r, found, _ = sensor(tmp_path, kind=kind)
         assert r["verdict"] == "pass" and r["scope"]["compared"] == 17 and not found
+
+
+@present
+def test_sensor_frontend_as_its_intent_states_it(tmp_path):
+    """The example's own intent states no zero rotation. Every position is compared and agrees; no rotation is compared, so the
+    position requirement (M-POS) is not verified, where it passed on an assumed offset of 0 before. The rows check is unaffected."""
+    refs = {x.split(",")[0].strip('"') for x in (SENSOR / "fab/assembly_pos.csv").read_text().splitlines()[1:] if x}
+    assert len(refs) == 17
+    r, found, _ = sensor(tmp_path, conv=SENSOR_CONV)
+    assert r["verdict"] == "not_verified" and r["scope"]["compared"] == 17
+    assert found == {("mfg.placement_position.information_missing", (ref,)) for ref in refs}
+    assert "zero rotation is not established" in r["reason"] and "(and 16 more)" in r["reason"]
+    rows = r["scope"]["rows"]
+    assert {x["ref"] for x in rows} == refs and all(x["compared"] == ["position"] and x["result"] == "not compared" for x in rows)
+    assert all(x["error"]["position_mm"] <= 0.01 and x["convention"]["rotation_status"] == "not established" for x in rows)
+    assert sensor(tmp_path, kind="mfg.placement_rows", conv=SENSOR_CONV)[0]["verdict"] == "pass"
 
 
 @present
@@ -285,6 +305,10 @@ def test_sensor_frontend_row_mutations(tmp_path, old, new, kind, ref):
     assert old in (SENSOR / "fab/assembly_pos.csv").read_text()
     r, found, _ = sensor(tmp_path, edit=lambda s: s.replace(old, new))
     assert r["verdict"] == "fail" and found == {(kind, (ref,))}
+    # under the example's own intent a wrong position still fails; a wrong rotation is not judged, and the result is not a pass
+    r, found, _ = sensor(tmp_path, edit=lambda s: s.replace(old, new), conv=SENSOR_CONV)
+    assert r["verdict"] == ("fail" if kind == "placement.position" else "not_verified")
+    assert (kind, (ref,)) in found if kind == "placement.position" else not any(k == "placement.rotation" for k, _ in found)
 
 
 @present
