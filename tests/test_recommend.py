@@ -4,6 +4,7 @@ project state, never copied from the output."""
 import copy
 import importlib.util
 import json
+import re
 from pathlib import Path
 import shutil
 
@@ -349,19 +350,25 @@ def test_general_recommendations_rank_after_observed_ones(tmp_path):
     assert [r["id"] for r in merged] == [f"R{i}" for i in range(1, len(merged) + 1)] and not any(k.startswith("_") for r in merged for k in r)
 
 
-def test_duplicates_are_grouped_across_sources(tmp_path):
-    # C10's value: unnoticed on a mutant, and also not stated in the specification; J9's value is only not stated
-    p = project_at(tmp_path, spec="parts:\n  C10: {}\n  J9: {}\nnets:\n  N: [C10.1, J9.1]\n")
+def test_duplicates_are_grouped_but_observed_and_general_stay_apart(tmp_path):
+    # C10's value: unnoticed on a mutant, and also not stated in the specification; J9's and J10's values are only not stated
+    p = project_at(tmp_path, spec="parts:\n  C10: {}\n  J9: {}\n  J10: {}\nnets:\n  N: [C10.1, J9.1, J10.1]\n")
     merged = R.merge(R.from_coverage(coverage_report([VALUE_RECORDS[1]], VALUE_REQS), p), R.from_configuration(p), project=p)
-    (value,) = [r for r in merged if r["missing_information"].startswith("the intended value")]
-    assert value["origins"] == ["coverage", "configuration"] and value["basis"] == "observed"
-    # C10's missing statement and its unnoticed mutant are one gap (the mutant is the evidence); J9's statement is another
-    assert value["affects"]["parts"] == ["C10", "J9"] and value["addresses"] == 2 and value["priority"]["uncovered_defects"] == 1
-    assert [e.get("mutant") or e.get("statement") for e in value["evidence"]] == ["the specification states no value for J9", "value_x10:C10"]
-    assert "also states no value for J9" in value["gap"]
-    # recommendations read back from JSON are joined by category, kind and missing information
+    values = {r["basis"]: r for r in merged if r["missing_information"].startswith("the intended value")}
+    assert set(values) == {"observed", "general"}
+    observed, general = values["observed"], values["general"]
+    # the observed one lists only what a mutant shows: C10's missing statement is that gap, with the mutant as its evidence
+    assert observed["origins"] == ["coverage"] and observed["affects"]["parts"] == ["C10"] and observed["addresses"] == 1
+    assert [e.get("mutant") for e in observed["evidence"]] == ["value_x10:C10"] and observed["priority"]["uncovered_defects"] == 1
+    assert yaml.safe_load(observed["template"]) == {"parts": {"C10": {"value": "<ENGINEER: intended value of C10, from the design intent>"}}}
+    assert "J9" not in json.dumps(observed)
+    # the statements no mutant touched are one general recommendation of their own, after the observed one
+    assert general["origins"] == ["configuration"] and general["affects"]["parts"] == ["J10", "J9"] and general["addresses"] == 2
+    assert general["priority"]["uncovered_defects"] == 0 and merged.index(observed) < merged.index(general)
+    # recommendations read back from JSON are joined by category, kind, missing information and basis
     again = R.merge(json.loads(json.dumps(merged)), json.loads(json.dumps(merged)))
-    assert len(again) == len(merged) and again[0]["evidence"] == merged[0]["evidence"]
+    assert len(again) == len(merged) and [r["basis"] for r in again] == [r["basis"] for r in merged]
+    assert again[0]["evidence"] == merged[0]["evidence"]
 
 
 def test_critical_parts_come_first_among_equals(tmp_path):
@@ -635,3 +642,115 @@ def test_attaching_never_costs_the_report():
     broken = {"kind": "coverage", "mutants": "not a list", "analysis": {}}
     R.attach(broken)
     assert broken["recommendations"] == [] and broken["recommendation_notes"][0].startswith("no recommendation could be made: ")
+
+
+# ---- corrections after the independent review
+
+NOT_RUN = ("not_verified", "not selected for this run", "not_run", {})
+
+
+def test_a_currency_requirement_that_did_not_run_is_never_asked_for_again(tmp_path):
+    # `verify --engine manufacturing`: A-NET and A-FAB exist but did not run, so the runner says nothing established either file
+    p = project_at(tmp_path, intent="circuitique_intent: 1\nrequirements:\n  - {id: A-NET, kind: artifact.netlist_current}\n"
+                                    "  - {id: A-FAB, kind: artifact.fabrication_current}\n",
+                   arts={"schematic": "x.kicad_sch", "netlist": "x.net", "board": "x.kicad_pcb", "gerbers": "fab"})
+    rep = verify_report([("A-NET", "artifact.netlist_current", {}, *NOT_RUN), ("A-FAB", "artifact.fabrication_current", {}, *NOT_RUN)],
+                        lineage=["nothing established that the netlist file was exported from the current schematic",
+                                 "nothing established that the gerbers file was exported from the current board"],
+                        engines=(("manufacturing", "completed"), ("kicad", "not_run")))
+    res = R.recommend(rep, p)
+    assert [r for r in res["recommendations"] if r["category"] == "artifact_currency"] == []
+    assert "kind: artifact." not in json.dumps([r["template"] for r in res["recommendations"]])
+    assert any("A-NET" in n and "A-FAB" in n and "execution status" in n for n in res["notes"])     # the note covers what did not run
+
+
+def test_a_currency_requirement_that_does_not_pass_is_named_with_its_reason(tmp_path):
+    # every currency requirement passes, but M-POS (which the runner takes as showing the assembly file current) is not verified,
+    # because the assembler's zero rotation of J3 is not established; its finding carries the footprint's coordinates
+    p = project_at(tmp_path, intent="circuitique_intent: 1\nrequirements:\n  - {id: A-POS, kind: artifact.placement_current, role: kicad_pos}\n"
+                                    "  - {id: M-POS, kind: mfg.placement_position}\n",
+                   arts={"board": "x.kicad_pcb", "placement": "pos.csv", "kicad_pos": "kpos.csv"})
+    why = ("J3 (Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical): the assembler's zero rotation is not established; state "
+           "rotation_offset for the part or a group, a convention-file entry, or rotation_zero: footprint")
+    found = [{"engine": "manufacturing", "kind": "mfg.placement_position.information_missing", "message": why, "items": ["J3"], "severity": "warning"}]
+    rep = verify_report([("A-POS", "artifact.placement_current", {"role": "kicad_pos"}, "pass", "same", "completed", {}),
+                         ("M-POS", "mfg.placement_position", {}, "not_verified", why, "completed", {})],
+                        lineage=["nothing established that the placement file was exported from the current board"], findings=found,
+                        engines=(("manufacturing", "completed"), ("kicad", "completed")))
+    recs = R.recommend(rep, p)["recommendations"]
+    assert "kind: mfg.placement_position" not in json.dumps([r["template"] for r in recs])      # M-POS exists: nothing new to add
+    (named,) = [r for r in recs if r["category"] == "artifact_currency"]
+    assert named["requirement_kind"] == "mfg.placement_position" and named["affects"]["requirements"] == ["M-POS"] and named["template"] is None
+    assert "M-POS (mfg.placement_position) is not verified" in named["gap"] and "zero rotation is not established" in named["gap"]
+    assert named["missing_information"] == "what M-POS needs to pass on this project" and "2.54" not in named["gap"]
+    # the finding itself asks for the convention, with a template of placeholders
+    (info,) = [r for r in recs if r["category"] == "missing_requirement"]
+    assert yaml.safe_load(info["template"].split("\n", 1)[1])["manufacturing"]["placement"]["parts"]["J3"]["rotation_offset"].startswith("<ENGINEER")
+
+
+def test_findings_lose_the_designs_coordinates_and_are_one_recommendation(tmp_path):
+    msgs = {"J1": "J1 (Conn:Header): the reference point is not established; candidates from the footprint, for information: the footprint anchor "
+                  "(27.0000, -13.4000), the pad centre (28.2700, -13.4000); the row gives (27.0000, -13.4000)",
+            "J3": "J3 (Conn:Header): the reference point is not established; candidates from the footprint, for information: the footprint anchor "
+                  "(54.0000, 22.0000), the pad centre (55.2700, 22.0000); the row gives 54.0, 22.0"}
+    found = [{"engine": "manufacturing", "kind": "mfg.placement_position.information_missing", "message": m, "items": [r], "severity": "warning"}
+             for r, m in msgs.items()]
+    rep = verify_report([("M-POS", "mfg.placement_position", {}, "not_verified", msgs["J1"], "completed", {})], findings=found,
+                        engines=(("manufacturing", "completed"),))
+    (r,) = R.from_verification(rep)
+    assert r["affects"]["parts"] == ["J1", "J3"] and r["addresses"] == 2
+    assert r["missing_information"] == "the information mfg.placement_position says it needs for each listed part"
+    text = json.dumps({k: r[k] for k in ("gap", "why", "missing_information", "template", "evidence")})
+    for number in {x for m in msgs.values() for x in re.findall(r"-?\d+\.\d+", m)}:      # 27.0000, -13.4000, 28.2700, 54.0, ...
+        assert number not in text
+    assert "the reference point is not established" in r["gap"]
+
+
+def test_a_targeted_run_lists_only_what_it_mutated(tmp_path):
+    # a targeted run on C2 and C4; the specification leaves the values of C2, C4, J1 and J2 open, and only C2 and C4 were mutated
+    p = project_at(tmp_path, spec="parts:\n  C2: {}\n  C4: {}\n  J1: {}\n  J2: {}\nnets:\n  N: [C2.1, C4.1, J1.1, J2.1]\n")
+    records = [rec(f"value_x10:{c}", [c], structural_netlist="missed:S-NET") for c in ("C2", "C4")]
+    rep = {**coverage_report(records, VALUE_REQS), "selection": {"selectors": ["part=C2,C4", "operator=value_x10"]}}
+    recs = R.recommend(rep, p)["recommendations"]
+    observed = [r for r in recs if r["basis"] == "observed"]
+    (value,) = observed
+    assert value["affects"]["parts"] == ["C2", "C4"] and set(yaml.safe_load(value["template"])["parts"]) == {"C2", "C4"}
+    (general,) = [r for r in recs if r["basis"] == "general" and r["missing_information"].startswith("the intended value")]
+    assert general["affects"]["parts"] == ["J1", "J2"] and recs.index(value) < recs.index(general)
+
+
+def test_a_selection_that_names_no_subject_is_capped():
+    rep = coverage_report(VALUE_RECORDS[:2], VALUE_REQS)
+    never = [r for r in R.from_coverage(rep) if r["category"] == "requirement_scope"]
+    assert never and all(r["targeted_test"].endswith("--select category=design --max-per-operator 4") for r in never)
+    named = next(r for r in R.from_coverage(rep) if r["category"] == "missing_requirement")
+    assert "--max-per-operator" not in named["targeted_test"]          # part= names its subjects: every matching target is made
+    wire = rec("wire_deleted:x.kicad_sch:7", ["U1"], aspects=("connectivity",), structural_netlist="missed:S-NET")
+    (w,) = on_mutants(R.from_coverage(coverage_report([wire], VALUE_REQS)))
+    assert w["targeted_test"] == "circuitique coverage project.yaml --select operator=wire_deleted --max-per-operator 4"
+    assert R.targeted_run(w["targeted_test"]) == {"select": ["operator=wire_deleted"], "engines": [], "cap": 4}
+    assert R.targeted_run("circuitique coverage p --select part=R1 --max-per-operator x") is None
+    assert R.targeted_run("circuitique coverage p --select part=R1 --max-per-operator 2 --max-per-operator 3") is None
+
+
+def test_passive_parts_are_known_by_their_stock_symbol_too(tmp_path):
+    from helpers import make_net
+    net = make_net({"RF1": ("10k", "R_0603"), "CG1": ("1n", "C_0603"), "X1": ("thing", "X")},
+                   {"A": [("RF1", "1"), ("CG1", "1"), ("X1", "1")], "B": [("RF1", "2"), ("CG1", "2"), ("X1", "2")]})
+    for ref, symbol in (("RF1", 'Device") (part "R_Small'), ("CG1", 'Device") (part "C')):
+        head, rest = net.split(f'(ref "{ref}")', 1)
+        net = head + f'(ref "{ref}")' + rest.replace('L") (part "P', symbol, 1)
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj" / "x.net").write_text(net)
+    # RF1 and CG1 are a resistor and a capacitor by their symbols although their references do not say so: the value operators change
+    # them, so the targeted test is a coverage selection; X1 is neither, so its test is the structural mutation run
+    p = project_at(tmp_path, spec="parts:\n  RF1: {}\n  CG1: {}\n  X1: {value: thing}\nnets:\n  A: [RF1.1, CG1.1, X1.1]\n  B: [RF1.2, CG1.2, X1.2]\n",
+                   arts={"netlist": "x.net"})
+    (value,) = [r for r in R.from_configuration(p) if r["missing_information"].startswith("the intended value")]
+    assert value["affects"]["parts"] == ["CG1", "RF1"]
+    assert value["targeted_test"] == ("circuitique coverage project.yaml --select part=CG1,RF1 "
+                                      "--select operator=value_div10,value_plus20pct,value_x10")
+    p2 = project_at(tmp_path, spec="parts:\n  RF1: {value: 10k}\n  CG1: {value: 1n}\n  X1: {}\nnets:\n  A: [RF1.1, CG1.1, X1.1]\n"
+                                   "  B: [RF1.2, CG1.2, X1.2]\n", arts={"netlist": "x.net"})
+    (other,) = [r for r in R.from_configuration(p2) if r["missing_information"].startswith("the intended value")]
+    assert other["affects"]["parts"] == ["X1"] and other["targeted_test"].startswith("circuitique mutate spec.yaml x.net")
