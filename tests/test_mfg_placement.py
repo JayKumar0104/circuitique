@@ -94,10 +94,20 @@ def test_bottom_parts_need_a_stated_convention(tmp_path):
     assert r["verdict"] == "not_verified" and "bottom" in r["reason"]
 
 
-@pytest.mark.parametrize("missing", ["origin", "y_axis", "units", "rotation", "point", "tolerance"])
+@pytest.mark.parametrize("missing", ["origin", "y_axis", "units", "rotation", "tolerance"])
 def test_nothing_of_the_convention_is_assumed(tmp_path, missing):
     r, _, _ = pos(tmp_path, rows_of(BODY), TURN_BOARD, {k: v for k, v in OFFSET.items() if k != missing})
     assert r["verdict"] == "not_verified" and missing in r["reason"]
+
+
+def test_the_point_is_needed_only_where_nothing_states_it(tmp_path):
+    """The point may be stated part by part: OFFSET states it for all six parts, so the block need not. Without those rules no
+    position is compared (rotations still are: rotation_zero), and the requirement is not verified."""
+    assert pos(tmp_path, rows_of(BODY), TURN_BOARD, {k: v for k, v in OFFSET.items() if k != "point"})[0]["verdict"] == "pass"
+    r, found, _ = pos(tmp_path, rows_of(BODY), TURN_BOARD, {k: v for k, v in CONV.items() if k != "point"})
+    assert r["verdict"] == "not_verified" and r["scope"]["compared"] == 6
+    assert found == {("mfg.placement_position.information_missing", (ref,)) for ref in TURNS}
+    assert "the point the file gives for this part is not established" in r["reason"]
 
 
 def test_rotation_offset_is_added(tmp_path):

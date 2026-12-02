@@ -2,7 +2,8 @@
 
 Which point of each part the file gives, where the assembler's zero rotation is and how far a row may be off are resolved per
 part (see ``conventions``): intent parts, intent groups, convention-file parts, groups and default, then the placement block.
-Nothing is assumed: a part whose zero rotation no level states keeps its rotation uncompared, and the result is not a pass.
+Nothing is assumed: a part whose point no level states keeps its position uncompared, one whose zero rotation no level states
+its rotation, and the result is not a pass.
 """
 from __future__ import annotations
 
@@ -33,7 +34,7 @@ ALIASES = {
 }
 SIDES = {"top": "top", "t": "top", "front": "top", "f.cu": "top", "f": "top", "toplayer": "top", "bottom": "bottom", "b": "bottom",
          "bot": "bottom", "back": "bottom", "b.cu": "bottom", "bottomlayer": "bottom"}
-CONVENTION = ("origin", "y_axis", "units", "rotation", "point", "tolerance")
+CONVENTION = ("origin", "y_axis", "units", "rotation", "tolerance")       # the point may be stated part by part instead
 KEYS = ("columns", "delimiter", "single_side", "origin", "y_axis", "units", "rotation", "bottom", "point", "derive_from", "tolerance",
         "rotation_tolerance", "rotation_zero", "parts", "groups", "convention", "include", "source")
 FIELD_KEYS = {"point": "point", "centre": "offset or derive_from", "rotation_offset": "rotation_offset", "tolerance": "tolerance",
@@ -69,8 +70,7 @@ class PlacementConfig:
     frame_from: dict = field(default_factory=dict)    # frame field -> where it is stated
 
     def missing(self) -> list:
-        default = self.convention.default if self.convention else None
-        return [k for k in CONVENTION if getattr(self, k) is None and not (k == "point" and default is not None and default.point)]
+        return [k for k in CONVENTION if getattr(self, k) is None]
 
     def block(self) -> Rule:
         """The placement block as the last level of every part: the project's defaults."""
@@ -294,8 +294,11 @@ LOCATIONS = {"anchor": "footprint anchor", "pad_centre": "centre of the numbered
 
 
 def point_of(res: Resolved, fp: Footprint) -> tuple:
-    """(board point, None, location) the row must give for this part, or (None, what is missing, location)."""
+    """(board point, None, location) the row must give for this part, or (None, what is missing, location). ``point``: no level
+    states which point it is; ``information``: a body centre, and not how to find it."""
     point = res.values.get("point")
+    if point is None:
+        return None, "point", ""
     if point == "anchor":
         return (fp.x, fp.y), None, LOCATIONS["anchor"]
     if point == "pad_centre":
@@ -420,6 +423,9 @@ def check_position(c: Check, params: dict, cfg: PlacementConfig, data: bytes, ge
         p, why, it.location = point_of(it.res, fp)
         if p is not None:
             it.expected = in_frame(cfg, fp, origin, p)
+        elif why == "point":
+            c.need(f"{r.ref} ({fp.name}): the point the file gives for this part is not established; state point for the part or a group, "
+                   "a convention-file entry, or point in the placement block", r.ref)
         elif why == "information":
             cand = ", ".join(f"{k} ({_xy(in_frame(cfg, fp, origin, v))})" for k, v in _candidates(fp).items())
             c.need(f"{r.ref}: the file must give the body centre, and where that is has not been stated (an offset from the footprint "

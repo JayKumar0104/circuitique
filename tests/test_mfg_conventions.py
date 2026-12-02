@@ -168,6 +168,65 @@ def test_smt_and_through_hole_rows_in_one_intent(tmp_path):
     assert "2.54 mm against the tolerance of 2.5 mm (group 1: assembler capability sheet)" in msg["J4"]
 
 
+# ---- the point is stated where it is known; nothing gives it to the rest
+
+# U1 (SOIC) at file (110, 110), rotation 0: anchor (10, -10), 0 + 0 = 0 deg. R1 (0603) at (115, 112), rotation 90: anchor
+# (15, -12), 90 + 0 = 90 deg. J3 as above: pad centre (28.27, -13.4), 90 + 270 = 0 deg. C1 (0603 capacitor) at (120, 115),
+# rotation 0: anchor (20, -15).
+COVERED = [fp("U1", 110, 110, 0, name="Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", pads=[pad("1", 0, 0)]),
+           fp("R1", 115, 112, 90, name="Resistor_SMD:R_0603_1608Metric", pads=[pad("1", 0, 0)]), header()]
+C1 = fp("C1", 120, 115, 0, name="Capacitor_SMD:C_0603_1608Metric", pads=[pad("1", 0, 0)])
+ASSEMBLER = {"circuitique_convention": 1, "name": "assembler X",
+             "groups": [{"match": {"footprint": "Package_SO:*"}, "point": "anchor", "rotation_offset": 0, "status": "documented",
+                         "reference": "assembler X placement guide, issue 3, 2026-01-15"},
+                        {"match": {"footprint": "Resistor_SMD:*"}, "point": "anchor", "rotation_offset": 0, "status": "user"}],
+             "parts": {"J3": {"point": "pad_centre", "rotation_offset": 270, "status": "derived", "source": "header drawing"}}}
+NO_POINT = {**FRAME, "tolerance": "0.05 mm", "groups": [{"match": {"parts": "J*"}, "tolerance": "2.5 mm"}]}     # no point in the block
+ROWS3 = [("U1", "10.02", "-10", "0"), ("R1", "15", "-12.03", "90"), ("J3", "29.0", "-13.4", "0")]      # 0.02, 0.03 and 0.73 mm off
+
+
+def test_groups_and_parts_give_every_point_without_a_default(tmp_path):
+    r, found, _ = pos(tmp_path, NO_POINT, ROWS3, *COVERED, convention=ASSEMBLER)
+    assert r["verdict"] == "pass" and r["scope"]["compared"] == 3 and not found
+    assert {x["ref"]: x["convention"]["point_from"] for x in r["scope"]["rows"]} == {
+        "U1": "convention groups 1", "R1": "convention groups 2", "J3": "convention parts J3"}
+    # U1 0.1 mm off (more than 0.05) and J3 31.0 - 28.27 = 2.73 mm off (more than 2.5) fail; R1 still passes
+    r, found, _ = pos(tmp_path, NO_POINT, [("U1", "10.1", "-10", "0"), ROWS3[1], ("J3", "31.0", "-13.4", "0")], *COVERED, convention=ASSEMBLER)
+    assert r["verdict"] == "fail" and found == {("placement.position", ("U1",)), ("placement.position", ("J3",))}
+
+
+def test_a_part_no_level_gives_a_point_is_not_compared_in_position(tmp_path):
+    # C1 is in no group and has no entry: its position is not compared; its rotation is, where a group states its zero rotation
+    section = {**NO_POINT, "groups": [*NO_POINT["groups"], {"match": {"parts": "C*"}, "rotation_offset": "0"}]}
+    r, found, _ = pos(tmp_path, section, [*ROWS3, ("C1", "99", "99", "0")], *COVERED, C1, convention=ASSEMBLER)
+    assert r["verdict"] == "not_verified" and r["scope"]["compared"] == 4 and found == {(NEED, ("C1",))}
+    assert r["reason"] == ("C1 (Capacitor_SMD:C_0603_1608Metric): the point the file gives for this part is not established; state point "
+                           "for the part or a group, a convention-file entry, or point in the placement block")
+    rec = record(r, "C1")
+    assert (rec["compared"], rec["result"], rec["convention"]["point_status"], rec["expected"]["x"]) == (["rotation"], "not compared", "not established", None)
+    assert [x["result"] for x in r["scope"]["rows"] if x["ref"] != "C1"] == ["pass", "pass", "pass"]
+    # its rotation, 90 against 0, still fails the requirement
+    r, found, _ = pos(tmp_path, section, [*ROWS3, ("C1", "99", "99", "90")], *COVERED, C1, convention=ASSEMBLER)
+    assert r["verdict"] == "fail" and ("placement.rotation", ("C1",)) in found and "at a position that is not compared" in r["reason"]
+    # without the C* group nothing at all is stated for C1: neither is compared, and the three others are
+    r, _, rep = pos(tmp_path, NO_POINT, [*ROWS3, ("C1", "20", "-15", "0")], *COVERED, C1, convention=ASSEMBLER)
+    assert r["verdict"] == "not_verified" and r["scope"]["compared"] == 3 and record(r, "C1")["compared"] == []
+    msgs = [f["message"] for f in rep["findings"] if f["items"] == ["C1"]]
+    assert len(msgs) == 2 and "the point the file gives" in msgs[0] and "zero rotation is not established" in msgs[1]
+    assert r["reason"].endswith("(and 1 more)")
+
+
+def test_a_point_in_the_block_still_covers_every_other_part(tmp_path):
+    """The placement block's point applies to every part nothing else covers, as before (C1 at its anchor, (20, -15))."""
+    section = {**FRAME, "point": "anchor", "tolerance": "0.05 mm", "rotation_zero": "footprint",
+               "groups": [{"match": {"parts": "J*"}, "point": "pad_centre", "rotation_offset": "270", "tolerance": "2.5 mm"}]}
+    r, found, _ = pos(tmp_path, section, [*ROWS3, ("C1", "20", "-15", "0")], *COVERED, C1)
+    assert r["verdict"] == "pass" and r["scope"]["compared"] == 4 and not found
+    assert {x["ref"]: x["convention"]["point_from"] for x in r["scope"]["rows"]} == {
+        "U1": "placement block", "R1": "placement block", "J3": "group 1", "C1": "placement block"}
+    assert pos(tmp_path, section, [*ROWS3, ("C1", "20.06", "-15", "0")], *COVERED, C1)[1] == {("placement.position", ("C1",))}
+
+
 # ---- precedence
 
 # U1 at board file (110, 110), rotation 0, top. Its candidate points in the frame:
