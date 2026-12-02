@@ -987,3 +987,141 @@ def test_the_in_process_way_restores_cached_versions(tmp_path, fake_kicad):
     p = project(tmp_path, "erc.clean")
     run(p, [Tooled(True)], operators=["kicad_cli_no_data"])
     assert all("-tool" not in k[0] for k in kicad_cli._versions) and before.items() <= kicad_cli._versions.items()
+
+
+# ---- targeted campaigns (see selection.py)
+
+from circuitique.verify.selection import SelectionError, build as select  # noqa: E402
+
+OLD_KEYS = {"format", "tool", "kind", "project", "seed", "cap", "identity", "kicad_cli", "cancelled", "originals_unchanged", "columns", "baseline",
+            "planned", "states", "inapplicable", "unavailable", "sampled", "recipes", "mutants", "analysis", "runtime"}
+
+
+def test_an_untargeted_report_gains_only_an_empty_selection(tmp_path):
+    p = project(tmp_path, "mfg.bom_consistency")
+    rep = run(p, [consistent(p)])
+    assert set(rep) == OLD_KEYS | {"selection"} and rep["selection"] is None
+    assert not any(k in m for m in rep["mutants"] for k in ("subjects", "selected_by", "target_confirmed", "confirmed"))
+    assert set(rep["baseline"]) == {"outcome", "counts", "engines", "not_passing", "checks_without_a_pass", "stated"}
+
+
+def test_a_targeted_campaign_is_about_its_mutants_only(tmp_path):
+    p = project(tmp_path, "mfg.bom_consistency")
+    e = consistent(p)
+    rep = run(p, [e], selection=select(["part=C1"]))
+    # by hand, of TABLE_OPS: C1's own BOM row (value, quantity, missing row) and its placement row (shift); the controls name no part
+    assert [m["id"] for m in rep["mutants"]] == ["bom_value:C1", "bom_quantity:C1", "bom_row_missing:C1", "placement_shift:C1"]
+    assert e.calls == 1 + 3          # the baseline and the three BOM mutants; the placement mutant reuses the BOM check's answer
+    s = rep["selection"]
+    assert s["clauses"] == [["part=C1"]] and s["selectors"] == ["part=C1"] and s["engines"] is None and s["cap"] == 0
+    assert {x["operator"]: (x["targets"], x["matched"], x["made"], x["excluded"]) for x in s["operators"]} == {
+        "bom_value": (3, 1, 1, 2), "bom_quantity": (3, 1, 1, 2), "bom_row_missing": (3, 1, 1, 2), "placement_shift": (2, 1, 1, 1),
+        "control_none": (1, 0, 0, 1), "control_bom_order": (1, 0, 0, 1), "control_bom_quoting": (1, 0, 0, 1)}
+    assert "these 4 selected mutants only" in s["about"]
+    for m in rep["mutants"]:
+        assert m["selected_by"] == ["part=C1"] and m["target_confirmed"] is True and m["confirmed"]["parts"] == ["C1"]
+        assert m["subjects"] == {"parts": ["C1"], "pins": [], "nets": [], "pads": []}
+    a = rep["analysis"]
+    assert (a["defects_executed"], a["defects_detected"], a["controls_executed"]) == (4, 3, 0)
+    text = render_text(rep)
+    assert text.startswith("Circuitique coverage: demo, selected mutants only") and "SELECTION: part=C1" in text
+    assert "COUNTS ARE ABOUT THESE 4 MUTANTS ONLY" in text and "of these, design and consistency defects: 3 of 4 executed" in text
+    assert "bom_value:C1 (executed): BOM row of C1" in text and "      detected by: Q0 (BOM consistency)" in text
+    assert "    placement_shift:C1 (executed)" in text and "design and consistency defects: 3 of 4 executed mutants" not in text
+
+
+def test_a_change_that_does_not_involve_the_target_is_invalid_and_not_counted(tmp_path, monkeypatch):
+    def fn(by):          # a sloppy mutant: it claims C1's row and changes R9's (row 3), and its witness believes it
+        m = by["bom_value:C1"]
+        m.edit = mutators._table_edit("bom", lambda t: t.set(3, t.value, "2k"))
+        m.check = lambda copy: mutators.Witness("valid", "trusted")
+    spoil(monkeypatch, fn)
+    p = project(tmp_path, "mfg.bom_consistency")
+    rep = run(p, [consistent(p)], selection=select(["part=C1"]))
+    m = {x["id"]: x for x in rep["mutants"]}["bom_value:C1"]
+    assert m["state"] == "invalid" and m["target_confirmed"] is False and m["cells"] == {}
+    assert m["reason"] == "the confirmed change does not involve the selected target (it shows parts R9)"
+    assert (rep["states"]["invalid"], rep["analysis"]["defects_executed"], rep["analysis"]["defects_detected"]) == (1, 3, 2)
+    # selected by its operator alone, the witness's own confirmation is enough
+    rep = run(load_project(p.path), [consistent(p)], selection=select(["operator=bom_value"]))
+    assert {x["id"]: x["target_confirmed"] for x in rep["mutants"]}["bom_value:C1"] is True
+
+
+def test_withheld_is_never_detected_in_a_targeted_campaign(tmp_path):
+    p = project(tmp_path, "mfg.bom_consistency")
+    want = good_rows(p)
+    rep = run(p, [Fake(lambda d: ok() if rows(d) == want else ok(Verdict.INDETERMINATE))], selection=select(["part=C1"]))
+    a = rep["analysis"]
+    assert a["defects_detected"] == 0 and a["withheld_only"] == 3 and a["checks"]["bom"]["counts"]["withheld"] == 3
+    text = render_text(rep)
+    assert "pass withheld by: Q0 (BOM consistency)" in text and "  detected by:" not in text and "0 of 4 executed made" in text
+
+
+def test_a_selection_that_matches_no_mutation_does_not_start(tmp_path):
+    p = project(tmp_path, "mfg.bom_consistency")
+    e = consistent(p)
+    with pytest.raises(coverage.NoMutation) as x:       # R9 has no placement row
+        run(p, [e], selection=select(["part=R9", "operator=placement_shift"]))
+    assert e.calls == 0 and str(x.value).startswith("not started: the selection matches no mutation (part=R9 and operator=placement_shift)")
+    assert "placement_shift: none of its 2 target(s) matches the selection" in str(x.value)
+    why = {u["operator"]: u["reason"] for u in x.value.unmatched}
+    assert why["bom_value"] == "not selected by operator=placement_shift" and why["value_x10"] == "not among the operators or categories of this campaign"
+
+
+def test_a_selector_that_names_nothing_stops_before_any_engine_runs(tmp_path):
+    p = project(tmp_path, "mfg.bom_consistency")
+    e = consistent(p)
+    with pytest.raises(SelectionError, match="part=RF9 matches nothing in this project"):
+        run(p, [e], selection=select(["part=RF9"]))
+    with pytest.raises(SelectionError, match="no such engine: spice"):
+        run(p, [e], selection=select(["part=C1"], engines=["spice"]))
+    with pytest.raises(SelectionError, match=r"net=INPUT matches nothing in this project \(did you mean /INP"):
+        run(p, [e], selection=select(["net=INPUT"]))      # without kicad-cli the nets come from the netlist file and the board
+    assert e.calls == 0
+
+
+def test_only_the_engines_named_are_run(tmp_path):
+    p = project(tmp_path, "mfg.bom_consistency", "mfg.placement_rows")
+    b, q = consistent(p), consistent(p, kind="mfg.placement_rows", role="placement")
+    rep = run(p, [b, q], selection=select(engines=[q.name]))
+    assert b.calls == 0 and set(cells(rep, "bom").values()) == {"not_evaluated"}
+    assert {m["cells"]["bom"]["detail"] for m in rep["mutants"] if m["state"] == "executed"} == {"its engine is not run in this campaign"}
+    base = rep["baseline"]
+    assert (base["not_run"], base["checks_not_run"], base["not_passing"], base["checks_without_a_pass"]) == (["Q0"], ["bom"], [], [])
+    c = cells(rep, "placement", "inconsistency")      # the placement check still detects both shifted rows
+    assert (c["placement_shift:C1"], c["placement_shift:C2"]) == ("detected", "detected") and coverage.exit_code(rep) == 0
+    assert rep["selection"]["clauses"] == [] and rep["selection"]["engines"] == [q.name] and rep["cap"] == 0
+    text = render_text(rep)
+    assert f"ENGINES RUN: {q.name} only" in text and "not evaluated: 1 requirement(s) of engines this campaign does not run (Q0)" in text
+
+
+def test_targeted_records_are_kept_apart_in_the_checkpoint(tmp_path):
+    p = project(tmp_path, "mfg.bom_consistency")
+    ck = str(tmp_path / "ck.jsonl")
+    run(p, [consistent(p)], checkpoint=ck, selection=select(["part=C1"]))
+    e = consistent(p)
+    rep = run(p, [e], checkpoint=ck)        # untargeted: nothing of the targeted campaign is taken over
+    assert e.calls == 1 + 9 + 1 + 2 and not any("subjects" in m for m in rep["mutants"])
+    e = consistent(p)
+    again = run(p, [e], checkpoint=ck, selection=select(["part=C1"]))
+    assert e.calls == 1 and all(m["target_confirmed"] for m in again["mutants"])      # the targeted campaign resumes from its own
+
+
+def test_command_line_selection(tmp_path, capsys):
+    import argparse
+    p = project(tmp_path, "structure.netlist")
+    Path(p.path).write_text(Path(p.path).read_text() + "coverage:\n  targets:\n    c1: {select: {part: [C1], category: [inconsistency]}, text: first capacitor}\n")
+    ap = argparse.ArgumentParser()
+    coverage.add_coverage_command(ap.add_subparsers())
+    out = tmp_path / "r.json"
+    for argv in (["--select", "part=C1", "--select", "category=inconsistency"], ["--target", "c1"]):
+        args = ap.parse_args(["coverage", p.path, *argv, "--workers", "2", "--json", str(out)])
+        assert args.max_per_operator is None and args.func(args) in (0, 3)
+        rep = json.loads(out.read_text())
+        assert rep["cap"] == 0 and rep["selection"]["clauses"] == [["part=C1", "category=inconsistency"]]
+        assert {m["id"].split(":")[1] for m in rep["mutants"]} == {"C1", "all"} and {m["category"] for m in rep["mutants"]} == {"inconsistency"}
+        assert "COUNTS ARE ABOUT THESE" in capsys.readouterr().out
+    assert rep["selection"]["named"] == [{"name": "c1", "select": {"part": ["C1"], "category": ["inconsistency"]}, "engines": [], "text": "first capacitor"}]
+    args = ap.parse_args(["coverage", p.path, "--select", "part=C1", "--max-per-operator", "1", "--category", "control_clean", "--workers", "1"])
+    with pytest.raises(coverage.NoMutation, match="not among the operators or categories of this campaign"):
+        args.func(args)

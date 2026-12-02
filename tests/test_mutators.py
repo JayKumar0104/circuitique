@@ -275,7 +275,8 @@ def test_without_kicad_the_operators_are_unavailable_and_named(plan):
     made = {m.operator for m in plan.mutations}
     assert not made & names
     listed = made | names | {x["operator"] for x in plan.inapplicable}
-    assert listed == {o.name for o in mutators.OPERATORS}      # nothing is dropped silently
+    # nothing is dropped silently; an operator made only for a selection is no part of an untargeted campaign at all
+    assert listed == {o.name for o in mutators.OPERATORS if not o.targeted} and [o.name for o in mutators.OPERATORS if o.targeted] == ["pin_disconnected"]
 
 
 def test_missing_artifact_makes_an_operator_inapplicable(tmp_path, no_kicad):
@@ -980,3 +981,366 @@ def test_a_distribution_version_suffix_still_reproduces_the_netlist():
     suffix = base.replace(b'(tool "Eeschema 10.0.8")', b'(tool "Eeschema 10.0.8-10.0.8~ubuntu24.04.1")')
     other = base.replace(b'(tool "Eeschema 10.0.8")', b'(tool "Eeschema 10.0.1")')
     assert _renet(suffix, base) == base and _renet(other, base) != base
+
+
+# ---- what a mutant changes, and selections (see selection.py)
+
+# The untargeted plan of the fixture without KiCad, recorded with the code as it was before selections existed (seed 0).
+UNTARGETED = {1: ["bom_value:C2", "bom_quantity:R9", "bom_dnp_populated:R9", "bom_mpn:C1", "bom_footprint:R9", "bom_row_missing:R9",
+                  "placement_row_missing:C1", "placement_row_extra:R901", "placement_shift:C2", "placement_shift_small:C2", "placement_rot90:C1",
+                  "placement_rot180:C1", "placement_side:C2", "placement_inch:all", "placement_origin:all", "control_none:none", "control_bom_order:bom",
+                  "control_bom_quoting:bom", "control_netlist_layout:netlist", "control_schematic_newline:schematic", "control_board_newline:board",
+                  "limit_relaxed:requirements.1.min", "limit_unit:requirements.1.max", "stimulus_value:scenarios.nominal.sources.V1.dc",
+                  "binding_value:models.C1.expect_value", "requirement_deleted:S1", "evidence_old_revision:bom"],
+              0: ["bom_value:C1", "bom_value:C2", "bom_value:R9", "bom_quantity:C1", "bom_quantity:C2", "bom_quantity:R9", "bom_dnp_populated:R9",
+                  "bom_mpn:C1", "bom_mpn:R9", "bom_footprint:C1", "bom_footprint:C2", "bom_footprint:R9", "bom_row_missing:C1", "bom_row_missing:C2",
+                  "bom_row_missing:R9", "placement_row_missing:C1", "placement_row_missing:C2", "placement_row_extra:R901", "placement_shift:C1",
+                  "placement_shift:C2", "placement_shift_small:C1", "placement_shift_small:C2", "placement_rot90:C1", "placement_rot90:C2",
+                  "placement_rot180:C1", "placement_rot180:C2", "placement_side:C1", "placement_side:C2", "placement_inch:all", "placement_origin:all",
+                  "control_none:none", "control_bom_order:bom", "control_bom_quoting:bom", "control_netlist_layout:netlist",
+                  "control_schematic_newline:schematic", "control_board_newline:board", "limit_relaxed:requirements.1.max",
+                  "limit_relaxed:requirements.1.min", "limit_relaxed:requirements.2.min", "limit_unit:requirements.1.max", "limit_unit:requirements.1.min",
+                  "stimulus_value:scenarios.nominal.sources.V1.dc", "binding_value:models.C1.expect_value", "requirement_deleted:S1",
+                  "requirement_deleted:V1", "requirement_deleted:Z", "evidence_old_revision:netlist", "evidence_old_revision:bom",
+                  "evidence_old_revision:placement", "evidence_old_revision:board", "evidence_old_revision:schematic"]}
+
+
+@pytest.mark.parametrize("cap", [1, 0])
+def test_an_untargeted_plan_is_what_it_was(tmp_path, no_kicad, cap):
+    pl = generate(load_project(str(build(sub(tmp_path)))), workdir=str(tmp_path / "w"), cap=cap)
+    assert [m.id for m in pl.mutations] == UNTARGETED[cap] and pl.selected == [] and pl.unmatched == []
+    listed = {x["operator"] for x in pl.inapplicable + pl.unavailable + pl.sampled}
+    assert "pin_disconnected" not in listed and all(m.selected is None for m in pl.mutations)
+    assert all("subjects" not in m.info() and "scenario" not in m.info() for m in pl.mutations)     # the records do not change
+
+
+def test_subjects_of_table_and_intent_mutations(plan):
+    empty = {"parts": (), "pins": (), "nets": (), "pads": ()}
+    assert get(plan, "bom_value:C2").subjects == {**empty, "parts": ("C2", "C4")}      # one BOM row holds C2 and C4
+    assert get(plan, "placement_inch:all").subjects == {**empty, "parts": ("C1", "C2")}
+    assert get(plan, "placement_row_extra:R901").subjects == {**empty, "parts": ("R901",)}
+    assert get(plan, "control_none:none").subjects == empty and get(plan, "evidence_old_revision:bom").subjects == empty
+    m = get(plan, "stimulus_value:scenarios.nominal.sources.V1.dc")
+    assert (m.scenario, m.requirement, m.subjects) == ("nominal", None, empty)
+    m = get(plan, "limit_relaxed:requirements.1.max")
+    assert (m.scenario, m.requirement) == (None, "V1")
+    assert get(plan, "binding_value:models.C1.expect_value").scenario is None
+
+
+def test_a_selection_makes_every_matching_target(tmp_path, no_kicad):
+    from circuitique.verify.selection import build as select
+    p = load_project(str(build(sub(tmp_path))))
+    pl = generate(p, workdir=str(tmp_path / "a"), cap=0, selection=select(["part=C1"]))
+    # by hand: C1 has a BOM row of its own (value, quantity, MPN, footprint, missing row; its DNP cell is empty, so no DNP
+    # mutant), a placement row (missing, two shifts, two rotations, side), and is among all the rows (inches, origin)
+    assert [m.id for m in pl.mutations] == ["bom_value:C1", "bom_quantity:C1", "bom_mpn:C1", "bom_footprint:C1", "bom_row_missing:C1",
+                                            "placement_row_missing:C1", "placement_shift:C1", "placement_shift_small:C1", "placement_rot90:C1",
+                                            "placement_rot180:C1", "placement_side:C1", "placement_inch:all", "placement_origin:all"]
+    assert all(m.selected == (0,) for m in pl.mutations)
+    rec = {x["operator"]: x for x in pl.selected}
+    # bom_value: three rows (C1, the C2/C4 row, R9), one matches; bom_mpn: two rows have an MPN (C1, R9)
+    assert rec["bom_value"] == {"operator": "bom_value", "targets": 3, "matched": 1, "made": 1, "excluded": 2, "failed": 0}
+    assert rec["bom_mpn"] == {"operator": "bom_mpn", "targets": 2, "matched": 1, "made": 1, "excluded": 1, "failed": 0}
+    why = {x["operator"]: x["reason"] for x in pl.unmatched}
+    assert why["bom_dnp_populated"] == "none of its 1 target(s) matches the selection" and why["value_x10"] == "kicad-cli is not available"
+    assert why["requirement_deleted"] == "none of its 3 target(s) matches the selection"
+    assert why["pin_disconnected"] == "kicad-cli is not available"         # a part selector makes it, if it can be made
+    assert set(why) | set(rec) == {o.name for o in mutators.OPERATORS}      # every operator is accounted for
+
+
+def test_the_limit_applies_to_the_matching_targets_with_the_same_seeded_choice(tmp_path, no_kicad):
+    from circuitique.verify.selection import build as select
+    p = load_project(str(build(sub(tmp_path))))
+    pl = generate(p, workdir=str(tmp_path / "a"), cap=1, selection=select(["part=C1,C2"]))
+    # every placement operator has the targets C1 and C2, and both match: one of two is chosen exactly as without a selection
+    same = [m.id for m in pl.mutations if m.operator.startswith("placement_") and m.operator not in ("placement_inch", "placement_origin")]
+    assert same == [i for i in UNTARGETED[1] if i.split(":")[0] in {x.split(":")[0] for x in same}] and len(same) == 6
+    assert {x["operator"]: (x["matched"], x["made"]) for x in pl.selected}["bom_value"] == (2, 1)     # C1 and the C2/C4 row; one made
+
+
+def test_a_selection_that_names_nothing_stops_before_anything_is_made(tmp_path, no_kicad):
+    from circuitique.verify.selection import SelectionError, build as select
+    p = load_project(str(build(sub(tmp_path))))
+    # without kicad-cli the parts come from the netlist file, the board and the tables
+    with pytest.raises(SelectionError, match="part=RF9 matches nothing in this project"):
+        generate(p, workdir=str(tmp_path / "a"), selection=select(["part=RF9"]))
+    pl = generate(p, workdir=str(tmp_path / "b"), selection=select(["category=design"]))      # no design operator without KiCad
+    assert pl.mutations == [] and {x["operator"]: x["reason"] for x in pl.unmatched}["pin_disconnected"].startswith("made only when it is named")
+
+
+def test_confirmed_subjects_of_table_mutations(plan):
+    for mid, want in (("bom_value:C2", ["C2", "C4"]), ("placement_shift:C1", ["C1"]), ("placement_row_missing:C2", ["C2"]),
+                      ("bom_row_missing:R9", ["R9"]), ("placement_row_extra:R901", ["R901"])):
+        c = fresh(plan, safe(mid))
+        get(plan, mid).apply(c)
+        assert mutators.confirmed_subjects(c) == {"parts": want, "pins": [], "nets": [], "pads": []}, mid
+        c.cleanup()
+    c = fresh(plan, "nothing")
+    assert mutators.confirmed_subjects(c) == {"parts": [], "pins": [], "nets": [], "pads": []}
+
+
+# ---- where a pin connects, worked out from the drawing
+
+EXAMPLES = EXAMPLE.parent
+
+
+def kicad_nets(path: Path) -> dict:
+    """net name -> [(ref, pin)] of KiCad's own netlist export (the example's committed file), read with the span parser."""
+    from circuitique.verify.sexp_edit import Doc
+    d = Doc(path.read_bytes())
+    return {n.child("name").value(1): [(x.child("ref").value(1), x.child("pin").value(1)) for x in n.children("node")]
+            for n in d.root.child("nets").children("net")}
+
+
+def unexplained(sch: bytes, nets: dict) -> list:
+    """Pins that KiCad puts on a net of two or more pins, but whose computed point meets no wire end, label, junction or
+    other pin (the drawing would then not connect them)."""
+    from collections import Counter
+    from circuitique.verify.sexp_edit import Doc
+    doc = Doc(sch)
+    pins, items = mutators.pin_points(doc), mutators.sheet_items(doc)
+    meets = {x for _, a, b in items["wires"] for x in (a, b)} | set(items["labels"]) | set(items["junctions"])
+    count, where = Counter(q for _, _, q in pins), {(r, n): q for r, n, q in pins if r}
+    return [p for v in nets.values() if len(v) >= 2 for p in v if p not in where or not (where[p] in meets or count[where[p]] > 1)]
+
+
+def drawn_groups(sch: bytes) -> dict:
+    """(ref, pin) -> a group: the pins that the drawing of one sheet connects, worked out here from its wires (a wire end on
+    another wire joins them), junctions, labels (the same text joins) and power symbols (the same value joins)."""
+    from circuitique.verify.sexp_edit import Doc, prop
+    doc = Doc(sch)
+    pins, items = mutators.pin_points(doc), mutators.sheet_items(doc)
+    up: dict = {}
+
+    def find(x):
+        while up.setdefault(x, x) != x:
+            x = up[x]
+        return x
+
+    def join(a, b):
+        up[find(a)] = find(b)
+
+    def on(q, a, b):      # q on the segment a-b: collinear and between
+        cross = (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])
+        return cross == 0 and min(a[0], b[0]) <= q[0] <= max(a[0], b[0]) and min(a[1], b[1]) <= q[1] <= max(a[1], b[1])
+    points = {q for _, _, q in pins} | set(items["labels"]) | set(items["junctions"]) | {x for _, a, b in items["wires"] for x in (a, b)}
+    for _, a, b in items["wires"]:
+        join(a, b)
+        for q in points:
+            if on(q, a, b) and (q in (a, b) or q in items["junctions"] or q in items["labels"] or any(q == x for _, _, x in pins)
+                                or any(q in (c, d) for _, c, d in items["wires"])):
+                join(q, a)
+    named: dict = {}
+    for q, nodes in items["labels"].items():
+        named.setdefault(nodes[0].value(1), []).append(q)
+    power = {prop(s, "Reference").text: prop(s, "Value").text for s in doc.root.children("symbol") if prop(s, "Reference").text.startswith("#PWR")}
+    for r, _, q in pins:
+        if r in power:
+            named.setdefault(power[r], []).append(q)
+    for qs in named.values():
+        for q in qs[1:]:
+            join(q, qs[0])
+    return {(r, n): find(q) for r, n, q in pins if r and not r.startswith("#")}
+
+
+def grouped_otherwise(sch: bytes, nets: dict) -> list:
+    """KiCad's nets of two or more pins that the drawing, read with the computed pin points, does not reproduce exactly."""
+    g = drawn_groups(sch)
+    bad = [n for n, v in nets.items() if len(v) >= 2 and (any(p not in g for p in v) or len({g[p] for p in v}) != 1)]
+    nets_of: dict = {}
+    for n, v in nets.items():
+        for p in v:
+            if p in g:
+                nets_of.setdefault(g[p], set()).add(n)
+    return bad + sorted(x for ns in nets_of.values() if len(ns) > 1 for x in ns)
+
+
+@pytest.mark.parametrize("name, connected", [("sensor_frontend", 42), ("opamp_buffer", 26)])
+def test_every_connected_pin_meets_something_drawn(name, connected, monkeypatch):
+    """KiCad's netlist export of the example (its committed file) is the reference: every pin on a net of two or more pins
+    meets a wire end, label, junction or other pin at the computed point, and what the drawing joins there is that net."""
+    sch, nets = (EXAMPLES / name / f"{name}.kicad_sch").read_bytes(), kicad_nets(EXAMPLES / name / f"{name}.net")
+    assert sum(len(v) for v in nets.values() if len(v) >= 2) == connected
+    assert unexplained(sch, nets) == [] and grouped_otherwise(sch, nets) == []
+    # the comparison can fail: a mirrored symbol read as not mirrored (sensor_frontend has two, opamp_buffer none) ...
+    if b"(mirror y)" in sch:
+        assert unexplained(sch.replace(b"(mirror y)", b""), nets) and grouped_otherwise(sch.replace(b"(mirror y)", b""), nets)
+    # ... and symbols turned the other way round (both examples have parts at 90 degrees). A two-pin part turned by half a turn
+    # still meets something with both pins, so only the grouping shows it.
+    monkeypatch.setattr(mutators, "_ORIENT", {**mutators._ORIENT, 90: mutators._ORIENT[270], 270: mutators._ORIENT[90]})
+    assert grouped_otherwise(sch, nets)
+
+
+def test_the_transform_by_hand():
+    from circuitique.verify.sexp_edit import Doc
+    # Device:R has pin 1 at (0, 3.81) in the library, y up. Placed at (100, 50): unturned, pin 1 is 3.81 mm above (y smaller on
+    # the sheet); turned 90 degrees counter-clockwise it points left; mirrored top to bottom (mirror x) it is below; turned 90
+    # and then mirrored left to right (mirror y) it points right.
+    for at, mirror, want in (("100 50 0", "", (100, 46.19)), ("100 50 90", "", (96.19, 50)), ("100 50 0", "(mirror x)", (100, 53.81)),
+                             ("100 50 90", "(mirror y)", (103.81, 50)), ("100 50 180", "", (100, 53.81)), ("100 50 270", "", (103.81, 50))):
+        s = Doc(f'(symbol (lib_id "Device:R") (at {at}) {mirror} (unit 1))').root
+        assert mutators.place(s, 0, 3.81) == mutators._pt(*want), (at, mirror)
+    for bad in ('(symbol (at 1 2 45))', '(symbol (at 1 2 90) (mirror z))', '(symbol (at 1))'):
+        with pytest.raises(Invalid):
+            mutators.place(Doc(bad).root, 0, 0)
+
+
+SHEET = """(kicad_sch (lib_symbols (symbol "Device:R" (symbol "R_1_1" (pin passive line (at 0 3.81 270) (length 1.27) (number "1"))
+ (pin passive line (at 0 -3.81 90) (length 1.27) (number "2")))))
+ (symbol (lib_id "Device:R") (at 100 50 0) (unit 1) (property "Reference" "R1"))
+ (symbol (lib_id "Device:R") (at 120 50 0) (unit 1) (property "Reference" "R2"))
+ %s)"""
+
+
+def wire(a, b):
+    return f"(wire (pts (xy {a[0]} {a[1]}) (xy {b[0]} {b[1]})))"
+
+
+@pytest.mark.parametrize("extra, words", [
+    (wire((100, 46.19), (100, 40)) + wire((100, 46.19), (90, 46.19)), "2 wires meet at R1.1"),
+    (wire((100, 40), (100, 48)), "a wire passes over R1.1"),
+    ('(label "X" (at 100 46.19 0))' + wire((100, 46.19), (100, 40)), "touches a label directly"),
+    ("(no_connect (at 100 46.19))", "touches a no-connect flag directly"),
+    ('(symbol (lib_id "Device:R") (at 100 42.38 0) (unit 1) (property "Reference" "R3"))', "touches another pin directly"),
+    ("", "no wire ends at R1.1"),
+    (wire((100, 46.19), (100, 40)) + '(label "Y" (at 100 45.5 0))', "something else connects within one grid step"),
+    (wire((100, 46.19), (100, 40)) + wire((95, 44.92), (105, 44.92)), "would end on another wire"),
+])
+def test_disconnect_refuses_what_would_change_more(extra, words):
+    from circuitique.verify.sexp_edit import Doc
+    doc = Doc(SHEET % extra)
+    with pytest.raises(Invalid, match=words):
+        mutators.disconnect(doc, mutators._pt(100, 46.19), "R1.1")
+    assert not doc.edited
+
+
+def test_disconnect_shortens_or_deletes_the_one_wire():
+    from circuitique.verify.sexp_edit import Doc
+    # 6.19 mm long: the end at the pin moves 1.27 mm towards the other end, to y = 46.19 - 1.27 = 44.92
+    doc = Doc(SHEET % (wire((100, 46.19), (100, 40)) + "(junction (at 100 46.19))"))
+    assert mutators.disconnect(doc, mutators._pt(100, 46.19), "R1.1") == "wire of length 6.19 mm shortened by 1.27 mm"
+    assert "(xy 100 44.92) (xy 100 40)" in doc.text() and "junction" not in doc.text()
+    doc = Doc(SHEET % wire((90, 46.19), (100, 46.19)))      # horizontal, pin at the second end: it moves to x = 98.73
+    mutators.disconnect(doc, mutators._pt(100, 46.19), "R1.1")
+    assert "(xy 90 46.19) (xy 98.73 46.19)" in doc.text()
+    doc = Doc(SHEET % (wire((100, 46.19), (100, 44.92)) + '(label "X" (at 100 44.92 0))'))     # one grid step long: deleted
+    assert mutators.disconnect(doc, mutators._pt(100, 46.19), "R1.1") == "wire of length 1.27 mm deleted"
+    assert "wire" not in doc.text() and '(label "X"' in doc.text()
+
+
+@needs_kicad
+def test_pin_points_agree_with_kicad_for_every_turn_and_mirror(tmp_path):
+    """KiCad decides. Symbols of the example's library at every quarter turn, plain and mirrored both ways, with a label at
+    the computed point of each pin: every pin must be on its own label's net. A second label sits where the other order
+    (mirrored first, then turned) would put the pin, where it differs; no pin may be on such a net."""
+    import xml.etree.ElementTree as ET
+    from circuitique.verify.sexp_edit import Doc
+    src = (EXAMPLES / "sensor_frontend" / "sensor_frontend.kicad_sch").read_text()
+    top = Doc(src).root
+    head, root = src[:top.child("lib_symbols").end], top.child("uuid").value(1)
+    syms, n = [], 0
+    for name in ("Device:R", "Connector_Generic:Conn_01x03", "Amplifier_Operational:MCP6001-OT", "Device:LED", "Diode:SS14"):
+        for rot in (0, 90, 180, 270):
+            for mirror in ("", "x", "y"):
+                n += 1
+                x, y = 30.48 + 25.4 * (n % 10), 30.48 + 25.4 * (n // 10)
+                syms.append(f'(symbol (lib_id "{name}") (at {x:g} {y:g} {rot})' + (f" (mirror {mirror})" if mirror else "") +
+                            f' (unit 1) (exclude_from_sim no) (in_bom yes) (on_board yes) (dnp no) (uuid "00000000-0000-4000-8000-{n:012d}")'
+                            f' (property "Reference" "X{n}" (at {x:g} {y:g} 0) (effects (font (size 1.27 1.27))))'
+                            f' (property "Value" "v" (at {x:g} {y:g} 0) (effects (font (size 1.27 1.27))))'
+                            f' (instances (project "x" (path "/{root}" (reference "X{n}") (unit 1)))))')
+    doc = Doc(head + "\n" + "\n".join(syms) + "\n)")
+    lib = mutators.lib_pins(doc)
+    turn = {0: (1, 0, 0, 1), 90: (0, 1, -1, 0), 180: (-1, 0, 0, -1), 270: (0, -1, 1, 0)}
+    labels, other = [], 0
+    for s in doc.root.children("symbol"):
+        ref, (x0, y0, rot) = s.child("instances").child("project").child("path").child("reference").value(1), mutators.numbers(s.child("at"))
+        mirror = s.child("mirror").value(1) if s.child("mirror") else ""
+        for unit, style, num, px, py in lib[s.child("lib_id").value(1)]:
+            if unit not in (0, 1) or style not in (0, 1):
+                continue
+            q = mutators.place(s, px, py)
+            u, v = (-px if mirror == "y" else px), (py if mirror == "x" else -py)       # mirrored first, as seen on the sheet ...
+            a, b, c, d = turn[int(rot)]
+            w = mutators._pt(x0 + a * u + b * v, y0 + c * u + d * v)                   # ... then turned
+            labels.append((f"A_{ref}_{num}", q))
+            if w != q:
+                labels.append((f"B_{ref}_{num}", w))
+                other += 1
+    text = head + "\n" + "\n".join(syms) + "\n" + "\n".join(
+        f'(label "{name}" (at {q[0] / 1e4:g} {q[1] / 1e4:g} 0) (effects (font (size 1.27 1.27))) (uuid "10000000-0000-4000-8000-{i:012d}"))'
+        for i, (name, q) in enumerate(labels)) + '\n(sheet_instances (path "/" (page "1")))\n)\n'
+    (tmp_path / "turns.kicad_sch").write_text(text)
+    out = kicad_cli.KicadCli(str(tmp_path / "k")).netlist(str(tmp_path / "turns.kicad_sch"), "kicadxml")
+    assert out.status.value == "completed", out.message
+    net = {(x.get("ref"), x.get("pin")): n.get("name").lstrip("/") for n in ET.parse(out.path).getroot().findall("./nets/net") for x in n.findall("node")}
+    # 5 symbols x 4 turns x 3 mirrors; 14 pins per set of 12; the two orders differ for the mirrored ones at 90 and 270 degrees
+    assert len(net) == 14 * 12 and other == 14 * 4
+    assert {p: v for p, v in net.items() if v != f"A_{p[0]}_{p[1]}"} == {}
+
+
+@pytest.fixture(scope="module")
+def frontend(tmp_path_factory):
+    """The sensor front end example (one wire at every connected pin), with pin_disconnected selected."""
+    from circuitique.verify.selection import build as select
+    d = tmp_path_factory.mktemp("frontend")
+    shutil.copytree(EXAMPLES / "sensor_frontend", d / "p", ignore=shutil.ignore_patterns("__pycache__"))
+    (d / "w").mkdir()
+    return generate(load_project(str(d / "p" / "project.yaml")), workdir=str(d / "w"), cap=0, selection=select(["operator=pin_disconnected"]))
+
+
+@needs_kicad
+def test_pin_disconnected_is_made_for_every_connected_pin(frontend):
+    ids = [m.id for m in frontend.mutations]
+    # 42 pins are on nets of two or more pins (the example's netlist); every one is a target
+    assert len(ids) == 42 and ids == sorted(ids) and {m.operator for m in frontend.mutations} == {"pin_disconnected"}
+    m = get(frontend, "pin_disconnected:R3.2")
+    assert m.subjects == {"parts": ("R3",), "pins": ("R3.2",), "nets": ("/AMP_OUT",), "pads": ()} and m.category == "design"
+
+
+@needs_kicad
+def test_pin_disconnected_moves_that_pin_and_only_that_pin(frontend):
+    from circuitique.netlist import load_netlist
+    m, c = get(frontend, "pin_disconnected:R3.2"), fresh(frontend, "r3_2")
+    changed = m.apply(c)
+    assert {"schematic", "netlist"} <= set(changed) and m.witness(c).state == "valid"
+    # by hand: R3.2 is drawn at (143.51, 152.4) with one wire to the label AMP_OUT at (140.97, 152.4); the end at the pin moves
+    # 1.27 mm towards the label, to x = 142.24
+    gone, came = line_diff(c.base_file(c.path("schematic")), c.read("schematic"))
+    assert gone == ["(xy 143.51 152.4) (xy 140.97 152.4)"] and came == ["(xy 142.24 152.4) (xy 140.97 152.4)"]
+    now = c.read_facts()
+    assert now.groups()[("R3", "2")] == {("R3", "2")} and now.groups()[("R4", "1")] == {("R4", "1"), ("U1", "1")}
+    assert ("R3", "2") not in load_netlist(c.path("netlist")).connected_pins()     # the exported netlist follows
+    seen = mutators.confirmed_subjects(c)
+    assert seen["pins"] == ["R3.2"] and "R3" in seen["parts"] and "/AMP_OUT" in seen["nets"]
+
+
+@needs_kicad
+@pytest.mark.parametrize("done", ["pin_disconnected:R3.1", "pin_disconnected:R4.1", "nothing", "and a value"])
+def test_pin_disconnected_witness_rejects_anything_else(frontend, done):
+    claim, c = get(frontend, "pin_disconnected:R3.2"), fresh(frontend, safe("other_" + done))
+    if done == "and a value":           # the claimed pin and a second change of the schematic
+        claim.apply(c)
+        p = Path(c.path("schematic"))
+        p.write_text(p.read_text().replace('(property "Value" "10k"', '(property "Value" "12k"', 1))
+        assert claim.witness(c).state == "invalid"
+    elif done == "nothing":
+        assert claim.witness(c).state == "equivalent"
+    else:                                # another pin of the same part, or of the same net
+        get(frontend, done).apply(c)
+        assert claim.witness(c).state == "invalid"
+    c.cleanup()
+
+
+@needs_kicad
+def test_pin_disconnected_refuses_pins_drawn_without_a_wire(kicad_plan):
+    """The opamp example connects every pin by a label or power symbol placed on it: no pin can be disconnected alone."""
+    op = next(o for o in mutators.OPERATORS if o.name == "pin_disconnected")
+    targets = op.targets(kicad_plan.bench)
+    assert len(targets) == 26
+    for t in targets:
+        c = fresh(kicad_plan, safe("pd_" + "_".join(t)))
+        with pytest.raises(Invalid, match="touches (a label|another pin) directly"):
+            op.build(kicad_plan.bench, t).apply(c)
+        assert c.changed_files() == []
+        c.cleanup()

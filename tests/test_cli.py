@@ -453,3 +453,45 @@ def test_review4_invalid_kicad_escape_exits_2_end_to_end(tmp_path, capsys):
     assert main(["check", str(s), str(n)]) == 2
     err = capsys.readouterr().err
     assert "error:" in err and "Traceback" not in err
+
+
+# ---- coverage: a selection is checked before anything runs, and a bad one ends with 2
+
+@pytest.fixture
+def cov_project(tmp_path, monkeypatch):
+    from test_mutators import build
+    monkeypatch.setenv("CIRCUITIQUE_KICAD_CLI", "/no/such/kicad-cli")
+    monkeypatch.setenv("CIRCUITIQUE_NGSPICE", "/no/such/ngspice")
+    (tmp_path / "p").mkdir()
+    return str(build(tmp_path / "p"))
+
+
+@pytest.mark.parametrize("extra, words", [
+    (["--select", "part=RF9"], "part=RF9 matches nothing in this project (did you mean R9?)"),     # R9 is a row of the BOM
+    (["--select", "part"], "expected KEY=VALUE"),
+    (["--select", "parts=R1"], "unknown key 'parts'"),
+    (["--select", "pin=R1"], "a pin is written REF.PIN"),
+    (["--select", "part=R1,"], "has an empty value"),
+    (["--target", "afe"], "target 'afe' is not defined in the project file's coverage section (it defines no target)"),
+    (["--engine", "spice"], "no such engine: spice"),
+    (["--select", "part=R9", "--select", "operator=placement_shift"], "not started: the selection matches no mutation"),
+])
+def test_coverage_selection_errors_exit_2(cov_project, capsys, extra, words):
+    assert main(["coverage", cov_project, *extra, "--workers", "1"]) == 2
+    err = capsys.readouterr().err
+    assert words in err and "Traceback" not in err
+
+
+def test_coverage_with_a_target_of_the_project_file(cov_project, capsys, tmp_path):
+    with open(cov_project, "a") as fh:
+        fh.write("coverage:\n  targets:\n    rows: {select: {part: [C2], operator: [bom_*]}, text: the C2 row of the BOM}\n")
+    out = tmp_path / "r.json"
+    code = main(["coverage", cov_project, "--target", "rows", "--workers", "1", "--json", str(out)])
+    rep = json.loads(out.read_text())
+    # by hand: the C2/C4 row of the BOM has a value, a quantity, a footprint and can go missing; it has no MPN and is not DNP
+    assert code in (0, 3) and [m["id"] for m in rep["mutants"]] == ["bom_value:C2", "bom_quantity:C2", "bom_footprint:C2", "bom_row_missing:C2"]
+    text = capsys.readouterr().out
+    assert "target rows: the C2 row of the BOM" in text and "COUNTS ARE ABOUT THESE 4 MUTANTS ONLY" in text
+    with open(cov_project, "a") as fh:      # a malformed section is a malformed project file
+        fh.write("  critical: {R1: ''}\n")
+    assert main(["coverage", cov_project]) == 2 and "critical R1: the reason: expected text" in capsys.readouterr().err

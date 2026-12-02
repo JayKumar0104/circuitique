@@ -43,6 +43,7 @@ from . import kicad_cli
 from .evidence import snapshot
 from .model import Status
 from .project import DIR_ROLES, Project, hash_path, load_project, load_yaml, sheet_files
+from .selection import ARTIFACTS
 from .sexp_edit import Atom, Doc, Node, like, number, numbers, parse_spans, prop, quote, set_at
 
 CATEGORIES = ("design", "inconsistency", "infrastructure", "control_clean", "control_equivalent")
@@ -95,6 +96,10 @@ class Mutation:
     based_on: "Mutation | None" = field(repr=False, default=None)
     status_only: bool = False                                  # judged with the status command, engines are not run
     current: bool = False      # everything derived is exported again: a stale file would be our mistake, not a detection
+    # what it changes as far as the unmutated files tell, for selecting it: parts, pins (REF.PIN), nets, board pads (REF.PAD)
+    subjects: dict = field(default_factory=dict)
+    scenario: str | None = None                                # scenario an intent mutation changes
+    selected: tuple | None = field(repr=False, default=None)   # in a targeted campaign: the clauses of the selection it meets
 
     def apply(self, copy: "Copy") -> list:
         """Edit the copy; returns the roles whose files changed."""
@@ -1372,6 +1377,9 @@ def pos_change(copy: Copy) -> list | None:
 
 # ---- the operators. Each has targets(bench) -> list and make(bench, target) -> Mutation
 
+SUBJECTS = ("parts", "pins", "nets", "pads")
+
+
 @dataclass
 class Operator:
     name: str
@@ -1382,6 +1390,7 @@ class Operator:
     targets: Callable
     make: Callable
     where: str = "design"
+    targeted: bool = False  # made only for a selection that names it or a part, pin or net (see ``plan``)
 
     def build(self, bench: Bench, target) -> Mutation:
         d = self.make(bench, target)
@@ -1390,18 +1399,29 @@ class Operator:
         current = d.pop("current", self.category == "design")
         if self.category == "inconsistency" and "freshness" not in aspects and not current:
             aspects = (*aspects, "freshness")     # one artifact that differs from its source is also not current
+        # what the operator does not state otherwise: the parts whose facts change, and nothing else
+        said = d.pop("subjects", None) or {}
+        subjects = {k: tuple(said.get(k, d.get("parts", ()) if k == "parts" else ())) for k in SUBJECTS}
         return Mutation(f"{self.name}:{key}", self.name, self.category, self.defect_class, d.pop("text"), aspects, where=d.pop("where", self.where),
-                        current=current, **d)
+                        current=current, subjects=subjects, **d)
 
 
 OPERATORS: list = []
 
 
-def operator(name, category, defect_class, aspects, needs, targets, where="design"):
+def operator(name, category, defect_class, aspects, needs, targets, where="design", targeted=False):
     def wrap(make):
-        OPERATORS.append(Operator(name, category, defect_class, tuple(aspects.split()), tuple(needs.split()), targets, make, where))
+        OPERATORS.append(Operator(name, category, defect_class, tuple(aspects.split()), tuple(needs.split()), targets, make, where, targeted))
         return make
     return wrap
+
+
+def _quietly(fn, default=()):
+    """What ``fn()`` says, or ``default`` if the files do not tell: subjects only help to select, they never stop a mutant."""
+    try:
+        return fn()
+    except (Unavailable, Invalid, LoadError, ValueError, KeyError, IndexError, AttributeError, OSError):
+        return default
 
 
 def rlc(bench) -> list:
@@ -1605,6 +1625,65 @@ def _power(bench) -> list:
     return out
 
 
+def sheet_paths(bench) -> dict:
+    """Sheet file (relative to the copy) -> the sheet paths it is used under (``/``, ``/amp/``), as KiCad names nets."""
+    def make():
+        out: dict = {}
+        todo = [(bench.base.path("schematic"), "/")]
+        while todo and len(out) < MAX_FILES:
+            p, here = todo.pop(0)
+            rel = os.path.relpath(p, bench.base_dir).replace(os.sep, "/")
+            if here in out.get(rel, []) or not os.path.exists(p) or here.count("/") > 64:
+                continue
+            out.setdefault(rel, []).append(here)
+            for s in Doc(read_input(p)).root.children("sheet"):
+                f, n = prop(s, "Sheetfile") or prop(s, "Sheet file"), prop(s, "Sheetname") or prop(s, "Sheet name")
+                if f is not None and n is not None:
+                    todo.append((os.path.normpath(os.path.join(os.path.dirname(p), f.text)), f"{here}{n.text}/"))
+        return out
+    return bench.once("sheet paths", make)
+
+
+def label_nets(bench) -> dict:
+    """(sheet, index) of a label or power symbol -> the nets of KiCad's netlist that its text names: a global label or power
+    symbol names the net of its text, a local or hierarchical label the net of its text on its own sheet. Where another
+    label gives the net its name, this finds nothing, and the mutant names no net."""
+    def make():
+        nets, paths, out = set(bench.facts.nets), sheet_paths(bench), {}
+        for p in bench.base.sheets():
+            rel = os.path.relpath(p, bench.base_dir).replace(os.sep, "/")
+            for i, n in enumerate(Doc(read_input(p)).root.children()):
+                power = n.head == "symbol" and prop(n, "Value") is not None and (prop(n, "Reference") or Atom(0, 0, "", None)).text.startswith("#PWR")
+                text = n.value(1) if n.head in _LABELS else prop(n, "Value").text if power else None
+                if text is None:
+                    continue
+                if n.head in ("label", "hierarchical_label"):
+                    out[(rel, i)] = tuple(x for x in (f"{s}{text}" for s in paths.get(rel, ["/"])) if x in nets)
+                else:
+                    out[(rel, i)] = (text,) if text in nets else ()
+        return out
+    return bench.once("label nets", make)
+
+
+def _named(bench, rel: str, i: int, other: str = "") -> dict:
+    """Subjects of a change of the label (or power symbol) ``i``: the net it names, and the net of the same scope named
+    ``other`` that it is renamed to."""
+    def nets():
+        own = label_nets(bench)[(rel, i)]
+        if not other:
+            return own
+        names = set(bench.facts.nets)
+        to = [f"{n[:len(n) - len(n.rsplit('/', 1)[-1])]}{other}" for n in own] if own else []
+        return tuple(dict.fromkeys([*own, *(x for x in to if x in names)]))
+    return {"nets": _quietly(nets)}
+
+
+def _pins_of(bench, ref: str) -> dict:
+    """Subjects of a change of one part's connections: the part, its pins and their nets."""
+    pins = sorted((p, n) for p, n in _quietly(lambda: bench.facts.pin_net(), {}).items() if p[0] == ref)
+    return {"parts": (ref,), "pins": tuple(f"{r}.{p}" for (r, p), _ in pins), "nets": tuple(dict.fromkeys(n for _, n in pins))}
+
+
 def follow(copy: Copy, *, copper: bool = False) -> None:
     """Carry an edited schematic into everything derived from it. Where the board would have to be laid out again it is left
     out, unless the point is (``copper``) that the pads follow and the copper does not."""
@@ -1630,30 +1709,38 @@ def _sheet_edit(rel, fn, *, copper=False):
     return edit
 
 
-def _connectivity(bench, rel, i, what, fn, key, *, copper=False):
+def _connected(bench, copy, *, copper=False, exact=None) -> Witness:
+    """Witness of a change of connectivity: at least one pin moved and no part or field changed (``exact(now)`` may object
+    to how they moved), and everything derived follows."""
+    if not copy.changed_roles():
+        return Witness("equivalent", "no file changed")
+    now = copy.read_facts()
+    pins, fields = diff_pins(bench.facts, now), diff_fields(bench.facts, now)
+    if fields:
+        return Witness("invalid", f"part data changed too: {fields[:2]}")
+    if not pins:
+        return Witness("equivalent", "KiCad's netlist export shows the same connectivity (net names may differ)")
+    new, old = now.pin_net(), bench.facts.pin_net()
+    went = moved_pins(bench.facts, now)
+    copy.touched = tuple(sorted({r for r, _ in went}))
+    saw(copy, "; ".join(f"{r}.{n}: {old.get((r, n))} -> {new.get((r, n))}" for r, n in went[:6]))
+    w = exact(now) if exact is not None else None
+    if w is not None:
+        return w
+    if bool(copy.left_out) != bool(layout_again(copy, now) and not copper):
+        return Witness("invalid", "whether the board is part of this mutant does not agree with the copper on it")
+    if copper and not layout_again(copy, now):
+        return Witness("equivalent", "no copper on the nets concerned")
+    on_board = bench.has("board") and any(r in footprints(Doc(bench.base.read("board"))) for r, _ in went)
+    return lazily(lambda: design_roles(copy, required=("board",) if on_board else ()), lambda: None if copy.left_out else pads_follow(copy, now),
+                  lambda: fresh(copy), lambda: Witness("valid", f"KiCad's XML netlist export shows changed connectivity of {len(went)} "
+                                                       "pin(s) and no other difference" + ("; pads follow, copper does not" if copper else "")))
+
+
+def _connectivity(bench, rel, i, what, fn, key, *, copper=False, subjects=None):
     """A mutation whose claim is: connectivity of at least one pin changed and no part or field did."""
-    def check(copy):
-        if not copy.changed_roles():
-            return Witness("equivalent", "no file changed")
-        now = copy.read_facts()
-        pins, fields = diff_pins(bench.facts, now), diff_fields(bench.facts, now)
-        if fields:
-            return Witness("invalid", f"part data changed too: {fields[:2]}")
-        if not pins:
-            return Witness("equivalent", "KiCad's netlist export shows the same connectivity (net names may differ)")
-        new, old = now.pin_net(), bench.facts.pin_net()
-        went = moved_pins(bench.facts, now)
-        copy.touched = tuple(sorted({r for r, _ in went}))
-        saw(copy, "; ".join(f"{r}.{n}: {old.get((r, n))} -> {new.get((r, n))}" for r, n in went[:6]))
-        if bool(copy.left_out) != bool(layout_again(copy, now) and not copper):
-            return Witness("invalid", "whether the board is part of this mutant does not agree with the copper on it")
-        if copper and not layout_again(copy, now):
-            return Witness("equivalent", "no copper on the nets concerned")
-        on_board = bench.has("board") and any(r in footprints(Doc(bench.base.read("board"))) for r, _ in went)
-        return lazily(lambda: design_roles(copy, required=("board",) if on_board else ()), lambda: None if copy.left_out else pads_follow(copy, now),
-                      lambda: fresh(copy), lambda: Witness("valid", f"KiCad's XML netlist export shows changed connectivity of {len(went)} "
-                                                           "pin(s) and no other difference" + ("; pads follow, copper does not" if copper else "")))
-    return {"text": what, "edit": _sheet_edit(rel, fn, copper=copper), "check": check, "key": key}
+    return {"text": what, "edit": _sheet_edit(rel, fn, copper=copper), "check": lambda copy: _connected(bench, copy, copper=copper), "key": key,
+            "subjects": subjects or {}}
 
 
 def pads_agree(copy: Copy, now: Facts) -> Witness | None:
@@ -1676,7 +1763,8 @@ def _label_targets(bench):
 @operator("label_deleted", "design", "connection removed", "connectivity", "schematic kicad", _label_targets)
 def _label_deleted(bench, t):
     rel, i, text = t
-    return _connectivity(bench, rel, i, f"one label {text!r} deleted from the schematic", lambda d, c: d.delete(c[i]), f"{rel}:{text}-{i}")
+    return _connectivity(bench, rel, i, f"one label {text!r} deleted from the schematic", lambda d, c: d.delete(c[i]), f"{rel}:{text}-{i}",
+                         subjects=_named(bench, rel, i))
 
 
 @operator("label_renamed", "design", "connected to the wrong net", "connectivity", "schematic kicad", lambda b: [
@@ -1684,15 +1772,17 @@ def _label_deleted(bench, t):
 def _label_renamed(bench, t):
     rel, i, text, other = t
     return _connectivity(bench, rel, i, f"one label {text!r} changed to {other!r}", lambda d, c: d.set_text(c[i].atom(1), other),
-                         f"{rel}:{text}-{i}-to-{other}")
+                         f"{rel}:{text}-{i}-to-{other}", subjects=_named(bench, rel, i, other))
 
 
 @operator("power_symbol_deleted", "design", "connection removed", "connectivity", "schematic kicad", _power)
 def _power_deleted(bench, t):
     rel, i, text = t
-    return _connectivity(bench, rel, i, f"one power symbol {text!r} deleted from the schematic", lambda d, c: d.delete(c[i]), f"{rel}:{text}-{i}")
+    return _connectivity(bench, rel, i, f"one power symbol {text!r} deleted from the schematic", lambda d, c: d.delete(c[i]), f"{rel}:{text}-{i}",
+                         subjects=_named(bench, rel, i))
 
 
+# A wire names no pin and no net by itself (only the geometry of its sheet would tell), so pin= and net= never select it.
 @operator("wire_deleted", "design", "connection removed", "connectivity", "schematic kicad", lambda b: _items(b, ("wire",)))
 def _wire_deleted(bench, t):
     rel, i, _ = t
@@ -1715,7 +1805,7 @@ def _copper_left(bench, t):
     what = f"label {text!r} changed to {other!r}" if other else f"label or power symbol {text!r} deleted"
     d = _connectivity(bench, rel, i, f"one {what} in the schematic, pads updated, copper left as it was", (
         lambda doc, c: doc.set_text(c[i].atom(1), other)) if other else (lambda doc, c: doc.delete(c[i])),
-        f"{rel}:{text}-{i}" + (f"-to-{other}" if other else ""), copper=True)
+        f"{rel}:{text}-{i}" + (f"-to-{other}" if other else ""), copper=True, subjects=_named(bench, rel, i, other))
     return {**d, "current": True, "notes": ("an engineering change that was carried into pads and exports, but not into the tracks",)}
 
 
@@ -1758,7 +1848,192 @@ def _polarity(bench, ref):
 
     def check(copy):
         return checked_exchange(copy, ref)
-    return {"text": f"{ref} (polarised) connected the other way round in every artifact", "edit": edit, "check": check, "parts": (ref,)}
+    return {"text": f"{ref} (polarised) connected the other way round in every artifact", "edit": edit, "check": check, "parts": (ref,),
+            "subjects": _pins_of(bench, ref)}
+
+
+# one pin disconnected: where a pin connects is worked out from the drawing of its sheet
+
+GRID = 1.27         # mm: KiCad's connection grid, the step a wire is shortened by
+_ORIENT = {0: (1, 0, 0, 1), 90: (0, 1, -1, 0), 180: (-1, 0, 0, -1), 270: (0, -1, 1, 0)}     # (a, b, c, d): (a u + b v, c u + d v)
+_TAGS = (*_LABELS, "netclass_flag", "directive_label")
+
+
+def _pt(x: float, y: float) -> tuple:
+    """A point of a sheet in units of 0.1 um, KiCad's schematic resolution, so that equal points compare equal."""
+    return (round(x * 10000), round(y * 10000))
+
+
+def lib_pins(doc: Doc) -> dict:
+    """Symbol name -> [(unit, body style, pin number, x, y)] of the symbols embedded in a sheet, in the library's coordinates
+    (y up). Unit or body style 0 is every unit or style. None for a symbol that inherits its pins (``extends``)."""
+    out: dict = {}
+    libs = doc.root.child("lib_symbols")
+    for s in (libs.children("symbol") if libs is not None else []):
+        if s.child("extends") is not None:
+            out[s.value(1)] = None
+            continue
+        pins = []
+        for u, group in [((0, 0), s), *(((int(m.group(1)), int(m.group(2))), g) for g in s.children("symbol")
+                                         for m in [re.search(r"_(\d+)_(\d+)\Z", g.value(1) or "")] if m)]:
+            for p in group.children("pin"):
+                at, num = numbers(p.child("at")), p.child("number")
+                if len(at) < 2 or num is None:
+                    raise Invalid(f"a pin of the library symbol {s.value(1)} has no position or number")
+                pins.append((*u, num.value(1), at[0], at[1]))
+        out[s.value(1)] = pins
+    return out
+
+
+def place(symbol: Node, x: float, y: float) -> tuple:
+    """Where a library point of a placed symbol lies on the sheet. The library's y axis points up, the sheet's down; the
+    symbol is turned counter-clockwise as seen on the sheet, then mirrored as seen (``mirror x`` flips top and bottom,
+    ``mirror y`` left and right), then moved to its position. Checked against KiCad's own netlist export (tests)."""
+    at = numbers(symbol.child("at"))
+    rot = round(at[2]) % 360 if len(at) > 2 else 0
+    if len(at) < 2 or rot not in _ORIENT or (len(at) > 2 and abs(at[2] - round(at[2])) > 1e-9):
+        raise Invalid(f"a symbol is placed at {at}, not at a quarter turn")
+    a, b, c, d = _ORIENT[rot]
+    u, v = x, -y
+    u, v = a * u + b * v, c * u + d * v
+    m = symbol.child("mirror")
+    if m is not None and m.value(1) == "x":
+        v = -v
+    elif m is not None and m.value(1) == "y":
+        u = -u
+    elif m is not None:
+        raise Invalid(f"a symbol is mirrored {m.value(1)!r}")
+    return _pt(at[0] + u, at[1] + v)
+
+
+def pin_points(doc: Doc) -> list:
+    """[(reference, pin number, point)] of every pin of every placed symbol of one sheet, power symbols included. The
+    reference is None for a symbol that stands for more than one part (a sheet used twice)."""
+    lib, out = lib_pins(doc), []
+    for s in doc.root.children("symbol"):
+        name = (s.child("lib_name") or s.child("lib_id") or Node(0, None)).value(1)
+        pins = lib.get(name)
+        if pins is None:
+            raise Invalid(f"the pins of {name} are not known from the schematic (not embedded, or inherited)")
+        refs = {i.value(1) for p in (s.child("instances") or Node(0, None)).children("project") for x in p.children("path")
+                for i in x.children("reference")}
+        if not refs and prop(s, "Reference") is not None:
+            refs = {prop(s, "Reference").text}
+        unit = int((s.child("unit") or Node(0, None)).value(1) or 1)
+        style = int((s.child("body_style") or s.child("convert") or Node(0, None)).value(1) or 1)
+        out += [(next(iter(refs)) if len(refs) == 1 else None, num, place(s, x, y)) for u, b, num, x, y in pins if u in (0, unit) and b in (0, style)]
+    return out
+
+
+def sheet_items(doc: Doc) -> dict:
+    """What can connect on one sheet besides pins: "wires" [(node, end a, end b)], and point -> nodes for "labels" (also
+    directive labels), "junctions", "no_connects", "sheet_pins" and "entries" (both ends of a bus entry)."""
+    out: dict = {"wires": [], "labels": {}, "junctions": {}, "no_connects": {}, "sheet_pins": {}, "entries": {}}
+    for n in doc.root.children():
+        if n.head == "wire":
+            xy = (n.child("pts") or Node(0, None)).children("xy")
+            if len(xy) != 2:
+                raise Invalid("a wire that is not one straight segment")
+            out["wires"].append((n, _pt(*numbers(xy[0])[:2]), _pt(*numbers(xy[1])[:2])))
+        elif n.head in ("junction", "no_connect", *_TAGS):
+            out["labels" if n.head in _TAGS else n.head + "s"].setdefault(_pt(*numbers(n.child("at"))[:2]), []).append(n)
+        elif n.head == "sheet":
+            for p in n.children("pin"):
+                out["sheet_pins"].setdefault(_pt(*numbers(p.child("at"))[:2]), []).append(p)
+        elif n.head == "bus_entry":
+            (x, y), (dx, dy) = numbers(n.child("at"))[:2], numbers(n.child("size"))[:2]
+            for p in (_pt(x, y), _pt(x + dx, y + dy)):
+                out["entries"].setdefault(p, []).append(n)
+    return out
+
+
+def _on(p: tuple, a: tuple, b: tuple) -> bool:
+    """Whether point ``p`` lies on the segment from ``a`` to ``b`` (ends included), within 0.5 um."""
+    (px, py), (ax, ay), (bx, by) = p, a, b
+    dx, dy = bx - ax, by - ay
+    n2 = dx * dx + dy * dy
+    if not n2:
+        return p == a
+    t = ((px - ax) * dx + (py - ay) * dy) / n2
+    return -1e-9 <= t <= 1 + 1e-9 and abs((px - ax) * dy - (py - ay) * dx) <= 5 * n2 ** 0.5
+
+
+def disconnect(doc: Doc, p: tuple, name: str) -> str:
+    """Edit one sheet so that the pin drawn at point ``p`` is connected to nothing: the one wire that ends there is shortened
+    by one grid step away from it, or deleted if it is not longer. Refused (Invalid) where that would not leave the rest as it
+    was: the pin touches another pin, a label, a sheet pin or a no-connect flag directly, a wire passes over it, several
+    wires meet there, or something else connects on the piece of wire that goes. Returns what was done."""
+    others = [r for r, _n, q in pin_points(doc) if q == p]
+    items = sheet_items(doc)
+    if len(others) > 1:
+        raise Invalid(f"{name} touches another pin directly; disconnecting it would mean moving a symbol")
+    for key, what in (("labels", "a label"), ("sheet_pins", "a sheet pin"), ("no_connects", "a no-connect flag"), ("entries", "a bus entry")):
+        if p in items[key]:
+            raise Invalid(f"{name} touches {what} directly; disconnecting it would mean moving that")
+    ends = [(w, a, b) for w, a, b in items["wires"] if p in (a, b)]
+    if any(_on(p, a, b) for w, a, b in items["wires"] if p not in (a, b)):
+        raise Invalid(f"a wire passes over {name}")
+    if not ends:
+        raise Invalid(f"no wire ends at {name}, so nothing drawn connects it")
+    if len(ends) > 1:
+        raise Invalid(f"{len(ends)} wires meet at {name}; shortening them would separate them from each other as well")
+    w, a, b = ends[0]
+    q = b if a == p else a
+    length = ((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2) ** 0.5 / 10000
+    gone = length <= GRID + 1e-6
+    to = q if gone else _pt(p[0] / 10000 + GRID * (q[0] - p[0]) / 10000 / length, p[1] / 10000 + GRID * (q[1] - p[1]) / 10000 / length)
+    # whatever is drawn on the piece that goes (but at the far end of a deleted wire, where it still touches the rest)
+    points = [x for _r, _n, x in pin_points(doc)] + [x for k in ("labels", "junctions", "sheet_pins", "no_connects", "entries") for x in items[k]]
+    points += [x for v, c, d in items["wires"] if v is not w for x in (c, d)]
+    hit = sorted({x for x in points if x != p and not (gone and x == q) and _on(x, p, to)})
+    if hit:
+        raise Invalid(f"something else connects within one grid step of {name} on its wire, at {[(x / 1e4, y / 1e4) for x, y in hit[:2]]}")
+    if not gone and any(_on(to, c, d) for v, c, d in items["wires"] if v is not w):
+        raise Invalid(f"the shortened wire would end on another wire one grid step from {name}, which would connect them")
+    if gone:
+        doc.delete(w)
+    else:
+        xy = w.child("pts").children("xy")[0 if a == p else 1]
+        doc.replace(xy, f"(xy {number(to[0] / 10000)} {number(to[1] / 10000)})")
+    for j in items["junctions"].get(p, []):
+        doc.delete(j)
+    return f"wire of length {length:g} mm {'deleted' if gone else f'shortened by {GRID} mm'}"
+
+
+def _pin_targets(bench) -> list:
+    """(reference, pin) of every pin on a net of at least two pins, of the parts placed once in the schematic."""
+    placed = all_symbols(bench)
+    return sorted((r, p) for pins in bench.facts.nets.values() if len(pins) >= 2 for r, p in pins if r in placed)
+
+
+def only_pin_moved(base: Facts, now: Facts, pin: tuple) -> Witness | None:
+    """KiCad's netlist shows ``pin`` on a net of its own and every other pin connected as before, apart from ``pin``."""
+    ga, gb = base.groups(), now.groups()
+    if gb.get(pin, frozenset({pin})) != {pin}:
+        return Witness("invalid", f"{pin[0]}.{pin[1]} is still connected to {sorted(gb[pin] - {pin})[:3]}")
+    bad = [x for x in sorted(set(ga) | set(gb)) if x != pin and gb.get(x, frozenset({x})) != ga.get(x, frozenset({x})) - {pin}]
+    return Witness("invalid", f"other pins moved too: {bad[:4]}") if bad else None
+
+
+@operator("pin_disconnected", "design", "pin left unconnected", "connectivity", "schematic kicad", _pin_targets, targeted=True)
+def _pin_disconnected(bench, t):
+    ref, pin = t
+    net = _quietly(lambda: bench.facts.pin_net()[t], "")
+
+    def edit(copy):
+        found = [(p, doc, q) for p in copy.sheets() for doc in [Doc(read_input(p))] for r, n, q in pin_points(doc) if (r, n) == t]
+        if len(found) != 1:
+            raise Invalid(f"{ref}.{pin} is drawn {len(found)} times in the schematic" if found else f"{ref}.{pin} is not drawn in the schematic")
+        path, doc, q = found[0]
+        saw(copy, disconnect(doc, q, f"{ref}.{pin}"))
+        copy.write_file(path, doc.data())
+        follow(copy)
+
+    def check(copy):
+        return _connected(bench, copy, exact=lambda now: only_pin_moved(bench.facts, now, t))
+    return {"text": f"pin {ref}.{pin} disconnected from {net or 'its net'} in the schematic (the wire that ends at it shortened by one grid step); "
+                    "exports follow", "edit": edit, "check": check, "key": f"{ref}.{pin}", "parts": (ref,),
+            "subjects": {"parts": (ref,), "pins": (f"{ref}.{pin}",), "nets": (net,) if net else ()}}
 
 
 # board geometry (exports follow the board, so only checks of the geometry itself can notice)
@@ -1856,7 +2131,8 @@ def _track(bench, t):
         return lazily(lambda: check_roles(copy, derived_of_board(copy), ("board",)), lambda: fresh(copy, BOARD_DERIVED),
                       lambda: Witness("valid", "the board file lacks exactly this segment and KiCad still loads it"))
     return {"text": f"one track segment of net {net!r} deleted from the board; board exports follow", "edit": edit, "check": check,
-            "key": f"{i}-{net}", "notes": ("a segment can be redundant: the witness shows that copper is missing, not that the net is open",)}
+            "key": f"{i}-{net}", "notes": ("a segment can be redundant: the witness shows that copper is missing, not that the net is open",),
+            "subjects": {"nets": (net,) if net else ()}}
 
 
 # ---- inconsistencies: one artifact disagrees
@@ -1894,7 +2170,8 @@ def _stale_net(bench, t):
             return Witness("invalid", "part data changed too")
         saw(copy, f"pins affected: {pins[:4]}")
         return Witness("valid", "KiCad's XML netlist export shows changed connectivity") if pins else Witness("equivalent", "same connectivity")
-    return _single("schematic", edit, check, key=f"{rel}:{text}-{i}", text=f"one label {text!r} deleted in the schematic only; nothing was exported again")
+    return _single("schematic", edit, check, key=f"{rel}:{text}-{i}", text=f"one label {text!r} deleted in the schematic only; nothing was exported again",
+                   subjects=_named(bench, rel, i))
 
 
 def _table(bench, role) -> Table:
@@ -2076,6 +2353,27 @@ def _pos_anchor(bench, t):
                    text=f"placement row of {ref} gives the footprint anchor instead of the body centre")
 
 
+def board_index(bench) -> dict:
+    """The unmutated board, read once: "footprints" reference -> footprint (lib:name), "pad nets" (reference, pad) -> net,
+    "nets" every net name it has. Empty without a board."""
+    def make():
+        out: dict = {"footprints": {}, "pad nets": {}, "nets": set()}
+        if not bench.has("board"):
+            return out
+        doc = Doc(bench.base.read("board"))
+        names = {v: k for k, v in net_table(doc).items()}
+        out["nets"] |= set(names.values()) | set(copper_nets(doc))
+        for ref, f in footprints(doc).items():
+            out["footprints"][ref] = f.value(1) or ""
+            for p in f.children("pad"):
+                if p.value(1):
+                    out["pad nets"].setdefault((ref, p.value(1)), net_of(p, names))
+        out["nets"] |= set(out["pad nets"].values())
+        out["nets"].discard("")
+        return out
+    return bench.once("board index", make)
+
+
 def _pad_targets(bench) -> list:
     doc = Doc(bench.base.read("board"))
     fps = footprints(doc)
@@ -2102,8 +2400,12 @@ def _pad_net(bench, t):
         saw(copy, str([(k[0], k[1], x, y) for k, x, y in d][:2]))
         ok = len(d) == 1 and d[0][0][:2] == (ref[:6], num[:4]) and d[0][2] == new[:14].strip()
         return Witness("valid" if ok else "invalid", "KiCad's IPC-D-356 export shows exactly this pad on the other net" if ok else f"IPC-D-356 shows {d[:2]}")
+    def nets():
+        was = board_index(bench)["pad nets"][(ref, num)]
+        return tuple(dict.fromkeys(x for x in (was, new) if x))
     return _single("board", lambda c: c.edit_board(lambda d: set_net(d, _pads(footprints(d)[ref])[num], new, net_table(d))), check, key=f"{ref}.{num}",
-                   parts=(ref,), text=f"board pad {ref}.{num} put on net {new!r} on the board only")
+                   parts=(ref,), text=f"board pad {ref}.{num} put on net {new!r} on the board only",
+                   subjects={"parts": (ref,), "pads": (f"{ref}.{num}",), "nets": _quietly(nets, (new,))})
 
 
 @operator("board_part_moved", "inconsistency", "board changed after export", "freshness position geometry layout", "board kicad", _placed, "board")
@@ -2367,7 +2669,8 @@ def _net_renamed(bench, name):
             return Witness("equivalent", "no net name changed")
         return lazily(lambda: design_roles(copy), lambda: pads_follow(copy, now), lambda: fresh(copy), lambda: Witness(
             "valid", "KiCad's XML netlist export shows the same connectivity under another net name"))
-    return {"text": f"net {name} renamed to {new} in every artifact", "edit": edit, "check": check}
+    nets = _quietly(lambda: tuple(sorted(n for n in bench.facts.nets if n == name or n.endswith("/" + name))))
+    return {"text": f"net {name} renamed to {new} in every artifact", "edit": edit, "check": check, "subjects": {"nets": nets}}
 
 
 def _symmetric(bench) -> list:
@@ -2388,7 +2691,7 @@ def _r_pins(bench, ref):
     def check(copy):
         return checked_exchange(copy, ref)
     return {"text": f"pins of resistor {ref} exchanged in every artifact", "edit": edit, "check": check, "parts": (ref,),
-            "notes": ("electrically the same; a pin-specific specification will object",)}
+            "notes": ("electrically the same; a pin-specific specification will object",), "subjects": _pins_of(bench, ref)}
 
 
 # ---- infrastructure: defects of the verification itself
@@ -2475,7 +2778,7 @@ def _intent_op(name, defect, targets, text, change, aspects="intent", requiremen
             return first(check_roles(copy, ("intent",), ("intent",)), Witness("valid" if ok else "invalid", "exactly this entry of the intent file differs"
                                                                               if ok else f"entries that differ: {d[:3]}"))
         return {"edit": edit, "check": check, "key": ".".join(map(str, path)), "text": f"{text}: {'.'.join(map(str, path))} {old!r} -> {new!r}",
-                "requirement": requirement(bench, t)}
+                "requirement": requirement(bench, t), "scenario": str(path[1]) if path[0] == "scenarios" and len(path) > 1 else None}
     operator(name, "infrastructure", defect, aspects, "intent", targets, "intent")(make)
 
 
@@ -2746,6 +3049,8 @@ class Plan:
     unavailable: list = field(default_factory=list)      # {operator, reason}
     sampled: list = field(default_factory=list)          # {operator, made, targets}
     recipes: dict = field(default_factory=dict)          # role -> how consistent mutants make it, or why they cannot
+    selected: list = field(default_factory=list)         # with a selection: {operator, targets, matched, made, excluded, failed}
+    unmatched: list = field(default_factory=list)        # with a selection: {operator, reason} of operators that made no mutant
 
 
 def _stream(seed: int, name: str) -> Rng:
@@ -2753,32 +3058,107 @@ def _stream(seed: int, name: str) -> Rng:
     return Rng(int.from_bytes(hashlib.sha256(f"circuitique-coverage:{int(seed)}:{name}".encode()).digest()[:8], "big"))
 
 
-def plan(bench: Bench, *, seed: int = 0, cap: int = 4, categories=None, operators=None) -> Plan:
+def design_names(bench: Bench) -> dict:
+    """What the project has, by selector key, for checking a selection before anything runs, and "footprints of": reference
+    -> its footprints (schematic and board). Parts, pins and nets come from KiCad's netlist of the schematic (from the
+    project's netlist file where kicad-cli is missing); parts, pads, nets and footprints also from the board; parts also from
+    the tables."""
+    def make():
+        out: dict = {k: set() for k in ("part", "pin", "net", "footprint", "pad", "artifact", "requirement", "scenario", "operator", "category")}
+        fps: dict = {}
+
+        def add(ref, fp):
+            if fp:
+                fps.setdefault(ref, set()).add(fp)
+        facts = _quietly(lambda: bench.facts, None)
+        if facts is not None:
+            out["part"] |= set(facts.parts)
+            out["pin"] |= {f"{r}.{p}" for pins in facts.nets.values() for r, p in pins}
+            out["net"] |= set(facts.nets)
+            for r, f in facts.parts.items():
+                add(r, f.get("footprint"))
+        elif bench.has("netlist"):
+            from ..netlist import load_netlist
+            d = _quietly(lambda: load_netlist(bench.base.path("netlist")), None)
+            if d is not None:
+                out["part"] |= set(d.parts)
+                out["pin"] |= {f"{r}.{p}" for r, p in d.pins}
+                out["net"] |= {n for n in d.pins.values() if n}
+                for r, part in d.parts.items():
+                    add(r, part.footprint)
+        b = _quietly(lambda: board_index(bench), None) or {"footprints": {}, "pad nets": {}, "nets": set()}
+        for r, fp in b["footprints"].items():
+            out["part"].add(r)
+            add(r, fp)
+        out["pad"] |= {f"{r}.{p}" for r, p in b["pad nets"]}
+        out["net"] |= b["nets"]
+        for role in ("bom", "placement", "kicad_pos"):
+            t = _quietly(lambda: Table(bench.base.read(role)), None) if bench.has(role) else None
+            if t is not None and t.ref is not None:
+                out["part"] |= {r for i in range(1, len(t.rows)) for r in t.refs(i)}
+        out["footprint"] = {f for v in fps.values() for f in v}
+        p = bench.project
+        out["artifact"] = {"design", "evidence", "tool", *p.artifacts, *(["intent"] if p.intent_path else [])} & set(ARTIFACTS)
+        out["requirement"] = {r.id for r in p.intent.requirements}
+        out["scenario"] = set(p.intent.scenarios)
+        out["operator"] = {o.name for o in OPERATORS}
+        out["category"] = set(CATEGORIES)
+        out["net"].discard("")
+        return {**{k: frozenset(v) for k, v in out.items()}, "footprints of": {r: tuple(sorted(v)) for r, v in fps.items()}}
+    return bench.once("names", make)
+
+
+def plan(bench: Bench, *, seed: int = 0, cap: int = 4, categories=None, operators=None, selection=None) -> Plan:
+    """The mutations. Without a selection (``selection`` None, or one that only names engines) exactly the targets chosen by
+    ``seed`` and ``cap`` from every operator's list; operators made only for a selection are left out, unless ``operators``
+    names them. With one, every target of an operator that may be selected is made, those whose subjects match are kept, and
+    ``cap`` applies to them with the same seeded choice."""
     out, ids = Plan(bench), set()
     problems = bench.prime()
     out.recipes = {**bench.how, **problems}
+    chosen = selection is not None and selection.selects
+    fps = design_names(bench)["footprints of"] if chosen else {}
+
+    def drop(name: str, reason: str) -> None:
+        if chosen:
+            out.unmatched.append({"operator": name, "reason": reason})
     for op in OPERATORS:
         if categories and op.category not in categories or operators and op.name not in operators:
+            drop(op.name, "not among the operators or categories of this campaign")
+            continue
+        if op.targeted and not chosen and not (operators and op.name in operators):
+            continue      # an untargeted campaign is what it always was
+        why = selection.excludes(op.name, op.category, op.targeted and not (operators and op.name in operators)) if chosen else ""
+        if why:
+            drop(op.name, why)
             continue
         missing = [r for r in op.needs if r not in ("kicad", "intent") and not bench.has(r)]
         if "intent" in op.needs and not bench.project.intent_path:
             missing.append("intent file")
         if missing:
             out.inapplicable.append({"operator": op.name, "reason": f"the project names no {', '.join(missing)}"})
+            drop(op.name, out.inapplicable[-1]["reason"])
             continue
         if "kicad" in op.needs and bench.exe is None:
             out.unavailable.append({"operator": op.name, "reason": "kicad-cli is not available"})
+            drop(op.name, out.unavailable[-1]["reason"])
             continue
         try:
             targets = op.targets(bench)
         except Unavailable as e:
             out.unavailable.append({"operator": op.name, "reason": str(e)})
+            drop(op.name, out.unavailable[-1]["reason"])
             continue
         except (Invalid, LoadError, ValueError, IndexError) as e:
             out.unavailable.append({"operator": op.name, "reason": f"the targets could not be read: {e}"[:300]})
+            drop(op.name, out.unavailable[-1]["reason"])
             continue
         if not targets:
             out.inapplicable.append({"operator": op.name, "reason": "the project has no target for it"})
+            drop(op.name, out.inapplicable[-1]["reason"])
+            continue
+        if chosen:
+            _select(out, op, targets, ids, selection, fps.get, seed, cap, op.targeted and not (operators and op.name in operators))
             continue
         picked = targets
         if cap and len(targets) > cap:
@@ -2796,15 +3176,90 @@ def plan(bench: Bench, *, seed: int = 0, cap: int = 4, categories=None, operator
     return out
 
 
+def _select(out: Plan, op: Operator, targets: list, ids: set, selection, footprints, seed: int, cap: int, targeted: bool) -> None:
+    """Every target of one operator is made; those the selection matches are kept, at most ``cap`` of them (seeded)."""
+    built, failed = [], 0
+    for t in targets:
+        try:
+            m = op.build(out.bench, t)
+        except (Invalid, Unavailable, ValueError) as e:
+            out.inapplicable.append({"operator": op.name, "reason": f"{t}: {e}"[:300]})
+            failed += 1
+            continue
+        m.selected = selection.matches(m, lambda r: footprints(r, ()), targeted)
+        if m.selected:
+            built.append(m)
+    picked = built
+    if cap and len(built) > cap:
+        picked = [built[i] for i in sorted(_stream(seed, op.name).sample(range(len(built)), cap))]
+    made = 0
+    for m in picked:
+        if m.id in ids:
+            out.inapplicable.append({"operator": op.name, "reason": f"{m.id}: the same change as another target"})
+            continue
+        ids.add(m.id)
+        out.mutations.append(m)
+        made += 1
+    out.sampled.append({"operator": op.name, "made": made, "targets": len(targets)})
+    out.selected.append({"operator": op.name, "targets": len(targets), "matched": len(built), "made": made,
+                         "excluded": len(targets) - len(built) - failed, "failed": failed})
+    if not made:
+        out.unmatched.append({"operator": op.name, "reason": f"none of its {len(targets)} target(s) matches the selection"
+                              + (f" ({failed} could not be made)" if failed else "") if not built else "its matching targets repeat other mutants"})
+
+
+def confirmed_subjects(copy: Copy) -> dict:
+    """What the independent readings show changed in this copy, as subjects: parts and pins (with the nets they left and
+    joined, and nets renamed) from KiCad's netlist of the schematic, parts and pads (with their nets) and copper nets from the
+    board file, references of the rows that differ in the tables. For confirming that a targeted mutant changed what it was
+    selected for; its witness made the exports already."""
+    out: dict = {k: set() for k in SUBJECTS}
+    bench, roles = copy.bench, set(copy.changed_roles())
+    if "schematic" in roles and bench.exe is not None:
+        base, now = bench.facts, copy.read_facts()
+        out["parts"] |= {r for r, *_ in diff_fields(base, now)}
+        old, new = base.pin_net(), now.pin_net()
+        for r, p in moved_pins(base, now):
+            out["parts"].add(r)
+            out["pins"].add(f"{r}.{p}")
+            out["nets"] |= {n for n in (old.get((r, p)), new.get((r, p))) if n}
+        out["nets"] |= set(base.nets) ^ set(now.nets)
+    if "board" in roles and bench.has("board"):
+        a, b = Doc(copy.base_file(copy.path("board"))), Doc(copy.read("board"))
+        fa, fb = footprints(a), footprints(b)
+        na, nb = ({v: k for k, v in net_table(d).items()} for d in (a, b))
+        for r in set(fa) | set(fb):
+            if r not in fa or r not in fb or a.span(fa[r]) != b.span(fb[r]):
+                out["parts"].add(r)
+            pa = {p.value(1): net_of(p, na) for p in fa[r].children("pad")} if r in fa else {}
+            pb = {p.value(1): net_of(p, nb) for p in fb[r].children("pad")} if r in fb else {}
+            for num in set(pa) | set(pb):
+                if pa.get(num) != pb.get(num):
+                    out["pads"].add(f"{r}.{num}")
+                    out["nets"] |= {x for x in (pa.get(num), pb.get(num)) if x}
+        ca, cb = copper_nets(a), copper_nets(b)
+        out["nets"] |= {n for n in set(ca) | set(cb) if ca.get(n) != cb.get(n)}
+    for role in ("bom", "placement", "kicad_pos"):
+        if role in roles:
+            t = Table(copy.base_file(copy.path(role)))
+            ra, rb = Counter(map(tuple, csv_rows(copy.base_file(copy.path(role))))), Counter(map(tuple, csv_rows(copy.read(role))))
+            if t.ref is not None:
+                out["parts"] |= {r for row in (ra - rb) + (rb - ra) if t.ref < len(row) for r in split_refs(row[t.ref])}
+    return {k: sorted(v) for k, v in out.items()}
+
+
 def generate(project: Project, *, workdir: str, seed: int = 0, cap: int = 4, categories=None, operators=None, tools=None,
-             timeout: float = 120.0, skip=(), cancel: threading.Event | None = None) -> Plan:
+             timeout: float = 120.0, skip=(), cancel: threading.Event | None = None, selection=None) -> Plan:
     """The mutations of ``project``. ``workdir`` is a scratch directory the caller owns; ``cap`` limits the targets per
-    operator (0: no limit), chosen by ``seed``. ``tools`` maps external tool names to the executables in use."""
+    operator (0: no limit), chosen by ``seed``. ``tools`` maps external tool names to the executables in use. A
+    ``selection`` (see selection.py) is checked against what the project has before anything is made."""
     bench = Bench(project, workdir, timeout=timeout, skip=skip, cancel=cancel)
     bench.tools = dict(tools or {})
     bench.tools.setdefault("kicad-cli", bench.exe)
     try:
-        return plan(bench, seed=seed, cap=cap, categories=categories, operators=operators)
+        if selection is not None and selection.selects:
+            selection.validate(design_names(bench))
+        return plan(bench, seed=seed, cap=cap, categories=categories, operators=operators, selection=selection)
     except Interrupted as e:      # nothing has been judged yet, so there is nothing to report but this
         raise LoadError(f"the unmutated project could not be read before the first mutant: {e}; raise --timeout or try again when the "
                         "machine is less busy") from e
