@@ -35,9 +35,15 @@ ro o out 100
 """
 
 
+# what the data sheets say about the pins, stated in the bindings: the symbols here have no pin types
+OPA_ROLES = {"3": "input", "4": "input", "5": "supply", "2": "ground", "1": "output"}
+TWO_ENDS = {"1": "passive", "2": "passive"}
+
+
 def amp(tmp_path, inp, inn, reqs, sc, parts=None, nets=None, gbw=1e6):
     """Non-inverting amplifier, gain 2 (R2 = R3 = 10k); swapped inputs make the same equation an unstable equilibrium."""
-    models = {"J*": JB, "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "OPA", "pins": ["3", "4", "5", "2", "1"], "source": "t"}}
+    models = {"J*": JB, "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "OPA", "pins": ["3", "4", "5", "2", "1"], "source": "t", "roles": OPA_ROLES,
+                               "valid_range": {"voltage": [{"between": ["5", "2"], "min": "1.8 V", "max": "6 V"}]}}}
     nets = nets or {"VCC": ["J1.1", "U1.5"], "GND": ["J1.3", "U1.2", "C1.2", "R3.2"], "IN": ["J1.2", "R1.1"], "A": ["R1.2", "U1." + inp, "C1.1"],
                     "FB": ["U1." + inn, "R2.1", "R3.1"], "OUT": ["U1.1", "R2.2", "J2.1"]}
     parts = parts or {"R1": R("10k"), "R2": R("10k"), "R3": R("10k"), "C1": C("10nF")}
@@ -101,7 +107,7 @@ def test_lc_tank_with_negative_resistance(tmp_path, l, c, gm):
     # parallel L, C, 1 kohm and -1/gm: grows exactly if gm > 1 mS, whatever the frequency (16 MHz to 1.6 GHz here)
     b = Bench(tmp_path, {"J1": J(), "L1": L(f"{l * 1e9:.0f}n"), "C1": C(f"{c * 1e12:.0f}p"), "R1": R("1k"), "R2": R("1k"), "U1": ("X", "Y", "Z")},
               {"IN": ["J1.1", "R2.1"], "T": ["L1.1", "C1.1", "R1.1", "U1.1", "J1.2"], "M": ["R2.2", "L1.2", "C1.2", "R1.2", "U1.2"], "GND": ["J1.3"]},
-              models={"J1": JB, "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "NEG", "pins": ["1", "2"], "source": "t"}},
+              models={"J1": JB, "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "NEG", "pins": ["1", "2"], "source": "t", "roles": TWO_ENDS}},
               scenarios=op("1 V", loads={"RL": {"kind": "R", "a": "R2.2", "b": "J1.3", "value": "1 kohm"}}),
               requirements=[{"kind": "sim.voltage", "at": "net:M", "min": "0.49 V", "max": "0.51 V"}],
               files={"m.lib": f".subckt NEG a b\ng1 a b b a {gm!r}\nr1 a b 1e9\n.ends\n"})
@@ -118,7 +124,7 @@ def test_stability_is_checked_along_the_transient(tmp_path, pwl, want):
           "analysis": {"type": "tran", "stop": "20 s", "max_step": "20 ms"}}
     b = Bench(tmp_path, {"J1": J(), "R1": R("1k"), "C1": C("10nF"), "U1": ("X", "Y", "Z")},
               {"IN": ["J1.1", "R1.1"], "A": ["R1.2", "C1.1", "U1.1"], "CTL": ["J1.2", "U1.3"], "GND": ["J1.3", "C1.2", "U1.2"]},
-              models={"J1": JB, "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "N", "pins": ["1", "2", "3"], "source": "t"}}, scenarios={"s": sc},
+              models={"J1": JB, "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "N", "pins": ["1", "2", "3"], "source": "t", "roles": {**TWO_ENDS, "3": "input"}}}, scenarios={"s": sc},
               files={"m.lib": ".subckt N a b c\nb1 a b i=-3e-3*(v(a,b)-0.5)*v(c,b)\nr1 a b 1e12\nr2 c b 1e9\n.ends\n"},
               requirements=[{"kind": "sim.tran_value", "at": "net:A", "time": "15 s", "min": "0.45 V", "max": "0.55 V"}])
     r = b.one()
@@ -529,7 +535,7 @@ def test_a_reversed_capacitor_of_unknown_polarity(tmp_path, kw, want):
 def test_slow_latch(tmp_path):
     # 1 mF, +1 mS and -1.05 mS: grows with 0.05 / s, over minutes
     b = Bench(tmp_path, {"J1": J(), "R1": R("1k"), "C1": C("1000uF"), "U1": ("X", "Y", "Z")}, {"IN": ["J1.1", "R1.1"], "A": ["R1.2", "C1.1", "U1.1", "J1.2"], "GND": ["J1.3", "C1.2", "U1.2"]},
-              models={"J1": JB, "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "N", "pins": ["1", "2"], "source": "t"}}, scenarios=op("0.01 V"),
+              models={"J1": JB, "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "N", "pins": ["1", "2"], "source": "t", "roles": TWO_ENDS}}, scenarios=op("0.01 V"),
               files={"m.lib": ".subckt N a b\ng1 a b b a 1.05e-3\nr1 a b 1e9\n.ends\n"}, requirements=[{"kind": "sim.voltage", "at": "J1.2", "min": "-1 V", "max": "1 V"}])
     assert b.one().verdict is IND
 
@@ -633,7 +639,7 @@ def test_open_supply_pin_is_no_evidence(tmp_path, lifted):
         nets["unconnected-(U1-V--Pad2)"] = ["U1.2"]
     bench = Bench(tmp_path, {"J1": J(), "J2": J(), "U1": ("X", "Y", "Z"), "R1": R("10k"), "R2": R("10k"), "R3": R("10k"), "C1": C("10nF")}, nets,
                   models={"J*": JB, "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "OPA", "pins": ["3", "4", "5", "2", "1"], "source": "t",
-                                           "valid_range": ranges}},
+                                           "valid_range": ranges, "roles": OPA_ROLES}},
                   scenarios={"s": {**supplied({"type": "op"}, dc="1 V"), "stability": "assumed"}},
                   requirements=[{"kind": "sim.voltage", "at": "U1.1", "min": "0 V", "max": "5 V"}], files={"m.lib": OPA.format(cx="159.15p")})
     r = bench.one()

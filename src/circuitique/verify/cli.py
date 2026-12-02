@@ -18,8 +18,20 @@ EXIT_OK, EXIT_FAIL, EXIT_ERR, EXIT_INCOMPLETE = 0, 1, 2, 3
 _MARK = {"pass": "PASS", "fail": "FAIL", "not_verified": "NOT VERIFIED", "indeterminate": "INDETERMINATE", "not_applicable": "N/A"}
 
 
+_LAYER = {"execution": "execution", "measurement": "measurement", "model": "model applicability", "scenario": "scenario validity", "limits": "limits"}
+
+
 def _limits_text(limits: dict) -> str:
     return ", ".join(f"{k} {v}" for k, v in limits.items())
+
+
+def _basis(ev: dict) -> str:
+    """The five layers of a simulated result in one line (see spice.contract)."""
+    words = []
+    for key in ("execution", "measurement", "model", "scenario", "limits"):
+        st = str((ev.get(key) or {}).get("state", "")).replace("_", " ")
+        words.append(f"{_LAYER[key]} {st.upper() if st == 'not established' else st}")
+    return "; ".join(words)
 
 
 def report_text(rep: dict) -> str:
@@ -37,10 +49,19 @@ def report_text(rep: dict) -> str:
         lines.append(f"  [{_MARK[r['verdict']]}] {r['id']} ({r['kind']}): {r['reason']}")
         if r["text"]:
             lines.append(f"        {r['text']}")
+        ev = r.get("evaluation") or {}
+        bare = ev and r["verdict"] not in ("pass", "fail") and r["measurements"]
+        if bare:
+            lines.append("        simulation output, not a verified result:")
         for m in r["measurements"]:
-            lines.append(f"        {m['name']} = {show(m['value'], m['unit'])}" + (f"  ({m['detail']})" if m["detail"] else ""))
+            lines.append(f"        {'  ' if bare else ''}{m['name']} = {show(m['value'], m['unit'])}" + (f"  ({m['detail']})" if m["detail"] else ""))
         if r["limits"]:
             lines.append(f"        limits: {_limits_text(r['limits'])}")
+        if ev:
+            lines.append(f"        basis: {_basis(ev)}")
+            for key in ("model", "scenario"):
+                for g in (ev.get(key) or {}).get("missing", []):
+                    lines.append(f"        missing ({_LAYER[key]}, withholds {g['withholds']}): {g['fact']}" + (f"; to establish it: {g['how']}" if g.get("how") else ""))
         for c in r["caveats"]:
             if c not in common:
                 lines.append(f"        note: {c}")

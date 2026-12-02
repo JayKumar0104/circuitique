@@ -165,9 +165,11 @@ def test_open_input(tmp_path):
 
 
 @needs_ngspice
-def test_a_failure_stays_a_failure(tmp_path):
+def test_an_open_pin_withholds_a_failure_too(tmp_path):
+    """A model that supplies its own ground pin can fail a requirement as easily as pass it: the number is kept, the verdict is not given."""
     r = bench(tmp_path, OPEN_NEG[0][1], rng=False, reqs=[{"kind": "sim.voltage", "at": "J1.4", "min": "100 V"}]).one()
-    assert r.verdict is FAIL
+    assert r.verdict is IND and "U1.2 is connected to nothing" in r.reason and "Simulation output only" in r.reason
+    assert r.evaluation["limits"]["state"] == "violated" and r.evaluation["model"]["state"] == "not_established" and value(r) < 100
 
 
 SMALL = [{"kind": "sim.voltage", "at": "J1.4", "min": "0.99 V", "max": "1.01 V"}]
@@ -182,7 +184,9 @@ FED = [
     ("supply_by_diode", {**SUPPLY, "VP": ["J1.1", "D1.2"], "VS": ["D1.1", "U1.5", "C9.1"], "GND": [*SUPPLY["GND"], "C9.2"]}, {**DIODE, "C9": C("1uF")}, DIODEM, {}),
     ("supply_by_inductor", {**SUPPLY, "VP": ["J1.1", "L1.1"], "VS": ["L1.2", "U1.5", "C9.1"], "GND": [*SUPPLY["GND"], "C9.2"]}, {"L1": L("10uH"), "C9": C("1uF")}, {}, {}),
     ("ground_by_diode", {**SUPPLY, "GND": ["J1.3", "R1.2", "D1.1"], "RET": ["U1.2", "D1.2"]}, DIODE, DIODEM, {}),
-    ("no_types", SUPPLY, {}, {}, {"U1": {p: ("", "passive") for p in PINS}}),
+    ("no_types_roles_stated", SUPPLY, {}, {"U1": {**{}, "expect_value": "OPA", "include": "m.lib", "subckt": "AMP", "pins": ["3", "4", "5", "2", "1"], "source": "test",
+                                               "valid_range": RANGE, "roles": {"3": "input", "4": "input", "5": "supply", "2": "ground", "1": "output"}}},
+     {"U1": {p: ("", "passive") for p in PINS}}),
 ]
 
 
@@ -197,14 +201,23 @@ def test_fed_circuits_stay_decided(tmp_path, nets, parts, models, types):
 def test_parts_that_bias_their_own_pins_stay_decided(tmp_path):
     """A timer's control pin (2/3 of the supply by its own divider) and a charge pump's flying capacitor are wired to capacitors only."""
     nets = {"VP": ["J1.1", "U1.5"], "GND": ["J1.3", "U1.2", "R1.2", "C9.2"], "CV": ["U1.3", "C9.1"], "OUT": ["U1.1", "R1.1", "J1.4"], "IN": ["J1.2", "R2.1"], "X": ["R2.2", "J1.5"]}
-    r = bench(tmp_path, nets, {"U1": U("555"), "C9": C("10nF"), "R2": R("1k")}, models={"U1": part("555", "TIMER", ["5", "2", "3", "1"], [{"between": ["5", "2"], "min": "4.5 V", "max": "16 V"}])},
-              types={"U1": {**PINS, "3": ("CV", "input")}}, reqs=[{"kind": "sim.voltage", "at": "J1.4", "min": "3.2 V", "max": "3.4 V"}]).one()
-    assert r.verdict is PASS and abs(value(r) - 5 * 10 / 15 * 10e3 / 10100) < 1e-3, r.reason
+    timer = part("555", "TIMER", ["5", "2", "3", "1"], [{"between": ["5", "2"], "min": "4.5 V", "max": "16 V"}])
+    for roles, want in (({}, IND), ({"3": "biased_input"}, PASS)):
+        (tmp_path / str(want)).mkdir()
+        r = bench(tmp_path / str(want), nets, {"U1": U("555"), "C9": C("10nF"), "R2": R("1k")}, models={"U1": {**timer, **({"roles": roles} if roles else {})}},
+                  types={"U1": {**PINS, "3": ("CV", "input")}}, reqs=[{"kind": "sim.voltage", "at": "J1.4", "min": "3.2 V", "max": "3.4 V"}]).one()
+        assert r.verdict is want and abs(value(r) - 5 * 10 / 15 * 10e3 / 10100) < 1e-3, r.reason
+        # without the statement only the model's own divider holds the input: that is the model's, the part need not have it
+        assert want is PASS or ("only the model's own input network holds it" in r.reason and 'roles: {"3": biased_input}' in r.reason)
     (tmp_path / "p").mkdir()
     nets = {"VP": ["J1.1", "U1.5"], "GND": ["J1.3", "U1.2", "R1.2"], "C+": ["U1.3", "C9.1"], "C-": ["U1.4", "C9.2"], "OUT": ["U1.1", "R1.1", "J1.4"], "IN": ["J1.2", "R2.1"], "X": ["R2.2", "J1.5"]}
-    r = bench(tmp_path / "p", nets, {"U1": U("PMP"), "C9": C("10nF"), "R2": R("1k")}, models={"U1": part("PMP", "PUMP", ["5", "2", "3", "4", "1"], [*RANGE["voltage"], {"between": ["1", "2"], "min": "0 V", "max": "12 V"}])},
-              types={"U1": {**PINS, "3": ("C1+", "passive"), "4": ("C1-", "passive")}}, reqs=[{"kind": "sim.voltage", "at": "J1.4", "min": "9.8 V", "max": "10 V"}]).one()
-    assert r.verdict is PASS and abs(value(r) - 10 * 10e3 / 10100) < 1e-3, r.reason
+    pump = part("PMP", "PUMP", ["5", "2", "3", "4", "1"], [*RANGE["voltage"], {"between": ["1", "2"], "min": "0 V", "max": "12 V"}])
+    for roles, want in (({}, IND), ({"3": "passive", "4": "passive"}, PASS)):     # the flying capacitor's pins have no type that says what they are
+        (tmp_path / f"p{want}").mkdir()
+        r = bench(tmp_path / f"p{want}", nets, {"U1": U("PMP"), "C9": C("10nF"), "R2": R("1k")}, models={"U1": {**pump, **({"roles": roles} if roles else {})}},
+                  types={"U1": {**PINS, "3": ("C1+", "passive"), "4": ("C1-", "passive")}}, reqs=[{"kind": "sim.voltage", "at": "J1.4", "min": "9.8 V", "max": "10 V"}]).one()
+        assert r.verdict is want and abs(value(r) - 10 * 10e3 / 10100) < 1e-3, r.reason
+        assert want is PASS or "the role of pin 3, 4 is not known" in r.reason
 
 
 def test_which_ports_a_model_holds_itself():
@@ -476,7 +489,8 @@ def test_an_untyped_amplifier_far_beyond_its_sources_is_no_operating_point(tmp_p
     b = Bench(tmp_path, {"J1": J(), "J2": J(), "U1": ("X", "Y", "Z"), "R1": R("1k"), "R2": R("100k")},
               {"VP": ["J1.1", "U1.5"], "VN": ["J1.2", "U1.2"], "GND": ["J1.3", "U1.3"], "IN": ["J1.4", "R1.1"], "M": ["R1.2", "R2.1", "U1.4"], "OUT": ["R2.2", "U1.1", "J2.1"]},
               models={"J*": {"expect_value": "Conn", "open": True}, "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "OPA", "pins": ["3", "4", "5", "2", "1"], "source": "t",
-                                                                                "valid_range": {"voltage": [{"between": ["5", "2"], "min": "4 V", "max": "12 V"}]}}},
+                                                                                "valid_range": {"voltage": [{"between": ["5", "2"], "min": "4 V", "max": "12 V"}]},
+                                                                                "roles": {"3": "input", "4": "input", "1": "output"}}},
               scenarios={"s": {"ground": "J1.3", "stability": "assumed", "analysis": {"type": "ac", "start": "1 Hz", "stop": "1 kHz", "points_per_decade": 10},
                                "sources": {"P": {"kind": "V", "plus": "J1.1", "minus": "J1.3", "dc": "5 V"}, "N": {"kind": "V", "plus": "J1.2", "minus": "J1.3", "dc": "-5 V"},
                                            "S": {"kind": "V", "plus": "J1.4", "minus": "J1.3", "dc": vin, "ac": "1 V"}}}},
@@ -489,6 +503,7 @@ def test_an_untyped_amplifier_far_beyond_its_sources_is_no_operating_point(tmp_p
 
 OUTPUT = [{"kind": "sim.voltage", "at": "J1.4", "max": "5.1 V"}]
 NAMED = {"U1": {p: (n, "passive") for p, (n, _) in PINS.items()}}
+BARE_PINS = {"U1": {p: ("", "passive") for p in PINS}}
 
 
 @needs_ngspice
@@ -502,20 +517,26 @@ NAMED = {"U1": {p: (n, "passive") for p, (n, _) in PINS.items()}}
     (RANGE["voltage"], {}, PASS),
     ([{"between": ["2", "5"], "min": "-6 V", "max": "-1.8 V"}], {}, PASS),          # the same, the other way round
     ([{"between": ["2", "5"], "min": "-6 V", "max": "-5.5 V"}], {}, IND),           # 5 V is outside it
-    (None, {"U1": {p: ("", "passive") for p in PINS}}, PASS),                       # nothing tells the supply pins
+    (None, BARE_PINS, IND),                                                         # nothing tells what the pins are: the binding has to
 ])
 def test_a_part_with_supply_pins_needs_a_range_that_excludes_zero(tmp_path, rng, types, want):
     b = bench(tmp_path, SUPPLY, models={"U1": {**amp(False), **({"valid_range": {"voltage": rng}} if rng else {})}}, types=types, reqs=SMALL)
     r = b.one()
     assert r.verdict is want, r.reason
-    if want is IND and rng is None:
+    if want is IND and rng is None and types is not BARE_PINS:
         assert 'State in its binding' in r.reason and 'valid_range: {voltage: [{between: ["5", "2"], min: ..., max: ...}]}' in r.reason
-        assert [f.kind for f in b.res.findings] == ["sim.no_supply_range"]
+        assert [f.kind for f in b.res.findings] == ["sim.no_supply_range"] + (["sim.pin_role_unknown"] if types else [])
+    if types is BARE_PINS:
+        assert "the role of pin 1, 2, 3, 4, 5 is not known" in r.reason and 'roles: {"1": ..., "2": ..., "3": ..., "4": ..., "5": ...}' in r.reason
+        assert r.evaluation["model"]["state"] == "not_established" and abs(value(r) - 1) < 0.01      # the number is kept
 
 
 @needs_ngspice
-def test_without_a_supply_range_a_failure_stays_one(tmp_path):
-    assert bench(tmp_path, SUPPLY, rng=False, reqs=[{"kind": "sim.voltage", "at": "J1.4", "max": "0.9 V"}]).one().verdict is FAIL
+def test_without_a_supply_range_a_failure_is_not_verified_either(tmp_path):
+    # the follower gives 1 V; whether its model applies to the supply it gets is not stated, so 1 V > 0.9 V is simulation output only
+    r = bench(tmp_path, SUPPLY, rng=False, reqs=[{"kind": "sim.voltage", "at": "J1.4", "max": "0.9 V"}]).one()
+    assert r.verdict is IND and abs(value(r) - 1) < 0.01 and r.evaluation["limits"]["state"] == "violated"
+    assert bench(tmp_path, SUPPLY, rng=True, reqs=[{"kind": "sim.voltage", "at": "J1.4", "max": "0.9 V"}]).one().verdict is FAIL     # with it, a failure
 
 
 @needs_ngspice
@@ -638,7 +659,9 @@ def test_a_supply_fed_by_a_current_loop(tmp_path):
 
 
 @needs_ngspice
-def test_an_output_beyond_the_supply_does_not_hide_a_failure(tmp_path):
+def test_an_output_beyond_the_supply_decides_nothing(tmp_path):
+    # gain 100 on 0.5 V: the ideal model gives 50 V out of a 5 V part, where a real one would sit at its rail, so neither 'at most 5 V'
+    # (which the real part might meet) nor anything else is decided by it; the number stays in the result
     nets = {"VP": ["J1.1", "U1.5"], "GND": ["J1.3", "U1.2", "R1.2"], "IN": ["J1.2", "U1.3"], "FB": ["R1.1", "R2.1", "U1.4"], "OUT": ["R2.2", "U1.1", "J1.4"]}
     r = bench(tmp_path, nets, {"R1": R("1k"), "R2": R("99k")}, sub="IDEAL", src={"dc": "0.5 V"}, reqs=[{"kind": "sim.voltage", "at": "J1.4", "max": "5 V"}]).one()
-    assert r.verdict is FAIL
+    assert r.verdict is IND and "above its supply" in r.reason and abs(value(r) - 0.5 * 100 * 1e5 / (1e5 + 100)) < 0.1

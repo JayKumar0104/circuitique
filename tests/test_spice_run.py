@@ -295,7 +295,8 @@ def test_model_file_structure_is_refused(data):
                                   "Q1 a a b qq\n.model qq NPN(bf=100)", "M1 a a b b mm\n.model mm NMOS(vto=1)", "B1 a b I=v(a)>1 ? 1m : 0", "R1 a b 1k ; note"])
 def test_accepted_forms_run(tmp_path, line):
     b = Bench(tmp_path, {"J1": J(), "U1": ("X", "Y", "Z")}, {"/IN": ["J1.1", "U1.1"], "GND": ["J1.3", "U1.2"]}, scenarios=op("0.6 V"),
-              models={"J1": {"expect_value": "Conn", "open": True}, "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "A", "pins": ["1", "2"], "source": "t"}},
+              models={"J1": {"expect_value": "Conn", "open": True}, "U1": {"expect_value": "Z", "include": "m.lib", "subckt": "A", "pins": ["1", "2"], "source": "t",
+                                                                         "roles": {"1": "passive", "2": "passive"}}},
               files={"m.lib": SUB.format(line)}, requirements=[{"kind": "sim.current", "through": "U1", "max": "1 A"}])
     r = b.one()
     assert r.verdict is Verdict.PASS, r.reason

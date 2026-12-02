@@ -106,7 +106,43 @@ def limit_bar(value, lo, hi, decided: bool = True, failed: bool = False) -> str:
             f'<rect class="lb-track" x="4" y="6" width="152" height="4"/><rect class="lb-ok" x="{x0}" y="6" width="{round(max(x1 - x0, 1), 1)}" height="4"/>{ticks}{mark}</svg>')
 
 
+LAYERS = (("execution", "Simulator execution"), ("measurement", "Measurement"), ("model", "Model applicability"), ("scenario", "Scenario validity"),
+          ("limits", "Against the limits"))
+_LAYER_MARK = {"established": ("✓", "ok"), "measured": ("✓", "ok"), "within": ("✓", "ok"), "not_established": ("✕", "no"), "violated": ("✕", "no"),
+               "none": ("–", "na"), "not_assessed": ("–", "na"), "not_needed": ("–", "na"), "not_compared": ("–", "na"), "undecided": ("≈", "na")}
+
+
+def basis(r: dict) -> str:
+    """The five layers of a simulated result (spice.contract): which are established, and what is missing and how to state it."""
+    ev = r.get("evaluation") or {}
+    if not ev:
+        return ""
+    rows = []
+    for key, name in LAYERS:
+        st = str((ev.get(key) or {}).get("state", ""))
+        mark, cls = _LAYER_MARK.get(st, ("?", "na"))
+        rows.append(f'<li class="ly ly-{cls}"><span class="mark" aria-hidden="true">{mark}</span>{esc(name)}: {esc(st.replace("_", " "))}</li>')
+    return f'<ul class="basis" aria-label="What the verdict rests on">{"".join(rows)}</ul>'
+
+
+def missing(r: dict) -> str:
+    ev = r.get("evaluation") or {}
+    gaps = [(k, g) for k in ("model", "scenario") for g in (ev.get(k) or {}).get("missing", [])]
+    if not gaps:
+        return ""
+    items = "".join(f'<li><b>{esc(dict(LAYERS)[k].lower())}</b> (withholds {esc(g.get("withholds"))}): {esc(g.get("fact"))}'
+                    + (f'<div class="how">To establish it: {esc(g["how"])}</div>' if g.get("how") else "") + "</li>" for k, g in gaps[:8])
+    return f'<ul class="missing" aria-label="Facts not established">{items}</ul>'
+
+
 def _measured(r: dict) -> str:
+    """The numbers. Where a simulated result has no verified verdict they are shown as simulation output, without pass styling."""
+    bare = bool(r.get("evaluation")) and r.get("verdict") not in ("pass", "fail") and bool(r.get("measurements"))
+    inner = _measured_rows(r)
+    return f'<div class="unverified"><div class="tag">Simulation output, not a verified result</div>{inner}</div>' if bare else inner
+
+
+def _measured_rows(r: dict) -> str:
     out, aside, limits = [], [], r.get("limits") or {}
     ms = r.get("measurements") or []
     for m in ms:
@@ -167,9 +203,9 @@ def requirements(rep: dict) -> str:
             + (f'<div class="dim">source: {esc(r["source"])}</div>' if r.get("source") else "")
             + (f'<details><summary>parameters</summary><pre>{esc(json.dumps(params, indent=1, ensure_ascii=False))}</pre></details>' if params else "")
             + f'</td><td data-h="Measured">{_measured(r)}</td>'
-            f'<td data-h="Reason">{esc(r.get("reason"))}' + (f'<ul class="caveats" aria-label="Caveats">{caveats}</ul>' if caveats else "") + "</td>"
+            f'<td data-h="Reason">{esc(r.get("reason"))}' + missing(r) + (f'<ul class="caveats" aria-label="Caveats">{caveats}</ul>' if caveats else "") + "</td>"
             f'<td data-h="Evidence"><div><span class="dim">{esc(r.get("engine") or "no engine")} run:</span> <span class="st st-{esc(status)}">{esc(str(status).replace("_", " "))}</span></div>'
-            f'<div class="val val-{esc(validity)}">{esc(VALIDITY.get(validity, validity))}</div>'
+            f'<div class="val val-{esc(validity)}">{esc(VALIDITY.get(validity, validity))}</div>' + basis(r)
             + (f'<details><summary>scope</summary>{esc(_scope(r["scope"]))}</details>' if r.get("scope") else "") + "</td></tr>")
     if not rows:
         return '<p class="empty">The intent file states no requirement.</p>'
@@ -482,7 +518,7 @@ def identity(rep: dict, cov: dict | None = None) -> str:
 MEANING = """<ul>
 <li>A pass covers the stated requirement, in the stated scenario, for the files whose hashes are listed here. Nothing else.</li>
 <li>Requirements nobody wrote were not checked. Not verified and indeterminate are open questions, not weak passes.</li>
-<li>A simulation says what the bound models do. It does not show that a real part behaves like its model.</li>
+<li>A simulation says what the bound models do, on the netlist that was simulated. It does not show that a real part behaves like its model. A simulated number without a pass or fail is simulation output: a fact it needs (listed beside it) was not established.</li>
 <li>Sampled variation (Monte Carlo) is a sample. Its extremes are not worst-case bounds.</li>
 <li>Coverage counts concern the executed mutants. They are not a probability that the design is right.</li>
 <li>This is not a safety, EMC, thermal or regulatory assessment unless a requirement says so.</li>

@@ -532,7 +532,7 @@ class App:
             return {"name": a["name"], "sections": [["coverage", "Coverage", html_report.coverage(rep)]], "changed": changed}
         secs = [s for s in html_report.sections(rep) if s[0] != "coverage"]
         ms = [{"requirement": r["id"], "name": m.get("name"), "value": show(m["value"], m.get("unit") or "") if isinstance(m.get("value"), (int, float)) else str(m.get("value")),
-               "detail": m.get("detail") or ""} for r in rep["requirements"] for m in r.get("measurements") or []]
+               "detail": m.get("detail") or "", "basis": _basis_of(r)} for r in rep["requirements"] for m in r.get("measurements") or []]
         return {"name": a["name"], "outcome": rep.get("outcome"), "sections": [list(s) for s in secs], "kinds": sorted({r["kind"] for r in rep["requirements"]}), "measurements": ms}
 
     def do_evidence(self, a) -> dict:
@@ -572,6 +572,13 @@ class App:
             self._private = None
 
 
+def _basis_of(r: dict) -> str:
+    """What a number of a requirement is: part of a verified verdict, or simulation output only (see spice.contract)."""
+    if r.get("verdict") in ("pass", "fail"):
+        return "verified " + r["verdict"]
+    return "simulation output only" if r.get("evaluation") else r.get("verdict", "").replace("_", " ")
+
+
 def requirements_csv(rep: dict) -> str:
     """One row per measurement (or per requirement without one). Text that a spreadsheet would run as a formula is defused."""
     def safe(v):
@@ -579,12 +586,13 @@ def requirements_csv(rep: dict) -> str:
         return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") and not re.match(r"[+-]?[0-9.]+(e[+-]?[0-9]+)?\Z", s) else s
     out = io.StringIO()
     w = csv.writer(out, lineterminator="\n")
-    w.writerow(["id", "kind", "text", "scenario", "source", "verdict", "reason", "engine", "execution", "evidence", "measurement", "value", "unit", "min", "max", "caveats"])
+    w.writerow(["id", "kind", "text", "scenario", "source", "verdict", "reason", "engine", "execution", "evidence", "measurement", "value", "unit", "min", "max",
+                "basis", "caveats"])
     for r in rep["requirements"]:
         lim = r.get("limits") or {}
         for m in r.get("measurements") or [{}]:
             w.writerow([safe(x) for x in (r["id"], r["kind"], r["text"], r["scenario"], r["source"], r["verdict"], r["reason"], r["engine"], r["status"], r["validity"],
-                                          m.get("name"), m.get("value"), m.get("unit"), lim.get("min"), lim.get("max"), "; ".join(r.get("caveats") or []))])
+                                          m.get("name"), m.get("value"), m.get("unit"), lim.get("min"), lim.get("max"), _basis_of(r), "; ".join(r.get("caveats") or []))])
     return out.getvalue()
 
 

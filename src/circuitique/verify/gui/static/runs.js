@@ -67,7 +67,8 @@ C.screens.results = async () => {
       h("label", {}, "kind", select([["", "all"], ...rep.kinds], ui.kind, v => { ui.kind = v; apply(); })),
       h("label", {}, "text", h("input", {type: "text", value: ui.text, oninput: e => { ui.text = e.target.value; apply(); }})), count), frag);
       apply();
-    } else if (ui.tab === "measurements") body = section("", rep.measurements.length ? table(["Requirement", "Measurement", "Value", "Detail"], rep.measurements.map(m => [h("b", {class: "id", text: m.requirement}), m.name, h("span", {class: "num", text: m.value}), m.detail]))
+    } else if (ui.tab === "measurements") body = section("", rep.measurements.length ? table(["Requirement", "Measurement", "Value", "What it is", "Detail"], rep.measurements.map(m => [h("b", {class: "id", text: m.requirement}), m.name,
+        h("span", {class: m.basis.startsWith("verified") ? "num" : "num unverified-num", text: m.value}), h("span", {class: m.basis.startsWith("verified") ? "" : "dim", text: m.basis}), m.detail]))
       : empty("No requirement of this run carries a measurement."));
     else body = h("section", {}, fragment(parts[ui.tab]));
     root.replaceChildren(tabs([["requirements", "Requirements"], ["findings", "Findings"], ["measurements", "Measurements"], ["waveforms", "Waveforms"], ["engines", "Engines"], ["identity", "Evidence identity"], ["meaning", "What a pass does not mean"]],

@@ -423,9 +423,12 @@ def test_missing_conditions_are_listed(tmp_path):
     assert any(x.startswith("source VIN: only 5 V") and "5.5 V" in x for x in c["missing"]) and any(x.startswith("load L: only absent") for x in c["missing"])
 
 
+VCVS_ROLES = {"3": "input", "1": "output", "2": "passive"}     # the symbol has no pin types; the reference pin carries what the circuit sets
+
+
 def test_a_requirement_the_model_assumes_is_not_shown_by_variation(tmp_path):
     from test_spice_support import OPAMP
-    models = {"J1": {"expect_value": "Conn", "open": True}, "U1": {"expect_value": "OPX", "include": "m.lib", "subckt": "VCVS", "pins": ["3", "1", "2"], "source": "s", "assumes": ["V1"]}}
+    models = {"J1": {"expect_value": "Conn", "open": True}, "U1": {"expect_value": "OPX", "include": "m.lib", "subckt": "VCVS", "pins": ["3", "1", "2"], "source": "s", "assumes": ["V1"], "roles": VCVS_ROLES}}
     parts = {"J1": J(), "U1": ("Amp", "OPX", "OPX"), "R1": R("1k"), "R2": R("1k")}
     nets = {"/IN": ["J1.1", "R1.1"], "P": ["R1.2", "U1.3"], "/OUT": ["U1.1", "R2.1", "J1.2"], "GND": ["U1.2", "R2.2", "J1.3"]}
     by = run(bench(tmp_path, [V("24 V", "26 V")], [stat_req("stat.corners", of="V1"), stat_req("fault.coverage", "F", of=["V1"], kinds=["open"])], parts=parts, nets=nets, models=models,
@@ -436,7 +439,7 @@ def test_a_requirement_the_model_assumes_is_not_shown_by_variation(tmp_path):
 def test_a_variant_outside_a_models_range_is_no_answer(tmp_path):
     # the limit holds everywhere, but at the corners the model is fed more or less than it was stated to be valid for
     from test_spice_support import OPAMP
-    models = {"J1": {"expect_value": "Conn", "open": True}, "U1": {"expect_value": "OPX", "include": "m.lib", "subckt": "VCVS", "pins": ["3", "1", "2"], "source": "s",
+    models = {"J1": {"expect_value": "Conn", "open": True}, "U1": {"expect_value": "OPX", "include": "m.lib", "subckt": "VCVS", "pins": ["3", "1", "2"], "source": "s", "roles": VCVS_ROLES,
                                                                    "valid_range": {"voltage": [{"between": ["3", "2"], "min": "2.49 V", "max": "2.51 V"}]}}}
     parts = {"J1": J(), "U1": ("Amp", "OPX", "OPX"), "R1": R("10k"), "R2": R("10k"), "R3": R("1k")}
     nets = {"/IN": ["J1.1", "R1.1"], "P": ["R1.2", "R2.1", "U1.3"], "/OUT": ["U1.1", "R3.1", "J1.2"], "GND": ["U1.2", "R2.2", "R3.2", "J1.3"]}
@@ -510,7 +513,7 @@ def test_violated_on_both_sides_is_not_detected(tmp_path):
 def test_an_op_amp_with_its_feedback_cut(tmp_path):
     """The amplifier of 5 V/V stands behind a 10 kohm resistor; with that cut, its input (1 Gohm to ground) floats."""
     from test_spice_support import OPAMP
-    models = {"J1": {"expect_value": "Conn", "open": True}, "U1": {"expect_value": "OPX", "include": "m.lib", "subckt": "VCVS", "pins": ["3", "1", "2"], "source": "s"}}
+    models = {"J1": {"expect_value": "Conn", "open": True}, "U1": {"expect_value": "OPX", "include": "m.lib", "subckt": "VCVS", "pins": ["3", "1", "2"], "source": "s", "roles": VCVS_ROLES}}
     parts = {"J1": J(), "U1": ("Amp", "OPX", "OPX"), "R1": R("10k"), "R2": R("1k")}
     nets = {"/IN": ["J1.1", "R1.1"], "P": ["R1.2", "U1.3"], "/OUT": ["U1.1", "R2.1", "J1.2"], "GND": ["U1.2", "R2.2", "J1.3"]}
     r = one(bench(tmp_path, [V("10 V", "26 V")], [stat_req("fault.response", of=["V1"], faults=["f"], expect="tolerated")], parts=parts, nets=nets, models=models,
@@ -583,13 +586,16 @@ def test_a_fault_that_had_no_time_to_show(tmp_path, at, until, verdict):
 
 @pytest.mark.parametrize("pin,verdict", [("5", IND), ("3", FAIL)])
 def test_a_pin_that_the_model_does_not_use(tmp_path, pin, verdict):
-    """The supply pin of this model is a resistor and nothing else, so losing the supply cannot show. Its input can."""
-    models = {"J1": {"expect_value": "Conn", "open": True}, "U1": {"expect_value": "OPX", "include": "m.lib", "subckt": "FOUR", "pins": ["3", "1", "2", "5"], "source": "s"}}
+    """The supply pin of this model is a resistor and nothing else, so the model itself cannot show the loss of the supply; the supply
+    range stated in its binding does (the part is then outside it). Its input can."""
+    models = {"J1": {"expect_value": "Conn", "open": True}, "U1": {"expect_value": "OPX", "include": "m.lib", "subckt": "FOUR", "pins": ["3", "1", "2", "5"], "source": "s", "roles": {**VCVS_ROLES, "2": "ground", "5": "supply"},
+                                                                   "valid_range": {"voltage": [{"between": ["5", "2"], "min": "1 V", "max": "20 V"},
+                                                                                               {"between": ["1", "2"], "min": "0 V", "max": "30 V"}]}}}     # its output may exceed its supply
     nets = {"/IN": ["J1.1", "R1.1", "U1.5"], "P": ["R1.2", "U1.3"], "/OUT": ["U1.1", "R2.1", "J1.2"], "GND": ["U1.2", "R2.2", "J1.3"]}
     r = one(bench(tmp_path, [V("10 V", "26 V")], [stat_req("fault.response", of=["V1"], faults=["f"], expect="tolerated")], models=models, nets=nets, faults={"f": {"open": f"U1.{pin}"}},
                   parts={"J1": J(), "U1": ("Amp", "OPX", "OPX"), "R1": R("1k"), "R2": R("1k")},
                   files={"m.lib": ".subckt FOUR inp out vee vcc\nrid inp vee 1e6\ne1 out vee inp vee 5\nrv vcc vee 1e7\n.ends\n"}))
-    assert r.verdict is verdict and ("does not use this pin" in r.reason) == (pin == "5")
+    assert r.verdict is verdict and ("outside its stated range" in r.reason) == (pin == "5"), r.reason
 
 
 def test_a_correlation_with_a_part_that_does_not_exist(tmp_path):

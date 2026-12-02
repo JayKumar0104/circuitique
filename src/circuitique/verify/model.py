@@ -81,6 +81,18 @@ class Measurement:
 
 
 @dataclass
+class Gap:
+    """A fact that a simulated verdict needs and that is not established. ``layer``: 'model' (model applicability) or
+    'scenario' (scenario validity). ``blocks``: 'pass' where a failure still stands without the fact, because what was
+    simulated is a case the requirement covers; 'verdict' where the number itself may not describe the design."""
+
+    layer: str
+    fact: str
+    how: str = ""
+    blocks: str = "verdict"
+
+
+@dataclass
 class RequirementResult:
     requirement: str
     verdict: Verdict
@@ -92,6 +104,7 @@ class RequirementResult:
     limits: dict = field(default_factory=dict)
     scope: dict = field(default_factory=dict)      # scenario, models, parts and nets the verdict covers
     caveats: list = field(default_factory=list)
+    evaluation: dict = field(default_factory=dict)  # simulated requirements: the five layers the verdict rests on (see spice.contract)
 
 
 @dataclass
@@ -144,5 +157,5 @@ def _fields(obj) -> dict:
     return {f: getattr(obj, f) for f in obj.__dataclass_fields__}
 
 
-__all__ = ["Status", "Verdict", "Validity", "Requirement", "Finding", "Measurement", "RequirementResult", "Capability",
+__all__ = ["Status", "Verdict", "Validity", "Requirement", "Finding", "Measurement", "Gap", "RequirementResult", "Capability",
            "EngineResult", "plain", "asdict"]

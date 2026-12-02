@@ -172,7 +172,7 @@ const EDITORS = {
       F("expect_field", "yaml", false, "for example {MPN: ABC123}"), F("include", "text", false, "model file, relative to the intent file"), F("subckt", "text", false, "subcircuit name, or"),
       F("model", "text", false, "model name, with a type"), F("type", "choice:D|Q|M|J"), F("pins", "list", false, "the part's pin number for each model port, in port order; 'open' for an unused one"),
       F("params", "yaml"), F("open", "bool", false, "true: the part is left out of the circuit"), F("short", "yaml", false, "list of pin pairs that are shorted"), F("primitive", "text", false, "for example R 0.1 ohm"),
-      F("source", "text", false, "where the model comes from; required with include"), F("fidelity", "text", false, "what the model covers"), F("valid_range", "yaml"),
+      F("source", "text", false, "where the model comes from; required with include"), F("fidelity", "text", false, "what the model covers"), F("valid_range", "yaml"), F("roles", "yaml", false, "what each pin is for where its symbol's pin type does not say: input, biased_input, output, open_collector, open_emitter, supply, ground, passive, nc"),
       F("assumes", "list", false, "ids of requirements whose passes this model rests on")].map(f => ({f, ...field(f, cur[f.key], probs)}));
     const key = field(F("key", "part", true, "reference, or a pattern such as R*"), id || "");
     const other = field(OTHER, merge(without(cur, list.map(f => f.f.key)))), shown = list.flatMap(f => f.shown);

@@ -39,6 +39,9 @@ ro o out 100
 .ends
 """
 LIB = MODELS + AMP.format("OPA", "159.15p", 0.025, 0.025) + AMP.format("CMP", "1p", 0.1, 0.1)
+# what the data sheet of an amplifier says about its pins and its supply, stated in its binding (the symbols here have no pin types)
+AMP_FACTS = {"roles": {"3": "input", "4": "input", "2": "supply", "5": "ground", "1": "output"},      # ports inp inn vp vn out are pins 3 4 2 5 1
+             "valid_range": {"voltage": [{"between": ["2", "5"], "min": "1.5 V", "max": "40 V"}]}}
 KINDS = {"opa": ("X", "OPA", "34251"), "cmp": ("X", "CMP", "34251"), "npn": ("Q", "2N3904", "312"), "pnp": ("Q", "2N3906", "312"), "nmos": ("M", "2N7002", "312"),
          "d": ("D", "1N4148", "21"), "z": ("D", "DZ5V1", "21"), "s": ("D", "DS", "21"), "led": ("D", "DLED", "21"), "led2": ("D", "DLED2", "21")}
 NUM = re.compile(r"(-?[0-9.]+)([munpkM]?)")
@@ -59,7 +62,7 @@ def build(path, circuit, sources, analysis, reqs):
         elif rest[0] in KINDS:
             typ, model, pins = KINDS[rest[0]]
             parts[ref] = ("My", "PART", rest[0])
-            models[ref] = {"expect_value": rest[0], "include": "m.lib", "pins": list(pins), "source": "t", **({"subckt": model} if typ == "X" else {"model": model, "type": typ})}
+            models[ref] = {"expect_value": rest[0], "include": "m.lib", "pins": list(pins), "source": "t", **({"subckt": model, **AMP_FACTS} if typ == "X" else {"model": model, "type": typ})}
             rest = rest[1:]
         else:
             parts[ref] = {"R": R, "C": C, "L": L}[ref[0]](rest[0])
@@ -173,8 +176,6 @@ ORDINARY = [
      "VCC VCC 5; VIN IN pulse 0 5 1ms 100ns 100ns 2ms", "tran 5ms 1us", "at OUT 0.9ms 4.5 -; at OUT 2ms - 0.5"),
     ("schmitt_slow", "J1 GND VCC IN OUT; U1 opa P IN VCC GND OUT; R1 10k VREF P; R2 100k OUT P; R3 10k VCC VREF; R4 10k VREF GND; R5 10k OUT GND",
      "VCC VCC 5; VIN IN pulse 0 5 1ms 100ns 100ns 2ms", "tran 5ms 1us", "at OUT 0.9ms 4.5 -; at OUT 2ms - 0.5"),
-    ("por", "J1 GND VCC IN OUT; R6 100k VCC T; C6 100n T GND; U1 cmp T REF VCC GND OUT; R3 10k VCC REF; R4 10k REF GND; R5 1M OUT T; R7 10k IN GND",
-     "VCC VCC pwl 0 0 1ms 5", "tran 50ms 10us", "at OUT 3ms - 0.5; at OUT 40ms 4.5 -"),
     ("halfwave", "J1 GND VCC IN OUT VEE; U1 opa GND N VCC VEE A; R1 10k IN N; R2 10k N OUT; D1 d OUT A; D2 d A N; R3 100k OUT GND",
      "VCC VCC 2.5; VEE VEE -2.5; VIN IN sine 0 1 100", "tran 20ms 5us", "at OUT 2.5ms -1.05 -0.95"),
     ("fullbridge", "J1 GND ACP ACN OUT; D1 d ACP OUT; D2 d ACN OUT; D3 d GND ACP; D4 d GND ACN; C1 100uF OUT GND; R1 1k OUT GND; R2 10M ACN GND",
@@ -322,6 +323,20 @@ UNSTABLE = [
 def test_ordinary(tmp_path, name, circuit, sources, analysis, reqs):
     for rid, r in build(tmp_path, circuit, sources, analysis, reqs).run().items():
         assert r.verdict is (Verdict.PASS if rid[0] == "P" else Verdict.FAIL), f"{rid}: {r.reason}"
+
+
+# outside the supported domain: the comparator's supply comes up from 0 V, below the range its model was made for, and what it does
+# there decides the state it is in afterwards
+POWER_UP = ("por", "J1 GND VCC IN OUT; R6 100k VCC T; C6 100n T GND; U1 cmp T REF VCC GND OUT; R3 10k VCC REF; R4 10k REF GND; R5 1M OUT T; R7 10k IN GND",
+            "VCC VCC pwl 0 0 1ms 5", "tran 50ms 10us", "at OUT 3ms - 0.5; at OUT 40ms 4.5 -")
+
+
+@needs_ngspice
+def test_a_power_up_from_zero_is_outside_the_model(tmp_path):
+    by = build(tmp_path, *POWER_UP[1:]).run()
+    for rid, r in by.items():
+        assert r.verdict is Verdict.INDETERMINATE and "outside its stated range" in r.reason and r.measurements, (rid, r.reason)
+        assert r.evaluation["model"]["state"] == "not_established" and r.evaluation["limits"]["state"] in ("within", "violated")
 
 
 @needs_ngspice
