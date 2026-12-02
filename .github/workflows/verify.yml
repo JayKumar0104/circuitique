@@ -94,6 +94,7 @@ jobs:
         run: python -m pytest -q -n 1 -rs | tee report.txt
       - run: "! grep -E 'SKIPPED.*(ngspice|spicefault|kicad-cli|KiCad) ' report.txt"
       - name: Examples          # 3: nothing fails, some requirements are not decided (stated in the examples)
+        if: ${{ !cancelled() }}        # independent of the test step: run even when it fails
         run: |
           cp -R examples "$RUNNER_TEMP/ex" && cd "$RUNNER_TEMP/ex"
           for p in sensor_frontend opamp_buffer; do
@@ -104,6 +105,7 @@ jobs:
           code=0; circuitique coverage opamp_buffer/project.yaml --max-per-operator 1 --workers 2 --json cov.json || code=$?
           test "$code" = 3
       - name: Demonstration
+        if: ${{ !cancelled() }}        # independent of the test step: run even when it fails
         run: python examples/demo.py --out "$RUNNER_TEMP/demo"
       - uses: actions/upload-artifact@v4
         if: always()
