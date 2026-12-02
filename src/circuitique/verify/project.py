@@ -16,6 +16,10 @@ operating scenarios and simulation model bindings that were established without 
       placement: fab/assembly.csv     # what the assembler receives
       kicad_pos: fab/pos.csv          # KiCad's own position export, if kept
       gerbers: fab/gerbers            # directory
+    coverage:                         # optional: named selections for ``coverage --target`` (see selection.py)
+      targets:
+        afe: {select: {part: [R10, C10]}, engines: [ngspice], text: gain and filter of the front end}
+      critical: {R10: sets the gain}  # parts that matter most, with the reason (orders recommendations)
 
 See docs/VERIFICATION.md for the intent file.
 """
@@ -33,6 +37,7 @@ from ..model import LoadError, decode_input, read_input, short_repr
 from ..sexp import ParseError, find, parse, uq
 from ..spec import _StrictLoader, _check_depth
 from .model import Requirement
+from .selection import SelectionError, Target, condition
 
 # role -> the artifact it is derived from (a change of the source makes the derived file, and evidence from it, suspect)
 ROLES = {
@@ -75,6 +80,7 @@ class Project:
     intent: Intent = field(default_factory=Intent)
     engines: dict = field(default_factory=dict)        # engine name -> options
     loaded: dict = field(default_factory=dict)         # "project" / "intent" -> SHA-256 of the bytes that were parsed
+    coverage: dict = field(default_factory=dict)       # "targets": name -> selection.Target, "critical": reference -> reason
 
     def artifact(self, role: str) -> str | None:
         return self.artifacts.get(role)
@@ -159,10 +165,46 @@ def parse_intent(obj, where: str = "intent") -> Intent:
     return Intent(d.get("title") or "", d.get("source") or "", scenarios=scenarios, requirements=reqs, **sections)
 
 
+def parse_coverage(obj, where: str) -> dict:
+    """The optional ``coverage:`` section: ``targets`` (name -> {select: {KEY: [values]}, engines: [names], text}) and
+    ``critical`` (reference -> why it matters). Selector keys and values are checked as on the command line; whether they
+    name something the design has is checked when a campaign starts."""
+    d = need_keys(need_map(obj, where), where, ("targets", "critical"))
+    targets = {}
+    for name, t in need_map(d.get("targets"), f"{where}: targets").items():
+        w = f"{where}: target {short_repr(name)}"
+        need_id(name, f"{where}: target name")
+        t = need_keys(need_map(t, w), w, ("select", "engines", "text"), ("select",))
+        conds = []
+        for key, v in need_map(t["select"], f"{w}: select").items():
+            values = v.split(",") if isinstance(v, str) else v
+            if not isinstance(values, list) or not values or any(not isinstance(x, str) or "," in x for x in values):
+                raise ProjectError(f"{w}: select {short_repr(key)}: expected a list of names, or one text of names separated by commas")
+            try:
+                conds.append(condition(key, values, f"{w}: select: "))
+            except SelectionError as e:
+                raise ProjectError(str(e)) from e
+        if not conds:
+            raise ProjectError(f"{w}: select states no condition, so it would select every mutant")
+        engines = t.get("engines") or []
+        if not isinstance(engines, list) or any(not isinstance(e, str) or not _ID.match(e) for e in engines):
+            raise ProjectError(f"{w}: engines must be a list of engine names")
+        text = t.get("text") or ""
+        if not isinstance(text, str):
+            raise ProjectError(f"{w}: text must be text")
+        targets[name] = Target(name, tuple(conds), tuple(dict.fromkeys(engines)), text)
+    critical = {}
+    for ref, why in need_map(d.get("critical"), f"{where}: critical").items():
+        if not isinstance(ref, str) or not ref.strip():
+            raise ProjectError(f"{where}: critical: {short_repr(ref)} is not a reference")
+        critical[ref] = need_text(why, f"{where}: critical {ref}: the reason")
+    return {"targets": targets, "critical": critical}
+
+
 def parse_project(obj, path: str, *, intent_obj=None) -> Project:
     """Build a Project from parsed YAML. Paths are relative to the project file's directory."""
     where = f"project {path}"
-    d = need_keys(need_map(obj, where), where, ("circuitique_project", "name", "intent", "artifacts", "engines"),
+    d = need_keys(need_map(obj, where), where, ("circuitique_project", "name", "intent", "artifacts", "engines", "coverage"),
                   ("circuitique_project", "name", "artifacts"))
     if d["circuitique_project"] != "1":
         raise ProjectError(f"{where}: needs 'circuitique_project: 1'")
@@ -175,12 +217,13 @@ def parse_project(obj, path: str, *, intent_obj=None) -> Project:
     engines = need_map(d.get("engines"), f"{where}: engines")
     for k, v in engines.items():
         need_map(v, f"{where}: engine {k}")
+    cov = parse_coverage(d.get("coverage"), f"{where}: coverage")
     intent_path = None
     intent = Intent()
     if d.get("intent") is not None:
         intent_path = os.path.normpath(os.path.join(root, need_text(d["intent"], f"{where}: intent")))
         intent = parse_intent(load_yaml(intent_path, "intent") if intent_obj is None else intent_obj, f"intent {intent_path}")
-    return Project(need_text(d["name"], f"{where}: name"), root, os.path.abspath(path), intent_path, arts, intent, engines)
+    return Project(need_text(d["name"], f"{where}: name"), root, os.path.abspath(path), intent_path, arts, intent, engines, coverage=cov)
 
 
 def load_project(path: str) -> Project:

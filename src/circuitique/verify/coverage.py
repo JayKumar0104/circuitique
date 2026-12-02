@@ -24,6 +24,10 @@ is a count over the mutants that were executed; nothing is extrapolated to defec
 Exit code of the command: 0 when every stated requirement passes on the unmutated project (or does not apply to it), so all of
 them were evaluated; 3 when some do not, when nothing passes, when no mutant could be executed, or when the campaign was
 cancelled; 1 when files of the project changed meanwhile; 2 when the campaign could not be started.
+
+A selection (``--select``, ``--target``, see selection.py) makes only the mutants it matches; its counts are about those
+mutants alone. ``--engine`` runs only the engines named: the requirements of the others are not evaluated, and neither
+credited nor charged (nor counted as not passing for the exit code).
 """
 from __future__ import annotations
 
@@ -52,6 +56,8 @@ from .mutators import BOARD_ROLES, CATEGORIES, Bench, Copy, Interrupted, Invalid
 from .project import ROLES, Project, hash_artifact, hash_path, load_project
 from .registry import all_engines, engines_by_kind
 from .runner import _load_design, run_project
+from .selection import CONFIRMED, KEYS, Selection, SelectionError
+from .selection import build as build_selection
 
 FORMAT = 2
 OUTCOMES = ("detected", "noted", "withheld", "missed", "error", "detected_outside", "out_of_scope", "blind", "not_evaluated", "unavailable")
@@ -280,6 +286,7 @@ class Baseline:
     by_req: dict             # requirement id -> Column
     reqs: dict               # requirement id -> result dict
     engine_of: dict          # requirement id -> engine name
+    skipped: frozenset = frozenset()     # engines this campaign does not run (--engine)
 
     def passing(self, col: Column) -> list:
         return [r for r, c in self.by_req.items() if c.key == col.key and self.reqs[r]["verdict"] == "pass"]
@@ -315,6 +322,8 @@ def scope_of(m: Mutation, col: Column, base: Baseline, changed, left_out: str = 
     rids = [r for r, c in base.by_req.items() if c.key == col.key]
     if not rids:
         return "not_evaluated", [], "the project states no requirement for this check"
+    if base.skipped and all(base.engine_of.get(r) in base.skipped for r in rids):
+        return "not_evaluated", [], "its engine is not run in this campaign"
     passing = base.passing(col)
     if not passing:
         if {base.reqs[r]["status"] for r in rids} == {"unavailable"}:
@@ -385,12 +394,16 @@ def judge(m: Mutation, col: Column, base: Baseline, rep: dict, changed, engines:
 
 
 class Campaign:
-    """Everything needed to run one mutant."""
+    """Everything needed to run one mutant. ``only``: the names of the engines that are run (None: all). ``selection``: a
+    targeted campaign confirms, after the witness, that each mutant changed what it was selected for."""
 
-    def __init__(self, bench: Bench, engines, *, timeout: float, limit: float, cancel, columns=COLUMNS):
+    def __init__(self, bench: Bench, engines, *, timeout: float, limit: float, cancel, columns=COLUMNS, only=None, selection=None,
+                 footprints=None):
         self.bench, self.engines, self.timeout, self.limit = bench, engines, timeout, limit
         self.cancel = cancel or threading.Event()
         self.columns = columns
+        self.only = None if only is None else frozenset(only)
+        self.selection, self.footprints = (selection if selection is not None and selection.selects else None), footprints or {}
         self.lock = threading.Lock()
         self.n = 0
         self.base = self._baseline()
@@ -402,7 +415,7 @@ class Campaign:
 
     def _baseline(self) -> Baseline:
         wrapped = {e.name: Replay(e) for e in self.engines}
-        rep = run_project(self.bench.base.project, engines=list(wrapped.values()), timeout=self.timeout, cancel=self.cancel)
+        rep = run_project(self.bench.base.project, engines=list(wrapped.values()), timeout=self.timeout, cancel=self.cancel, only=self.only)
         table = engines_by_kind(self.engines)
         by_req = {r["id"]: column_of(r["kind"], self.columns) for r in rep["requirements"]}
         used = {c.key: c for c in by_req.values()}
@@ -413,7 +426,8 @@ class Campaign:
         if slow:
             raise LoadError(f"the unmutated project did not finish within the time limit ({', '.join(slow[:5])}); raise --timeout")
         return Baseline(rep, wrapped, cols, by_req, {r["id"]: r for r in rep["requirements"]},
-                        {r["id"]: table[r["kind"]].name for r in rep["requirements"] if r["kind"] in table})
+                        {r["id"]: table[r["kind"]].name for r in rep["requirements"] if r["kind"] in table},
+                        frozenset(e.name for e in self.engines if self.only is not None and e.name not in self.only))
 
     def new_copy(self) -> Copy:
         with self.lock:
@@ -427,12 +441,21 @@ class Campaign:
         far = {e.name: Remote(e, remote[0], remote[1], self.timeout, dl) for e in self.engines if e.name in force} if remote else {}
         eng = {e.name: Replay(far.get(e.name, e), self.base.engines[e.name], force=force is True or e.name in (force or ()), log=log,
                               fresh_probe=e.name in far or fresh and not remote) for e in self.engines}
+        if self.only is not None:
+            only = self.only if only is None else set(only) & self.only
         rep = run_project(project, engines=list(eng.values()), timeout=self.timeout, cancel=dl, only=only)
         return rep, eng, dl
 
+    def info(self, m: Mutation) -> dict:
+        """The record's description of a mutant; in a targeted campaign with what it was selected by."""
+        if self.selection is None:
+            return m.info()
+        return {**m.info(), "subjects": {k: list(v) for k, v in m.subjects.items()},
+                "selected_by": [" and ".join(c.text for c in self.selection.clauses[i]) for i in m.selected or ()]}
+
     def run(self, m: Mutation) -> dict:
         """Make, witness and judge one mutant. Never raises for a problem of the mutant itself."""
-        rec = {**m.info(), "state": "executed", "reason": "", "changed": [], "observed": [], "cells": {}, "verdicts": {}, "engines": {}}
+        rec = {**self.info(m), "state": "executed", "reason": "", "changed": [], "observed": [], "cells": {}, "verdicts": {}, "engines": {}}
         t0 = time.monotonic()
         copy = self.new_copy()
         try:
@@ -448,6 +471,11 @@ class Campaign:
             if w.state != "valid":
                 rec["state"] = w.state
                 return rec
+            if self.selection is not None:
+                why = self._confirm(m, copy, rec)
+                if why:
+                    rec["state"], rec["reason"] = "invalid", why
+                    return rec
             if m.status_only:
                 rec["cells"] = {c.key: {"outcome": "out_of_scope", "in_scope": False} for c in self.base.columns}
                 rec["cells"][GUARD.key] = self._guard(m, copy, rec)
@@ -461,6 +489,26 @@ class Campaign:
             copy.cleanup()
             rec["runtime_s"] = round(time.monotonic() - t0, 3)
         return rec
+
+    def _confirm(self, m: Mutation, copy: Copy, rec: dict) -> str:
+        """"" when what the witness confirmed involves what the mutant was selected for (a part, pin, net, footprint or pad
+        of the selection among the changes the independent readings show), else why not. Selected by its operator, category,
+        artifact, requirement or scenario alone, the witness's own confirmation is enough."""
+        clauses = m.selected or ()
+        if not any(c.key in CONFIRMED for i in clauses for c in self.selection.clauses[i]):
+            rec["target_confirmed"] = True
+            return ""
+        try:
+            seen = mutators.confirmed_subjects(copy)
+        except (Unavailable, Invalid, LoadError, ValueError, OSError) as e:
+            rec["target_confirmed"] = False
+            return f"the confirmed change does not involve the selected target: the changes could not be read ({e})"[:300]
+        rec["confirmed"] = seen
+        rec["target_confirmed"] = self.selection.confirms(m, clauses, seen, lambda r: self.footprints.get(r, ()))
+        if rec["target_confirmed"]:
+            return ""
+        shown = "; ".join(f"{k} {', '.join(v[:4])}" for k, v in seen.items() if v) or "nothing that a selector names"
+        return f"the confirmed change does not involve the selected target (it shows {shown})"[:300]
 
     def _substitute(self, m: Mutation, copy: Copy) -> tuple:
         """Run with a tool replaced. Registered engines run in a process of their own. Others cannot, so for them the environment
@@ -892,21 +940,43 @@ def _own_file(path: str, project: Project) -> bool:
     return head[:8] in (b"", b'{"key": ') or b'"kind": "coverage"' in head
 
 
+class NoMutation(SelectionError):
+    """The selection matches no mutation. ``unmatched``: {operator, reason} for every operator."""
+
+    def __init__(self, selection: Selection, unmatched: list):
+        groups: dict = {}
+        for x in unmatched:
+            groups.setdefault(x["reason"], []).append(x["operator"])
+        lines = [f"  {', '.join(ops[:8])}{f' and {len(ops) - 8} more' if len(ops) > 8 else ''}: {why}" for why, ops in groups.items()]
+        super().__init__(f"not started: the selection matches no mutation ({selection.text()})" + "".join("\n" + x for x in lines[:40]))
+        self.unmatched = unmatched
+
+
 def run_coverage(project: Project, *, seed: int = 0, cap: int = 4, workers: int = 4, engines=None, categories=None, operators=None,
                  timeout: float = 60.0, mutant_limit: float = 900.0, progress=None, cancel: threading.Event | None = None,
-                 checkpoint: str | None = None, columns=COLUMNS, sensitivity_cap: int = 3, outputs=()) -> dict:
+                 checkpoint: str | None = None, columns=COLUMNS, sensitivity_cap: int = 3, outputs=(), selection: Selection | None = None) -> dict:
     """Mutate ``project`` and report, as plain data, what each check noticed. The project's own files are only read.
 
     ``cap`` limits the targets per operator (0: all). ``checkpoint`` names a JSON-lines file that results are appended to and
     reused from when nothing they rest on has changed. ``outputs`` are files this campaign writes; like the checkpoint they are no
-    part of the project, wherever they lie. ``progress`` is called as progress(done=, total=, id=, state=)."""
+    part of the project, wherever they lie. ``progress`` is called as progress(done=, total=, id=, state=). ``selection`` (see
+    selection.py) restricts the mutants and the engines; it is checked against the project before anything runs, and a
+    selection that matches no mutation raises NoMutation."""
     engines = all_engines() if engines is None else engines
     say = progress or (lambda **k: None)
     t0 = time.monotonic()
+    if selection is not None:
+        selection.check_engines([e.name for e in engines])
+    targeted = selection is not None and selection.selects
     with tempfile.TemporaryDirectory(prefix="circuitique-coverage-") as work:
         plan = mutators.generate(project, workdir=work, seed=seed, cap=cap, categories=categories, operators=operators, tools=_tools(engines),
-                                 timeout=max(timeout, 120.0), skip=[p for p in (checkpoint, *outputs) if p and _own_file(p, project)], cancel=cancel)
-        camp = Campaign(plan.bench, engines, timeout=timeout, limit=mutant_limit, cancel=cancel, columns=columns)
+                                 timeout=max(timeout, 120.0), skip=[p for p in (checkpoint, *outputs) if p and _own_file(p, project)], cancel=cancel,
+                                 selection=selection)
+        if targeted and not plan.mutations:
+            raise NoMutation(selection, plan.unmatched)
+        camp = Campaign(plan.bench, engines, timeout=timeout, limit=mutant_limit, cancel=cancel, columns=columns,
+                        only=(selection.engines or None) if selection is not None else None, selection=selection,
+                        footprints=mutators.design_names(plan.bench)["footprints of"] if targeted else None)
         camp.by_id = {m.id: m for m in plan.mutations}
         stated: dict = {}
         for r in camp.base.reqs.values():
@@ -916,15 +986,17 @@ def run_coverage(project: Project, *, seed: int = 0, cap: int = 4, workers: int 
         total = len(plan.mutations)
 
         def one(m: Mutation) -> dict:
-            rec = store.get(m.id)
+            # a targeted record says what was confirmed for this selection, so it is kept apart from the others
+            key = f"{m.id}@{selection.digest}" if targeted else m.id
+            rec = store.get(key)
             if rec is None:
                 if camp.cancel.is_set():
-                    rec = {**m.info(), "state": "cancelled", "reason": "the campaign was cancelled", "cells": {}, "verdicts": {}, "engines": {},
+                    rec = {**camp.info(m), "state": "cancelled", "reason": "the campaign was cancelled", "cells": {}, "verdicts": {}, "engines": {},
                            "changed": [], "observed": [], "runtime_s": 0.0}
                 else:
                     rec = camp.run(m)
                     if settled(rec):
-                        store.put(m.id, rec)
+                        store.put(key, rec)
             with camp.lock:
                 done[0] += 1
                 say(done=done[0], total=total, id=m.id, state=rec["state"])
@@ -955,6 +1027,9 @@ def run_coverage(project: Project, *, seed: int = 0, cap: int = 4, workers: int 
         known = plan.bench.exe and plan.bench.has("schematic") and "schematic (facts)" not in plan.recipes
         facts = plan.bench.facts.parts if known else {}
         pinned = {r for r, _ in plan.bench.facts.pin_net()} if known else set()
+        if targeted:      # what was not tried is told of the selected parts only
+            chosen = {p for m in plan.mutations for p in m.subjects.get("parts", ())}
+            facts, pinned = {r: f for r, f in facts.items() if r in chosen}, pinned & chosen
         base = camp.base
         keys = [c.key for c in base.columns]
         analysis = analyse(records, keys, base.reqs, {r: c.key for r, c in base.by_req.items()}, facts, pinned, stated)
@@ -964,6 +1039,15 @@ def run_coverage(project: Project, *, seed: int = 0, cap: int = 4, workers: int 
             runs = [r["engines"][n] for r in records if n in r["engines"]]
             runtime[n] = {"executed": sum(1 for x in runs if not x["replayed"] and x["status"] != "not_run"), "reused": sum(1 for x in runs if x["replayed"]),
                           "runtime_s": round(sum(x["runtime_s"] for x in runs if not x["replayed"]), 3)}
+        skipped = lambda r: base.engine_of.get(r) in base.skipped  # noqa: E731 - requirements of engines that are not run
+        idle = [c.key for c in base.columns if all(skipped(r) for r, x in base.by_req.items() if x.key == c.key)] if base.skipped else []
+        baseline = {"outcome": base.report["outcome"], "counts": base.report["counts"], "engines": [
+            {k: e[k] for k in ("engine", "status", "version", "message")} for e in base.report["engines"]],
+            "not_passing": [{"id": r, "kind": x["kind"], "check": base.by_req[r].key, "verdict": x["verdict"], "reason": x["reason"]}
+                            for r, x in base.reqs.items() if x["verdict"] not in ("pass", "not_applicable") and not skipped(r)],
+            "checks_without_a_pass": [c.key for c in base.columns if not base.passing(c) and c.key not in idle], "stated": stated}
+        if base.skipped:
+            baseline.update(not_run=[r for r in base.reqs if skipped(r)], checks_not_run=idle)
         return {
             "format": FORMAT, "tool": "circuitique", "kind": "coverage", "project": project.name, "seed": seed, "cap": cap,
             "identity": camp.identity, "kicad_cli": plan.bench.kicad_version, "cancelled": camp.cancel.is_set(),
@@ -972,14 +1056,14 @@ def run_coverage(project: Project, *, seed: int = 0, cap: int = 4, workers: int 
                          "tools": list(c.tools), "requirements": [r for r, x in base.by_req.items() if x.key == c.key], "passing": base.passing(c),
                          "reads": {r: sorted(read_roles(c, r, base)) for r, x in base.by_req.items() if x.key == c.key}}
                         for c in [*base.columns, GUARD]],
-            "baseline": {"outcome": base.report["outcome"], "counts": base.report["counts"], "engines": [
-                {k: e[k] for k in ("engine", "status", "version", "message")} for e in base.report["engines"]],
-                "not_passing": [{"id": r, "kind": x["kind"], "check": base.by_req[r].key, "verdict": x["verdict"], "reason": x["reason"]}
-                                for r, x in base.reqs.items() if x["verdict"] not in ("pass", "not_applicable")],
-                "checks_without_a_pass": [c.key for c in base.columns if not base.passing(c)], "stated": stated},
+            "baseline": baseline,
             "planned": total, "states": states, "inapplicable": plan.inapplicable, "unavailable": plan.unavailable, "sampled": plan.sampled,
             "recipes": plan.recipes, "mutants": records, "analysis": analysis,
             "runtime": {"total_s": round(time.monotonic() - t0, 1), "engines": runtime},
+            "selection": None if selection is None else {
+                **selection.describe(), "cap": cap, "operators": plan.selected, "unmatched_operators": plan.unmatched,
+                "about": f"the counts are about {'this selected mutant' if total == 1 else f'these {total} selected mutants'} only, not about the project" if targeted else
+                         "every mutant of an untargeted campaign; only the engines named were run"},
         }
 
 
@@ -1014,6 +1098,11 @@ def baseline_text(rep: dict, limit: int = 25) -> list:
     n = sum(b["counts"].values())
     bad = b["not_passing"]
     out = ["", "  1. Before any mutation"]
+    if b.get("not_run"):
+        idle = ", ".join(title.get(c, c) for c in b.get("checks_not_run") or [])
+        out.append(f"    not evaluated: {len(b['not_run'])} requirement(s) of engines this campaign does not run ({', '.join(b['not_run'][:limit])})"
+                   + (f"; checks not run: {idle}" if idle else ""))
+        n -= len(b["not_run"])
     if not n:
         return [*out, "    the project states no requirement, so there is nothing to evaluate"]
     if not bad:
@@ -1029,10 +1118,14 @@ def baseline_text(rep: dict, limit: int = 25) -> list:
 
 
 def render_text(rep: dict, *, limit: int = 25) -> str:
+    if (rep.get("selection") or {}).get("clauses"):
+        return render_targeted(rep, limit=limit)
     a = rep["analysis"]
     st = rep["states"]
     title = {c["key"]: c["title"] for c in rep["columns"]}
     out = [f"Circuitique coverage: {rep['project']}", ""]
+    if rep.get("selection"):
+        out.append(f"  ENGINES RUN: {', '.join(rep['selection']['engines'])} only; the checks of the other engines were not evaluated")
     if rep["cancelled"]:
         out.append("  CANCELLED before all mutants were run; the numbers cover the executed ones only")
     if not rep["originals_unchanged"]:
@@ -1104,6 +1197,80 @@ def render_text(rep: dict, *, limit: int = 25) -> str:
     return "\n".join(out)
 
 
+_SAID = {"detected": "detected by", "detected_outside": "failed outside its declared scope", "withheld": "pass withheld by",
+         "missed": "missed (in scope, still passes)", "false_alarm": "false alarm by", "noted": "new findings from", "error": "error in"}
+
+
+def mutant_text(r: dict, title: dict) -> list:
+    """One mutant of a targeted campaign: what it is, and which requirements of which check answered how."""
+    out = [f"{r['id']} ({r['state']}): {r['description']}"]
+    if r["state"] != "executed":
+        return out + ([f"  {r['reason']}"] if r.get("reason") else [])
+    by: dict = {}
+    for k, c in r["cells"].items():
+        o = c.get("outcome")
+        if o in _SAID:
+            reqs = ", ".join(c.get("requirements") or []) if o not in ("noted", "error") else ""
+            by.setdefault(o, []).append(f"{reqs} ({title.get(k, k)})" if reqs else title.get(k, k))
+    out += [f"  {_SAID[o]}: {'; '.join(by[o])}" for o in _SAID if o in by]
+    if len(out) == 1:
+        out.append("  quiet: no check raised anything" if r["category"].startswith("control") else "  no check was in scope")
+    return out
+
+
+def render_targeted(rep: dict, *, limit: int = 25) -> str:
+    """A campaign of selected mutants. Every count is about them alone, and the text says so before any count."""
+    a, st, s = rep["analysis"], rep["states"], rep["selection"]
+    title = {c["key"]: c["title"] for c in rep["columns"]}
+    n = rep["planned"]
+    per = f"at most {rep['cap']}" if rep["cap"] else "all matching"
+    engines = ", ".join(s["engines"]) + "; the checks of the other engines were not evaluated" if s["engines"] else "all"
+    out = [f"Circuitique coverage: {rep['project']}, selected mutants only", "",
+           "  SELECTION: " + " or ".join(" and ".join(k) for k in s["clauses"])]
+    out += [f"    target {t['name']}" + (f": {t['text']}" if t["text"] else "") for t in s["named"]]
+    out += [f"  engines run: {engines}",
+            f"  COUNTS ARE ABOUT {'THIS MUTANT' if n == 1 else f'THESE {n} MUTANTS'} ONLY. They are not the coverage of the project and say nothing "
+            "about what was not selected."]
+    if rep["cancelled"]:
+        out.append("  CANCELLED before all mutants were run; the numbers cover the executed ones only")
+    if not rep["originals_unchanged"]:
+        out.append("  WARNING: files of the project changed while the campaign ran")
+    out += [f"  of these, design and consistency defects: {a['defects_detected']} of {a['defects_executed']} executed made a requirement in scope fail; "
+            f"{len(a['detected_only_outside'])} more only one outside its declared scope, {a['withheld_only']} more only had passes withheld",
+            f"  controls among them: {len(a['controls_with_false_alarm'])} of {a['controls_executed']} raised a false alarm",
+            f"  mutants: {n} made, {st['executed']} executed, {st['equivalent']} equivalent, {st['invalid']} invalid, {st['unavailable']} unavailable, "
+            f"{st['error']} error, {st['cancelled']} cancelled (seed {rep['seed']}, {per} per operator)",
+            "", "  operator                    targets  matched  made"]
+    out += [f"  {x['operator']:<26}  {x['targets']:>7}  {x['matched']:>7}  {x['made']:>4}" for x in s["operators"] if x["matched"]]
+    if s["unmatched_operators"]:
+        out.append(f"  {len(s['unmatched_operators'])} operator(s) made no mutant for this selection (reasons in the JSON report)")
+    out += baseline_text(rep, limit)
+    out += ["", f"  2. The selected mutants ({n})"]
+    for r in rep["mutants"][:limit * 4]:
+        out += ["    " + x for x in mutant_text(r, title)]
+    if n > limit * 4:
+        out.append(f"    ... {n - limit * 4} more in the JSON report")
+    groups: dict = {}
+    for g in a["parts"]["gaps"]:
+        groups.setdefault((g["where"], g["aspect"]), []).append(g)
+    out += ["", f"  3. Facts of the selected parts that nothing noticed ({len(groups)})"]
+    out += ["    " + gap_text(sorted({g["part"] for g in v}), aspect, where, {
+        "unnoticed": sorted({m for g in v for m in g["mutants"]}), "noticed": sorted({m for g in v for m in g["noticed"]}),
+        "withheld": range(sum(g["withheld"] for g in v))}, rep["baseline"]["stated"]) for (where, aspect), v in sorted(groups.items())[:limit]]
+    if not groups:
+        out.append("    none" if a["parts"]["table"] else "    no executed mutant changes a single part, so this says nothing")
+    quiet = [r for r in a["requirements"] if r["state"].startswith("never") and r["in_scope_mutants_of_its_check"]]
+    if quiet:
+        out += ["", f"  requirements whose check was in scope of some of these mutants, and that failed on none of them ({len(quiet)})"]
+        out += [f"    {r['id']} ({title[r['check']]}; {r['in_scope_mutants_of_its_check']} of these mutants in scope of its check)" for r in quiet[:limit]]
+    out += ["", "  4. Checks and mutants", "    D detected, n noted, w withheld, M missed in scope, o detected outside declared scope, . out of scope,",
+            "    b blind (no input changed), - not evaluated, u unavailable, E error, ! false alarm, q quiet; numbers count mutants", ""]
+    out += _matrix(rep["mutants"], rep["columns"])
+    out += ["", "  These counts are about the selected mutants listed above. They say nothing about the rest of the design or about defects that were "
+            "not tried."]
+    return "\n".join(out)
+
+
 # ---- command line
 
 def exit_code(rep: dict) -> int:
@@ -1123,14 +1290,17 @@ def cmd_coverage(args) -> int:
     _guard_outputs(project, [args.json])
     if args.checkpoint:      # appended to, if it is one (see Checkpoint), so it may exist
         _refuse_output_over_input([args.checkpoint], [p for p in (project.path, project.intent_path, *project.artifacts.values()) if p and os.path.exists(p)])
+    selection = build_selection(args.select, args.target, args.engine, (project.coverage or {}).get("targets"))
+    # with a selection every matching target is made, unless a limit is asked for
+    cap = args.max_per_operator if args.max_per_operator is not None else 0 if selection is not None and selection.selects else 4
     cancel = threading.Event()
 
     def progress(done, total, id, state):
         if sys.stderr.isatty():
             print(f"\r{done}/{total} {id[:50]:<50}", end="" if done < total else "\n", file=sys.stderr, flush=True)
     with Signals(cancel):
-        rep = run_coverage(project, seed=args.seed, cap=args.max_per_operator, workers=args.workers, categories=args.category, cancel=cancel,
-                           timeout=args.timeout, progress=progress, checkpoint=args.checkpoint, outputs=[args.json])
+        rep = run_coverage(project, seed=args.seed, cap=cap, workers=args.workers, categories=args.category, cancel=cancel,
+                           timeout=args.timeout, progress=progress, checkpoint=args.checkpoint, outputs=[args.json], selection=selection)
     _write_line(render_text(rep))
     if args.json:
         write_json(args.json, rep)
@@ -1152,10 +1322,17 @@ def add_coverage_command(sub) -> None:
         return int(text)
     c = sub.add_parser("coverage", help="mutate copies of the project and report which checks notice which defects",
                        epilog="Exit code: 0 every stated requirement passes on the unmutated project and was evaluated; 3 some do not (or nothing could be "
-                              "executed, or it was cancelled), so the report is incomplete; 1 files of the project changed meanwhile; 2 not started.")
+                              "executed, or it was cancelled), so the report is incomplete; 1 files of the project changed meanwhile; 2 not started "
+                              "(also when a selector names nothing the project has, or the selection matches no mutation). Selector keys: "
+                              + ", ".join(KEYS) + "; values are globs, separated by commas.")
     c.add_argument("project", help="project YAML")
     c.add_argument("--seed", type=count, default=0, help="chooses the targets when an operator has more than the limit (default 0)")
-    c.add_argument("--max-per-operator", type=count, default=4, metavar="N", help="targets per operator (default 4; 0 = all)")
+    c.add_argument("--max-per-operator", type=count, default=None, metavar="N",
+                   help="targets per operator (default 4; 0 = all; with --select or --target all matching)")
+    c.add_argument("--select", action="append", metavar="KEY=V[,V]", help="make only the mutants that match (repeatable; all must hold), "
+                   "for example part=R10,C10 or operator=value_x10")
+    c.add_argument("--target", action="append", metavar="NAME", help="a selection named in the project file's coverage section (repeatable)")
+    c.add_argument("--engine", action="append", metavar="NAME", help="run only this engine (repeatable); the checks of the others are not evaluated")
     c.add_argument("--category", action="append", choices=CATEGORIES, help="only this category (repeatable)")
     c.add_argument("--workers", type=workers, default=4, metavar="N", help="mutants run at the same time (default 4)")
     c.add_argument("--timeout", type=_seconds, default=60.0, metavar="S", help="limit per external process in seconds (default 60)")
