@@ -1,6 +1,6 @@
 # Test results
 
-These results cover synthetic fixtures, property-based tests and one small example design. They say nothing about any hardware.
+These results cover synthetic fixtures, property-based tests, small example designs and, under [Real boards](#real-boards), the design files of two real boards. None of it is a measurement of hardware.
 
 ## Running the tests
 
@@ -29,6 +29,16 @@ Those are the structural checker's results for v0.1. The whole suite, with the t
 | same run | 3.10 to 3.13 | ngspice and spicefault | 3808 passed, 160 skipped on each |
 | same run | 3.10 to 3.13 | ngspice | 3752 passed, 216 skipped on each |
 | same run | 3.10 to 3.13 | none | 3036 passed, 932 skipped on each |
+
+With the changes from the real boards, on commit `da98294` (2026-12-02; the commit after it changes only this file):
+
+| Environment | Python | Tools | Result |
+|---|---|---|---|
+| macOS (arm64) | 3.10.22, 3.11.18, 3.12.14, 3.13.9, 3.14.7 | KiCad 10.0.8, ngspice 47, spicefault 0.6.0 | 4360 passed on each |
+| GitHub Actions, Ubuntu 24.04 (x86-64), [run 46940918856](https://github.com/JayKumar0104/circuitique/actions/runs/46940918856) | 3.12 | KiCad 10.0.8 (KiCad's Ubuntu packages), ngspice 47 built from source, spicefault | 4360 passed |
+| same run | 3.10 to 3.13 | ngspice and spicefault | 4191 passed, 169 skipped on each |
+| same run | 3.10 to 3.13 | ngspice | 4135 passed, 225 skipped on each |
+| same run | 3.10 to 3.13 | none | 3387 passed, 973 skipped on each |
 
 The skipped tests are those of tools that configuration doesn't install; the workflow checks that none is skipped for a tool it has. The same run installed the wheel on Ubuntu and macOS away from the checkout, ran `check`, `mutate` (233/233) and `hash` there, and on Ubuntu with KiCad ran both examples and the demonstration. The first runs on Linux found two product defects: the stability check called three stable circuits unstable on x86, and a distribution's version suffix (`10.0.8-10.0.8~ubuntu24.04.1`) made the netlist look unreproducible to `coverage`. The rest were in tests or CI: a stand-in crash that Ubuntu's crash reporter slowed beyond its time limit, a byte comparison that the same suffix broke, a test that looked for KiCad's libraries only where macOS keeps them, and KiCad processes of over 1 GB each that four test workers ran the runner out of memory with (the KiCad job now uses one).
 
@@ -60,16 +70,18 @@ Everything in this section was measured on one laptop (macOS, arm64) with KiCad 
 
 `benchmarks/` holds 101 cases built from five small designs: 39 design defects, 27 inconsistent artifacts, 9 infrastructure or evidence defects, 13 harmless changes, 5 clean designs and 8 defects that nothing here can see. The expected answers were frozen (SHA-256 of `expected.yaml` begins `c0e6c3ba`) after a harness check on three clean circuits and before any defect case was given to a tool. Afterwards, native KiCad was run on all cases, the routing of D11, D16 and D25 was rebuilt, and Circuitique was run on five cases (C04, D36 to D39) to test the harness. 34 cases are marked held out, but they are not independent of the tool's authors.
 
-"Original" is the first full run, which two later runs repeated with the same outcomes. "Revised" is the code after the acceptance review, with the corrected example requirements. "Final" is a full rerun of all 101 cases on the code after the last correction pass (`ae4934d`, whose source the later commits leave unchanged). Cells are detected / withheld (a pass was taken back) / silent.
+"Original" is the first full run, which two later runs repeated with the same outcomes. "Revised" is the code after the acceptance review, with the corrected example requirements. "Final" is a full rerun of all 101 cases on the code after the last correction pass (`ae4934d`, whose source the later commits leave unchanged). "Pilots" is another full rerun, on the code with the changes from the real boards (`da98294`). Cells are detected / withheld (a pass was taken back) / silent.
 
-| Kind of case | Cases | Original | Revised | Final | Native KiCad |
-|---|---:|---|---|---|---|
-| design defect | 39 | 38 / 0 / 1 | 39 / 0 / 0 | 39 / 0 / 0 | 6 / 0 / 33 |
-| inconsistent artifact | 27 | 27 / 0 / 0 | 27 / 0 / 0 | 27 / 0 / 0 | 1 / 0 / 26 |
-| infrastructure or evidence defect | 9 | 5 / 3 / 1 | 5 / 4 / 0 | 5 / 4 / 0 | 0 / 1 / 7 of 8 |
-| harmless change, false alarms | 13 | 3 | 3 | 3 | 0 |
-| clean design, false alarms | 5 | 0 | 0 | 0 | 0 |
-| out of scope for every tool | 8 | 0 / 0 / 8 | 0 / 0 / 8 | 0 / 0 / 8 | 0 / 0 / 8 |
+| Kind of case | Cases | Original | Revised | Final | Pilots | Native KiCad |
+|---|---:|---|---|---|---|---|
+| design defect | 39 | 38 / 0 / 1 | 39 / 0 / 0 | 39 / 0 / 0 | 39 / 0 / 0 | 6 / 0 / 33 |
+| inconsistent artifact | 27 | 27 / 0 / 0 | 27 / 0 / 0 | 27 / 0 / 0 | 25 / 0 / 2 | 1 / 0 / 26 |
+| infrastructure or evidence defect | 9 | 5 / 3 / 1 | 5 / 4 / 0 | 5 / 4 / 0 | 5 / 4 / 0 | 0 / 1 / 7 of 8 |
+| harmless change, false alarms | 13 | 3 | 3 | 3 | 3 | 0 |
+| clean design, false alarms | 5 | 0 | 0 | 0 | 0 | 0 |
+| out of scope for every tool | 8 | 0 / 0 / 8 | 0 / 0 / 8 | 0 / 0 / 8 | 0 / 0 / 8 | 0 / 0 / 8 |
+
+- **The pilots' version is two detections worse, on purpose.** Of the 4204 verdicts in the 101 cases, the only ones that changed are the example's M-POS: the example's requirements don't say which rotation the assembler calls zero, and the tool no longer assumes it is KiCad's, so M-POS is now not verified on the clean design (76 cases) and can't notice a part turned in the assembly file. A08 (U1 a quarter turn off) and A09 (the tantalum C2 reversed) are therefore silent. Stating the convention would bring both back, but it would change the frozen inputs, so it wasn't done. In the 8 cases whose assembly file gives wrong positions, M-POS still fails, now as a requirement that wasn't a pass before.
 
 - **The two differences come from the requirements, not from better detection.** D10 (C2 rated 6.3 V, worst case 5.10 V, so 81 % against a limit of 80 %) was a missed defect: the rating was judged at the regulator model's 5.00 V. The ratings on that rail now use 78.4 %, which is 80 % at 5.10 V, as `DESCRIPTION.md` calculates. With the original lines the revised code still misses it. I03 (a sweep shortened from 5 V to 1 V) passed because E10 didn't state the range its text names; it now does, and a sweep requirement without a range can't pass any more.
 - **"Detected" means that something failed**, not that the violated requirement did. In 6 of the 39 design defects a requirement that the frozen answers call violated passed in the revised run, or no rating failed where one is violated: D05 and D06 violate E5, E6 or E7 only at a tolerance corner that the nominal scenarios don't cover, D32 and D33 are cuts and shorts in copper that a netlist simulation can't see, and D07 and D08 exceed power ratings only under conditions that the rating's scenario doesn't contain. Other checks caught all six. After the last correction pass only D07 and D08 remain: at the tolerance corners D05 now fails E5 and E6, and D06 fails E7, and D32 and D33 no longer claim simulated passes for a board whose copper differs. 7 of the 39 are noticed by the connectivity specification alone.
@@ -79,7 +91,7 @@ Everything in this section was measured on one laptop (macOS, arm64) with KiCad 
 
 ### Held-out set by another author
 
-Twelve cases were written by a different AI system that had the documentation and the examples but neither the source nor any earlier result; the answers were frozen before anything was run. On the code before the acceptance review, 1 of 12 was a serious error (a shortened sweep passed). On the revised code none is, but one of the two harmless controls is no longer decided with its original requirement file, because that states no usable supply range; with the range added it passes. After the last correction pass none is either, but two defects that failed are now indeterminate, still not passed: in 03 the regulator's stated range includes 0 V (with the example's range the overstressed capacitor fails again), and in 08 only the model's own leakage network holds the amplifier's input, which by the case's own notes leaves the real circuit without an operating point.
+Twelve cases were written by a different AI system that had the documentation and the examples but neither the source nor any earlier result; the answers were frozen before anything was run. On the code before the acceptance review, 1 of 12 was a serious error (a shortened sweep passed). On the revised code none is, but one of the two harmless controls is no longer decided with its original requirement file, because that states no usable supply range; with the range added it passes. After the last correction pass none is either, but two defects that failed are now indeterminate, still not passed: in 03 the regulator's stated range includes 0 V (with the example's range the overstressed capacitor fails again), and in 08 only the model's own leakage network holds the amplifier's input, which by the case's own notes leaves the real circuit without an operating point. With the changes from the pilots (`da98294`) there is still no serious error, but two placement cases lost their answer, because their requirement files don't say which rotation the assembler calls zero: in 10, an LED turned round in the assembly file no longer fails M-POS but leaves it not verified (a miss, not a pass), and in 12 a right pass is now not verified.
 
 ### Known-answer circuits
 
@@ -90,12 +102,13 @@ Twelve cases were written by a different AI system that had the documentation an
 | before the last correction pass (`b2efcc0`) | 55 | 1 | 1 |
 | after it, before the review's corrections | 49 | 1 | 7 |
 | final (`1ae628e`) | 50 | 0 | 7 |
+| with the changes from the pilots (`da98294`) | 50 | 0 | 7 (every row as before) |
 
 The serious row before was an amplifier drawn with numbered pins only and no supply range, which passed; the one after was a nominal requirement failed at a tolerance corner although its project judges tolerances by a violation rate. Of the 50 final rows that are ok, 19 are passes, 13 failures and 18 results withheld where the project doesn't establish what a verdict needs. Of the 7 useless rows, five are the integrator cases 23 and 24, which expect a pass: an integrator without DC feedback rests wherever a real part's offset puts it, so the tool gives no verdict, and the independent review and I think that's right. Case 07 ships a regulator model with a port named `gnd`, which ngspice reads as its global ground, so the tool refuses it (so does case 25, where no verdict is acceptable; the reviewer confirmed both come out right with the port renamed). Case 20 states a supply range for a numbers-only symbol but not the roles of its other pins, so it stays undecided until they are stated.
 
 ### Coverage campaigns
 
-`circuitique coverage`, at most 2 targets per operator, seed 0:
+`circuitique coverage`, at most 2 targets per operator, seed 0, on the code of 2026-12-01 (`64bce44`):
 
 | Project | Defects found | Harmless controls flagged | Not found |
 |---|---:|---:|---|
@@ -104,9 +117,43 @@ The serious row before was an amplifier drawn with numbered pins only and no sup
 
 Before the requirements were corrected, sensor_frontend had 79 of 81. The other miss was C3 rated 6.3 V, described here as harmless at the time; by the description's own rule it is a violation.
 
+With the changes from the real boards (`da98294`), the same campaigns give 68 of 81 and 0 of 10 for sensor_frontend, and 24 of 30 and 2 of 10, with the same misses, for opamp_buffer. The twelve new misses of sensor_frontend are all the placement mutants: the example's description doesn't say which rotation the assembler calls zero, so M-POS is no longer a pass on the unmutated project, and a requirement that doesn't pass there gets no credit in a campaign, although `verify` still fails the shifted, inch and origin rows. The earlier 80 rested on an assumed convention. The report says so and recommends stating the assembler's convention; the example was left as written.
+
 ### Independent reviews
 
 The acceptance review found that `verify` could pass requirements on parts that weren't powered, on sources that never acted, on quantities that an analysis makes zero and on amplifiers far outside their supply, and that a project somebody else wrote could make it overwrite files. All have regression tests that fail on the earlier code. A final regression review then found more of the first kind, which the supply range rule answers for parts with recognisable supply pins. A last correction pass replaced the special rules by one contract for every simulated result ([VERIFICATION.md](VERIFICATION.md), *Supported domain*): it also answers inputs that only a model's own network holds, pins whose role nothing establishes, an ideal integrator at exactly 0 V, an edge at the very end of a window, stated part tolerances and a board whose copper isn't the simulated netlist. `tests/test_spice_contract.py` holds a test for each that fails on the code before it, next to the ordinary circuit that must stay decided. An independent review of that pass found ten more: an oscillator whose growth a span too coarse to resolve it cleared, corners that missed a value not monotonic in a part and called a corner's gain error overshoot, corners overruling a stated violation rate, one amplifier of a dual package without feedback, open-loop withholding that ignored the times judged, more than 40 toleranced parts blocking every pass, two-pin models needing roles, and board and statistics results that didn't say what they rest on. Each has a test there too. What is known to remain is in [LIMITATIONS.md](LIMITATIONS.md), items 20 to 29. No review has come back without a finding, so more should be expected.
+
+The changes from the real boards had one independent review of their own: a reviewer with fresh context, the diff and the documentation, testing copies of the code before and after. It found no way to turn a missing fact into a pass, and three major and seven minor problems, all corrected in one pass: the order in which a bottom-side part's rotation offset applies was assumed (it must now be stated, or that rotation isn't compared); the documented connector example used a tolerance wide enough to pass the very anchor mistake it warns about; recommendations proposed requirements that already existed, quoted design coordinates, mixed observed with general advice and suggested campaigns without a limit; `coverage --engine` exited 0 although requirements were left unevaluated; placement limits showed the block's tolerance next to a pass that rested on a group's; the default rotation tolerance of 0.1° wasn't documented; and the identity manifest looked for `kicad-cli` in fewer places than the engines do. Replaying the real boards found one more: resistors and capacitors with references like RF1 or CG1 were never targets of the value operators, and selecting them silently gave nothing.
+
+## Real boards
+
+Two of my own boards were checked in a separate pilot with the code of 2026-12-01 (`562b727`), before the changes in this version. Their files, requirements and reports stay private; only outcomes are given here.
+
+**An audio front-end carrier board**, with every engine and requirements written blind from the original design notes:
+
+- *The real board:* no new material defect. One informational observation that the board's own reviews hadn't recorded: with nothing plugged into the input, supply noise couples through the clamp diodes' capacitance into the high-impedance input and is amplified. Known edge-clearance items were reproduced.
+- *Synthetic defects in copies of the board:* 31 of 37 automatic mutants detected (seed 0, at most one target per operator) and 0 of 8 harmless controls flagged; separately, 8 of 8 hand-made defects detected and 0 of 2 hand-made controls flagged. Of seven single faults, five were detected and two withheld (a filter capacitor open, the input bias resistor open).
+- *The earlier revision's real defects, replayed:* the wrong placement origins of three connectors (4 to 9 mm) were found from footprint geometry; the wrong rotation of a two-pin header only with a convention a person supplied; the missing support tab only through requirements that already described the corrected board.
+
+**A measurement board**, structural `check` and `mutate` only (v0.1.0): pass; 118 of 118 genuine mutants detected, 3 equivalent, 19 ignored because the specification leaves those values and footprints open; 3 of 3 negative controls rejected.
+
+### The same cases with this version
+
+These reruns use copies of the pilots' files and this version's code (`da98294`).
+
+| Case | Before | Now |
+|---|---|---|
+| Two-pin header rotation, no convention stated | the defective row passed, the corrected row failed | both not verified |
+| Through-hole and surface-mount rows | two projects | one requirement file; the corrected board passes with 49 rows compared; all four placement errors of the earlier revision are found, including a 1.27 mm offset inside the earlier coarse bound |
+| Board drawn with width and height exchanged | false failure | pass with `orientation: either`; the earlier revision (no tab) still fails |
+| Scenarios without loads at open connectors | "no DC path from ..." with node names | the pins, why each gives no path, and the three pins where loads were eventually stated |
+| Filter capacitor open | withheld: sweep too coarse | detected after refinement to 200 points per decade (one of the two cutoff requirements; the other is still withheld) |
+| Input bias resistor open | withheld, unexplained | withheld, explained: the input is held only through diode junctions and the amplifier model's input |
+| Coverage of the connector rows | 62 random mutants, 22 min, a header at its anchor and a connector turned round missed | 16 placement mutants in 52 s; both found; the two shifts it missed (0.25 mm and 1 mm) lie inside the stated 2.5 mm tolerance |
+| Coverage of the front-end values | not reached by the random sample | 21 value mutants in 10 min, 19 detected; the two missed are parts whose values nothing states or uses. Two of the detected, one of them the input bias resistor ten times too large, fail only the connectivity specification; every simulated requirement still passes on them |
+| Gaps of the campaign | listed per part | every miss covered by a recommendation; the 19 ignored mutants of the measurement board in two |
+
+Five of the 21 value mutants exist only since this version's correction pass: before it, resistors and capacitors with references like RF1 weren't value targets at all.
 
 ## Mutation test on the example
 
@@ -155,4 +202,4 @@ The score stays at 100 % while the ignored count rises, so the two need to be re
 
 ## Not covered
 
-KiCad 8 and 9 real files in the committed tests, boards with duplicate footprint references, hierarchical sheets, buses, designs larger than the 11-part example, Windows and Python 3.14.
+KiCad 8 and 9 real files in the committed tests, boards with duplicate footprint references, hierarchical sheets, buses, designs larger than the examples outside [Real boards](#real-boards) (whose files aren't in the repository), Windows, and Python 3.14 anywhere but macOS.
