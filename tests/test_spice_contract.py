@@ -1,6 +1,6 @@
 """The supported-model and supported-scenario contract of a simulated verdict (spice/contract.py), case by case.
 
-Each case below was a pass on the code before the contract (b2efcc0) and is not one now, with the ordinary circuit beside it that
+Each case below was a pass on the code before the contract (source tree 3a3bd8703e) and is not one now, with the ordinary circuit beside it that
 must stay decided. Expected values are worked out by hand: a follower repeats its input, 1/(2 pi R C) for a cutoff, V^2/R for a
 power, 1/(2 pi f R C) for an integrator's gain."""
 import math
@@ -396,7 +396,7 @@ def test_the_five_layers_are_in_every_report(tmp_path):
     assert "simulation output, not a verified result" in report_text(rep) and "Simulation output, not a verified result" in requirements(rep)
 
 
-# ---- 9: the independent review of the contract, finding by finding (each fails on 8774b5d), with the ordinary case beside it
+# ---- 9: the independent review of the contract, finding by finding (each fails on source tree 640d73053e), with the ordinary case beside it
 
 def ordinary(tmp_path, *case):
     import test_spice_ordinary as ORD

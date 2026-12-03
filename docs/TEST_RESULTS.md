@@ -2,6 +2,8 @@
 
 These results cover synthetic fixtures, property-based tests, small example designs and, under [Real boards](#real-boards), the design files of two real boards. None of it is a measurement of hardware.
 
+Results are tied to source trees rather than commits, because commit ids differ between the development history and the published one. `git log --format='%h %T %s'` shows both. v0.2.0 differs from the tree `f85873572a`, on which the newest figures below were measured, in its version number and help text, its documentation, two docstrings that named commits, a demonstration script and the CI step that runs the demonstrations; the checks themselves are unchanged.
+
 ## Running the tests
 
 ```sh
@@ -20,29 +22,29 @@ Run on 2026-11-30:
 | GitHub Actions (`ubuntu-latest`) | 3.10.22, 3.11.18, 3.12.16, 3.13.18 | 1095 passed, 1 skipped on each |
 | macOS (arm64) | 3.10.22, 3.11.18, 3.12.14, 3.13.9 | 1095 passed, 1 skipped on each |
 
-Those are the structural checker's results for v0.1. The whole suite, with the tests of `verify`, on commit `1ae628e` (2026-12-01):
+Those are the structural checker's results for v0.1. The whole suite, with the tests of `verify`, on tree `5c33f784ef` (2026-12-01):
 
 | Environment | Python | Tools | Result |
 |---|---|---|---|
 | macOS (arm64) | 3.10.22, 3.11.18, 3.12.14, 3.13.9, 3.14.7 | KiCad 10.0.8, ngspice 47, spicefault 0.6.0 | 3968 passed on each |
-| GitHub Actions, Ubuntu 24.04 (x86-64), [run 46829823625](https://github.com/JayKumar0104/circuitique/actions/runs/46829823625) | 3.12.16 | KiCad 10.0.8 (KiCad's Ubuntu packages), ngspice 47 built from source, spicefault | 3968 passed |
+| GitHub Actions, Ubuntu 24.04 (x86-64) | 3.12.16 | KiCad 10.0.8 (KiCad's Ubuntu packages), ngspice 47 built from source, spicefault | 3968 passed |
 | same run | 3.10 to 3.13 | ngspice and spicefault | 3808 passed, 160 skipped on each |
 | same run | 3.10 to 3.13 | ngspice | 3752 passed, 216 skipped on each |
 | same run | 3.10 to 3.13 | none | 3036 passed, 932 skipped on each |
 
-With the changes from the real boards, on commit `da98294` (2026-12-02; the commit after it changes only this file):
+With the changes from the real boards, on tree `f85873572a` (2026-12-02):
 
 | Environment | Python | Tools | Result |
 |---|---|---|---|
 | macOS (arm64) | 3.10.22, 3.11.18, 3.12.14, 3.13.9, 3.14.7 | KiCad 10.0.8, ngspice 47, spicefault 0.6.0 | 4360 passed on each |
-| GitHub Actions, Ubuntu 24.04 (x86-64), [run 46940918856](https://github.com/JayKumar0104/circuitique/actions/runs/46940918856) | 3.12 | KiCad 10.0.8 (KiCad's Ubuntu packages), ngspice 47 built from source, spicefault | 4360 passed |
+| GitHub Actions, Ubuntu 24.04 (x86-64) | 3.12 | KiCad 10.0.8 (KiCad's Ubuntu packages), ngspice 47 built from source, spicefault | 4360 passed |
 | same run | 3.10 to 3.13 | ngspice and spicefault | 4191 passed, 169 skipped on each |
 | same run | 3.10 to 3.13 | ngspice | 4135 passed, 225 skipped on each |
 | same run | 3.10 to 3.13 | none | 3387 passed, 973 skipped on each |
 
 The skipped tests are those of tools that configuration doesn't install; the workflow checks that none is skipped for a tool it has. The same run installed the wheel on Ubuntu and macOS away from the checkout, ran `check`, `mutate` (233/233) and `hash` there, and on Ubuntu with KiCad ran both examples and the demonstration. The first runs on Linux found two product defects: the stability check called three stable circuits unstable on x86, and a distribution's version suffix (`10.0.8-10.0.8~ubuntu24.04.1`) made the netlist look unreproducible to `coverage`. The rest were in tests or CI: a stand-in crash that Ubuntu's crash reporter slowed beyond its time limit, a byte comparison that the same suffix broke, a test that looked for KiCad's libraries only where macOS keeps them, and KiCad processes of over 1 GB each that four test workers ran the runner out of memory with (the KiCad job now uses one).
 
-The v0.1 GitHub Actions figures in the first table are from [run 46554764478](https://github.com/JayKumar0104/circuitique/actions/runs/46554764478) (commit `a84ad62`), where each job also ran `check`, `mutate` and `hash` on the bundled example. The skipped test passes locally when enabled with KiCad 10.0.8.
+The v0.1 GitHub Actions figures in the first table are from tree `d672aaef9e`, where each job also ran `check`, `mutate` and `hash` on the bundled example. The skipped test passes locally when enabled with KiCad 10.0.8.
 
 The `v0.1.0` tag predates a test fix. On GitHub Actions the tagged commit reports one failure, in a release-scanner test that didn't allow for the CI account's name.
 
@@ -70,7 +72,7 @@ Everything in this section was measured on one laptop (macOS, arm64) with KiCad 
 
 `benchmarks/` holds 101 cases built from five small designs: 39 design defects, 27 inconsistent artifacts, 9 infrastructure or evidence defects, 13 harmless changes, 5 clean designs and 8 defects that nothing here can see. The expected answers were frozen (SHA-256 of `expected.yaml` begins `c0e6c3ba`) after a harness check on three clean circuits and before any defect case was given to a tool. Afterwards, native KiCad was run on all cases, the routing of D11, D16 and D25 was rebuilt, and Circuitique was run on five cases (C04, D36 to D39) to test the harness. 34 cases are marked held out, but they are not independent of the tool's authors.
 
-"Original" is the first full run, which two later runs repeated with the same outcomes. "Revised" is the code after the acceptance review, with the corrected example requirements. "Final" is a full rerun of all 101 cases on the code after the last correction pass (`ae4934d`, whose source the later commits leave unchanged). "Pilots" is another full rerun, on the code with the changes from the real boards (`da98294`). Cells are detected / withheld (a pass was taken back) / silent.
+"Original" is the first full run, which two later runs repeated with the same outcomes. "Revised" is the code after the acceptance review, with the corrected example requirements. "Final" is a full rerun of all 101 cases on the code after the last correction pass (tree `23feb590e2`, whose source the following commits leave unchanged). "Pilots" is another full rerun, on the code with the changes from the real boards (tree `f85873572a`). Cells are detected / withheld (a pass was taken back) / silent.
 
 | Kind of case | Cases | Original | Revised | Final | Pilots | Native KiCad |
 |---|---:|---|---|---|---|---|
@@ -91,7 +93,7 @@ Everything in this section was measured on one laptop (macOS, arm64) with KiCad 
 
 ### Held-out set by another author
 
-Twelve cases were written by a different AI system that had the documentation and the examples but neither the source nor any earlier result; the answers were frozen before anything was run. On the code before the acceptance review, 1 of 12 was a serious error (a shortened sweep passed). On the revised code none is, but one of the two harmless controls is no longer decided with its original requirement file, because that states no usable supply range; with the range added it passes. After the last correction pass none is either, but two defects that failed are now indeterminate, still not passed: in 03 the regulator's stated range includes 0 V (with the example's range the overstressed capacitor fails again), and in 08 only the model's own leakage network holds the amplifier's input, which by the case's own notes leaves the real circuit without an operating point. With the changes from the pilots (`da98294`) there is still no serious error, but two placement cases lost their answer, because their requirement files don't say which rotation the assembler calls zero: in 10, an LED turned round in the assembly file no longer fails M-POS but leaves it not verified (a miss, not a pass), and in 12 a right pass is now not verified.
+Twelve cases were written by a different AI system that had the documentation and the examples but neither the source nor any earlier result; the answers were frozen before anything was run. On the code before the acceptance review, 1 of 12 was a serious error (a shortened sweep passed). On the revised code none is, but one of the two harmless controls is no longer decided with its original requirement file, because that states no usable supply range; with the range added it passes. After the last correction pass none is either, but two defects that failed are now indeterminate, still not passed: in 03 the regulator's stated range includes 0 V (with the example's range the overstressed capacitor fails again), and in 08 only the model's own leakage network holds the amplifier's input, which by the case's own notes leaves the real circuit without an operating point. With the changes from the pilots there is still no serious error, but two placement cases lost their answer, because their requirement files don't say which rotation the assembler calls zero: in 10, an LED turned round in the assembly file no longer fails M-POS but leaves it not verified (a miss, not a pass), and in 12 a right pass is now not verified.
 
 ### Known-answer circuits
 
@@ -99,16 +101,16 @@ Twelve cases were written by a different AI system that had the documentation an
 
 | Code | ok | serious | useless |
 |---|---:|---:|---:|
-| before the last correction pass (`b2efcc0`) | 55 | 1 | 1 |
+| before the last correction pass | 55 | 1 | 1 |
 | after it, before the review's corrections | 49 | 1 | 7 |
-| final (`1ae628e`) | 50 | 0 | 7 |
-| with the changes from the pilots (`da98294`) | 50 | 0 | 7 (every row as before) |
+| final (tree `5c33f784ef`) | 50 | 0 | 7 |
+| with the changes from the pilots | 50 | 0 | 7 (every row as before) |
 
 The serious row before was an amplifier drawn with numbered pins only and no supply range, which passed; the one after was a nominal requirement failed at a tolerance corner although its project judges tolerances by a violation rate. Of the 50 final rows that are ok, 19 are passes, 13 failures and 18 results withheld where the project doesn't establish what a verdict needs. Of the 7 useless rows, five are the integrator cases 23 and 24, which expect a pass: an integrator without DC feedback rests wherever a real part's offset puts it, so the tool gives no verdict, and the independent review and I think that's right. Case 07 ships a regulator model with a port named `gnd`, which ngspice reads as its global ground, so the tool refuses it (so does case 25, where no verdict is acceptable; the reviewer confirmed both come out right with the port renamed). Case 20 states a supply range for a numbers-only symbol but not the roles of its other pins, so it stays undecided until they are stated.
 
 ### Coverage campaigns
 
-`circuitique coverage`, at most 2 targets per operator, seed 0, on the code of 2026-12-01 (`64bce44`):
+`circuitique coverage`, at most 2 targets per operator, seed 0, on the code of 2026-12-01 (tree `7727f8e4af`):
 
 | Project | Defects found | Harmless controls flagged | Not found |
 |---|---:|---:|---|
@@ -117,7 +119,7 @@ The serious row before was an amplifier drawn with numbered pins only and no sup
 
 Before the requirements were corrected, sensor_frontend had 79 of 81. The other miss was C3 rated 6.3 V, described here as harmless at the time; by the description's own rule it is a violation.
 
-With the changes from the real boards (`da98294`), the same campaigns give 68 of 81 and 0 of 10 for sensor_frontend, and 24 of 30 and 2 of 10, with the same misses, for opamp_buffer. The twelve new misses of sensor_frontend are all the placement mutants: the example's description doesn't say which rotation the assembler calls zero, so M-POS is no longer a pass on the unmutated project, and a requirement that doesn't pass there gets no credit in a campaign, although `verify` still fails the shifted, inch and origin rows. The earlier 80 rested on an assumed convention. The report says so and recommends stating the assembler's convention; the example was left as written.
+With the changes from the real boards, the same campaigns give 68 of 81 and 0 of 10 for sensor_frontend, and 24 of 30 and 2 of 10, with the same misses, for opamp_buffer. The twelve new misses of sensor_frontend are all the placement mutants: the example's description doesn't say which rotation the assembler calls zero, so M-POS is no longer a pass on the unmutated project, and a requirement that doesn't pass there gets no credit in a campaign, although `verify` still fails the shifted, inch and origin rows. The earlier 80 rested on an assumed convention. The report says so and recommends stating the assembler's convention; the example was left as written.
 
 ### Independent reviews
 
@@ -127,7 +129,7 @@ The changes from the real boards had one independent review of their own: a revi
 
 ## Real boards
 
-Two of my own boards were checked in a separate pilot with the code of 2026-12-01 (`562b727`), before the changes in this version. Their files, requirements and reports stay private; only outcomes are given here.
+Two of my own boards were checked in separate pilots, before the changes in this version: the audio board with the code of 2026-12-01 (tree `c05e644419`). Their files, requirements and reports stay private; only outcomes are given here.
 
 **An audio front-end carrier board**, with every engine and requirements written blind from the original design notes:
 
@@ -139,7 +141,7 @@ Two of my own boards were checked in a separate pilot with the code of 2026-12-0
 
 ### The same cases with this version
 
-These reruns use copies of the pilots' files and this version's code (`da98294`).
+These reruns use copies of the pilots' files and this version's code (tree `f85873572a`).
 
 | Case | Before | Now |
 |---|---|---|
