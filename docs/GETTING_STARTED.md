@@ -13,7 +13,7 @@ python -m pip install .
 circuitique --version        # circuitique 0.2.0
 ```
 
-Python 3.10 or newer. PyYAML is the only required dependency.
+Python 3.10 or newer: check `python3 --version` first, since the Python that comes with macOS is older. PyYAML is the only required dependency.
 
 ## Optional tools
 
