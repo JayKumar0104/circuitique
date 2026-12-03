@@ -85,11 +85,11 @@ jobs:
       - name: Environment
         run: |
           echo "CIRCUITIQUE_NGSPICE=$HOME/ngspice/bin/ngspice" >> "$GITHUB_ENV"
-          d="$(mktemp -d)"          # a private configuration, with the stock library tables that a first start of KiCad would install
+          d="$(mktemp -d)"          # a temporary configuration with KiCad's stock library tables
           mkdir "$d/10.0" && cp /usr/share/kicad/template/sym-lib-table /usr/share/kicad/template/fp-lib-table "$d/10.0/"
           echo "KICAD_CONFIG_HOME=$d" >> "$GITHUB_ENV"
           echo "CIRCUITIQUE_TEST_KICAD=1" >> "$GITHUB_ENV"
-      - name: Test              # one worker: each kicad-cli takes over 1 GB, and a private repository's runner is small
+      - name: Test              # one worker because each kicad-cli process can use over 1 GB
         shell: bash
         run: python -m pytest -q -n 1 -rs | tee report.txt
       - run: "! grep -E 'SKIPPED.*(ngspice|spicefault|kicad-cli|KiCad) ' report.txt"

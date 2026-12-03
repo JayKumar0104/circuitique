@@ -3,15 +3,14 @@
 message including trailers, every blob and path reachable from every ref including branches, tags and notes,
 every annotated tag object, every ref name, and every unreachable object).
 
-Usage: python tools/release_scan.py [--term TEXT ...] [--allow-email ADDR ...] [--allow-coauthor LINE ...] [--no-default-coauthors] [--show-text]
+Usage: python tools/release_scan.py [--term TEXT ...] [--allow-email ADDR ...] [--allow-coauthor LINE ...] [--show-text]
 
 Nothing identifying is stored in this file. Local identifiers (user name, home-directory name, host name) are read from
 the machine the scan runs on and searched for; further private terms can be given with --term or the environment
-variable CIRCUITIQUE_SCAN_TERMS (comma separated). The only e-mail addresses accepted are the Anthropic no-reply
-address, the GitHub no-reply form "<digits>+<handle>@users.noreply.github.com" (the documented commit identity) and
-addresses given with --allow-email. Attribution trailer exemptions are exact line matches only (configurable via
---allow-coauthor / --no-default-coauthors), never wildcard model-name patterns; every other trailer is scanned like any
-other text.
+variable CIRCUITIQUE_SCAN_TERMS (comma separated). E-mail addresses accepted by default use the GitHub no-reply
+form "<digits>+<handle>@users.noreply.github.com" (the documented commit identity). Use --allow-email for additional
+exact addresses and --allow-coauthor for exact attribution lines in commit messages. All attribution lines are scanned
+by default.
 
 Objects are read directly from Git via ``git cat-file --batch`` (no printable in-band record delimiters), so text
 inside commit messages such as ``@@DIFF`` or ``@@MSG`` can never evade scanning. Every reachable tree (from commits,
@@ -45,14 +44,7 @@ GROUPS = {
     "project-private notes": [r"(?i)\bbudg[e]t\b", r"(?i)\bowne[r]\b", r"(?i)claud[e]\.md", r"(?i)\bsonne[t]\b", r"(?i)\bopu[s]\b"],
 }
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-ANTHROPIC = "noreply@" + "anthropic.com"
 GITHUB_NOREPLY = re.compile(r"^\d+\+[A-Za-z0-9-]+@users\.noreply\.github\.com$")
-# Exact allowed co-author trailer lines (assembled so this file does not match its own patterns).
-DEFAULT_COAUTHORS = frozenset({
-    "Co-Authored-By: Claude Son" + "net 5.5 <noreply@" + "anthropic.com>",
-    "Co-Authored-By: Claude Op" + "us 5.5 <noreply@" + "anthropic.com>",
-    "Co-Authored-By: Gemini 4 Neon <noreply@" + "google.com>",
-})
 
 
 def git(*a, check=True):
@@ -102,8 +94,8 @@ class Scanner:
         self.groups = {g: [(p, re.compile(p)) for p in pats] for g, pats in GROUPS.items()}
         self.groups["local identifiers"] = [(f"local term #{i + 1}", re.compile(rf"(?i){re.escape(t)}(?![0-9A-Za-z])"))
                                             for i, t in enumerate(terms)]
-        self.allow = set(allow_email) | {ANTHROPIC}
-        self.allow_coauthors = set(DEFAULT_COAUTHORS if allow_coauthors is None else allow_coauthors)
+        self.allow = set(allow_email)
+        self.allow_coauthors = set(allow_coauthors or ())
         self.hits = {}
 
     def text(self, scope, loc, body, skip_attribution=False):
@@ -322,14 +314,12 @@ def main(argv=None):
     ap.add_argument("--allow-email", action="append", default=[])
     ap.add_argument("--allow-coauthor", action="append", default=[],
                     help="exact Co-Authored-By trailer line to exempt in commit messages (repeatable)")
-    ap.add_argument("--no-default-coauthors", action="store_true",
-                    help="disable built-in exact co-author exemptions; only --allow-coauthor lines are exempt")
+    ap.add_argument("--no-default-coauthors", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--term", action="append", default=[], help="extra private term to search for (not stored anywhere)")
     ap.add_argument("--show-text", action="store_true", help="print the matching text (may reproduce private content)")
     a = ap.parse_args(argv)
     extra = a.term + os.environ.get("CIRCUITIQUE_SCAN_TERMS", "").split(",")
-    coauthors = set() if a.no_default_coauthors else set(DEFAULT_COAUTHORS)
-    coauthors |= {c.strip() for c in a.allow_coauthor if c.strip()}
+    coauthors = {c.strip() for c in a.allow_coauthor if c.strip()}
     sc = Scanner(local_terms(extra), a.allow_email, allow_coauthors=coauthors)
     if git("status", "--porcelain").strip():
         print("warning: the working tree has uncommitted changes; the tree scan reads the files on disk")

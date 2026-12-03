@@ -39,7 +39,7 @@ def scan(repo, *extra):
 
 
 # fixture strings are assembled from pieces so that this file does not match the scan patterns it tests
-GOOD = "Co-Authored-By: Claude Son" + "net 5.5 <noreply@" + "anthropic.com>"
+GOOD = "Co-Authored-By: Contributor <2+contributor@users.noreply.github.com>"
 EXAMPLE_ORG = "example" + ".org"
 
 
@@ -162,12 +162,9 @@ def test_clean_annotated_tag_passes(tmp_path):
 
 # ---- Class 8: adversarial commit messages, git notes, non-HEAD refs, nested tags, binary blobs
 
-GOOD_GEMINI = "Co-Authored-By: Gemini 4 Neon <noreply@" + "google.com>"
-
-
 def test_adversarial_diff_marker_in_commit_message_does_not_evade_scan(tmp_path):
     """Reported case: text after @@DIFF inside a commit message must still be scanned."""
-    msg = f"Normal subject\n\n@@DIFF\nZebrafish\n\n{GOOD_GEMINI}"
+    msg = f"Normal subject\n\n@@DIFF\nZebrafish\n\n{GOOD}"
     repo = make_repo(tmp_path, {"a.txt": "clean\n"}, msg)
     assert scan(repo)[0] == 0
     code, out = scan(repo, "--term", "Zebrafish")
@@ -178,9 +175,9 @@ def test_adversarial_diff_marker_in_commit_message_does_not_evade_scan(tmp_path)
 
 @pytest.mark.parametrize("msg", [
     f"Subject\n\n@@MSG\n@@DIFF\n+++ b/a.txt\nZebrafish\n\n{GOOD}",
-    f"Subject\n\n@@COMMIT deadbee\n@@AUTHOR x\n@@DIFF\nZebrafish\n\n{GOOD_GEMINI}",
+    f"Subject\n\n@@COMMIT deadbee\n@@AUTHOR x\n@@DIFF\nZebrafish\n\n{GOOD}",
     f"Subject\n\n{GOOD} Zebrafish",
-    f"Subject\n\n{GOOD_GEMINI} Zebrafish",
+    f"Subject\n\n{GOOD} Zebrafish",
 ])
 def test_adversarial_markers_and_spoofed_attribution_trailers_are_caught(tmp_path, msg):
     repo = make_repo(tmp_path, {"a.txt": "clean\n"}, msg)
@@ -188,21 +185,23 @@ def test_adversarial_markers_and_spoofed_attribution_trailers_are_caught(tmp_pat
     assert code == 1 and "local identifiers: 1" in out.split("== history")[1]
 
 
-def test_gemini_attribution_trailer_accepted_only_in_exact_form(tmp_path):
-    r1 = tmp_path / "r1"; r1.mkdir()
-    repo = make_repo(r1, {"a.txt": "clean\n"}, f"Add a\n\n{GOOD_GEMINI}")
-    assert scan(repo)[0] == 0
-    r2 = tmp_path / "r2"; r2.mkdir()
-    repo2 = make_repo(r2, {"a.txt": "clean\n"}, "Add a\n\nCo-Authored-By: Gemini 4 Neon <other@" + "google.com>")
-    code, out = scan(repo2)
+@pytest.mark.parametrize("trailer", [
+    "Co-Authored-By: Claude Son" + "net 5.5 <noreply@" + "anthropic.com>",
+    "Co-Authored-By: Claude Op" + "us 5.5 <noreply@" + "anthropic.com>",
+    "Co-Authored-By: Gemini 4 Neon <noreply@" + "google.com>",
+])
+def test_former_default_attributions_require_explicit_exemption(tmp_path, trailer):
+    repo = make_repo(tmp_path, {"a.txt": "clean\n"}, f"Add a\n\n{trailer}")
+    code, out = scan(repo)
     assert code == 1 and "e-mail addresses: 1" in out
+    assert scan(repo, "--allow-coauthor", trailer)[0] == 0
 
 
 def test_git_notes_and_other_branches_and_nested_tags_are_scanned(tmp_path):
     # Git notes
     r1 = tmp_path / "notes"
     r1.mkdir()
-    make_repo(r1, {"a.txt": "clean\n"}, f"Init\n\n{GOOD_GEMINI}")
+    make_repo(r1, {"a.txt": "clean\n"}, f"Init\n\n{GOOD}")
     run_git(r1, "notes", "add", "-m", "secret Zebrafish in git note")
     assert scan(r1)[0] == 0
     code, out = scan(r1, "--term", "Zebrafish")
@@ -211,11 +210,11 @@ def test_git_notes_and_other_branches_and_nested_tags_are_scanned(tmp_path):
     # Non-HEAD branch blob
     r2 = tmp_path / "branch"
     r2.mkdir()
-    make_repo(r2, {"a.txt": "clean\n"}, f"Init\n\n{GOOD_GEMINI}")
+    make_repo(r2, {"a.txt": "clean\n"}, f"Init\n\n{GOOD}")
     run_git(r2, "checkout", "-q", "-b", "side")
     (r2 / "side.txt").write_text("Zebrafish on side branch\n")
     run_git(r2, "add", "side.txt")
-    run_git(r2, "commit", "-q", "-m", f"Side\n\n{GOOD_GEMINI}")
+    run_git(r2, "commit", "-q", "-m", f"Side\n\n{GOOD}")
     run_git(r2, "checkout", "-q", "-")
     code, out = scan(r2, "--term", "Zebrafish")
     assert code == 1 and "local identifiers: 0" in out.split("== history")[0]
@@ -224,7 +223,7 @@ def test_git_notes_and_other_branches_and_nested_tags_are_scanned(tmp_path):
     # Nested annotated tag (v2 -> v1 -> commit)
     r3 = tmp_path / "nested_tag"
     r3.mkdir()
-    make_repo(r3, {"a.txt": "clean\n"}, f"Init\n\n{GOOD_GEMINI}")
+    make_repo(r3, {"a.txt": "clean\n"}, f"Init\n\n{GOOD}")
     run_git(r3, "tag", "-a", "v1", "-m", "inner tag Zebrafish")
     run_git(r3, "tag", "-a", "v2", "v1", "-m", "outer tag clean")
     run_git(r3, "tag", "-d", "v1")
@@ -238,11 +237,11 @@ def test_binary_blob_in_history_is_flagged_as_unreadable_and_scanned(tmp_path):
     run_git(r, "init", "-q")
     (r / "blob.bin").write_bytes(b"\xff\xfe\x00Zebrafish\n")
     run_git(r, "add", "blob.bin")
-    run_git(r, "commit", "-q", "-m", f"Add bin\n\n{GOOD_GEMINI}")
+    run_git(r, "commit", "-q", "-m", f"Add bin\n\n{GOOD}")
     run_git(r, "rm", "-q", "blob.bin")
     (r / "clean.txt").write_text("ok\n")
     run_git(r, "add", "clean.txt")
-    run_git(r, "commit", "-q", "-m", f"Remove bin\n\n{GOOD_GEMINI}")
+    run_git(r, "commit", "-q", "-m", f"Remove bin\n\n{GOOD}")
     code, out = scan(r, "--term", "Zebrafish")
     hist = out.split("== history")[1]
     assert code == 1 and "binary / unreadable files: 1" in hist and "local identifiers: 1" in hist
@@ -261,7 +260,8 @@ def test_review3_arbitrary_model_name_in_coauthor_trailer_is_caught(tmp_path):
     r2 = tmp_path / "r2"; r2.mkdir()
     make_repo(r2, {"a.txt": "clean\n"}, "Add a\n\nCo-Authored-By: Claude Zebrafish <noreply@" + "anthropic.com>")
     code2, out2 = scan(r2, "--term", "Zebrafish")
-    assert code2 == 1 and "local identifiers: 1" in out2.split("== history")[1]
+    hist2 = out2.split("== history")[1]
+    assert code2 == 1 and "local identifiers: 1" in hist2 and "e-mail addresses: 1" in hist2
 
     r3 = tmp_path / "r3"; r3.mkdir()
     make_repo(r3, {"a.txt": "clean\n"}, "Add a\n\nCo-Authored-By: Gemini 2.5 Pro <noreply@" + "google.com>")
@@ -280,12 +280,15 @@ def test_coauthor_exemption_is_exact_and_configurable(tmp_path):
     # Slight variation is still rejected
     assert scan(r, "--allow-coauthor", custom + "x")[0] == 1
 
-    # --no-default-coauthors disables built-in defaults
-    r2 = tmp_path / "nodef"; r2.mkdir()
-    make_repo(r2, {"a.txt": "clean\n"}, f"Add a\n\n{GOOD_GEMINI}")
-    assert scan(r2)[0] == 0
-    assert scan(r2, "--no-default-coauthors")[0] == 1
-    assert scan(r2, "--no-default-coauthors", "--allow-coauthor", GOOD_GEMINI)[0] == 0
+    # Keep accepting the old flag for callers that explicitly opted out.
+    assert scan(r, "--no-default-coauthors")[0] == 1
+    assert scan(r, "--no-default-coauthors", "--allow-coauthor", custom)[0] == 0
+
+    # The exception only applies to commit messages.
+    (r / "a.txt").write_text(custom + "\n")
+    run_git(r, "commit", "-qam", "Record attribution in a file")
+    code, out = scan(r, "--allow-coauthor", custom)
+    assert code == 1 and "e-mail addresses: 1" in out.split("== history")[0]
 
 
 def test_review3_renamed_blob_retains_historical_path_in_scan(tmp_path):
@@ -341,7 +344,7 @@ def _make_tag_only_tree(repo, blob_bytes=b"identical content\n"):
 def test_review4_annotated_tag_pointing_to_tree_scans_all_paths(tmp_path):
     """Codex review 4: annotated tag -> tree (absent from commits) with one blob under clean.txt & z-Zebrafish.txt."""
     r = tmp_path / "tagtree"; r.mkdir()
-    make_repo(r, {"a.txt": "clean\n"}, f"Init\n\n{GOOD_GEMINI}")
+    make_repo(r, {"a.txt": "clean\n"}, f"Init\n\n{GOOD}")
     _, tree_sha = _make_tag_only_tree(r)
     tag_obj = (
         f"object {tree_sha}\ntype tree\ntag tree-tag\n"
@@ -361,7 +364,7 @@ def test_review4_annotated_tag_pointing_to_tree_scans_all_paths(tmp_path):
 def test_review4_lightweight_tag_to_tree_and_nested_tag_to_tree_are_scanned(tmp_path):
     # Lightweight tag pointing directly to a tree
     r1 = tmp_path / "lw_tree"; r1.mkdir()
-    make_repo(r1, {"a.txt": "clean\n"}, f"Init\n\n{GOOD_GEMINI}")
+    make_repo(r1, {"a.txt": "clean\n"}, f"Init\n\n{GOOD}")
     _, tree_sha = _make_tag_only_tree(r1)
     run_git(r1, "update-ref", "refs/tags/lw-tree", tree_sha)
     code1, out1 = scan(r1, "--term", "Zebrafish")
@@ -369,7 +372,7 @@ def test_review4_lightweight_tag_to_tree_and_nested_tag_to_tree_are_scanned(tmp_
 
     # Nested annotated tag -> inner annotated tag -> tree
     r2 = tmp_path / "nested_tree"; r2.mkdir()
-    make_repo(r2, {"a.txt": "clean\n"}, f"Init\n\n{GOOD_GEMINI}")
+    make_repo(r2, {"a.txt": "clean\n"}, f"Init\n\n{GOOD}")
     _, tree_sha2 = _make_tag_only_tree(r2)
     inner_tag = _git_out(r2, "mktag", input_bytes=(
         f"object {tree_sha2}\ntype tree\ntag inner\n"
@@ -387,7 +390,7 @@ def test_review4_lightweight_tag_to_tree_and_nested_tag_to_tree_are_scanned(tmp_
 def test_review4_annotated_and_lightweight_tags_pointing_to_blob_are_scanned(tmp_path):
     # Annotated tag -> blob
     r1 = tmp_path / "ann_blob"; r1.mkdir()
-    make_repo(r1, {"a.txt": "clean\n"}, f"Init\n\n{GOOD_GEMINI}")
+    make_repo(r1, {"a.txt": "clean\n"}, f"Init\n\n{GOOD}")
     blob1 = _git_out(r1, "hash-object", "-w", "--stdin", input_bytes=b"secret Zebrafish blob\n")
     tag1 = _git_out(r1, "mktag", input_bytes=(
         f"object {blob1}\ntype blob\ntag blob-tag\n"
@@ -399,7 +402,7 @@ def test_review4_annotated_and_lightweight_tags_pointing_to_blob_are_scanned(tmp
 
     # Lightweight tag -> blob
     r2 = tmp_path / "lw_blob"; r2.mkdir()
-    make_repo(r2, {"a.txt": "clean\n"}, f"Init\n\n{GOOD_GEMINI}")
+    make_repo(r2, {"a.txt": "clean\n"}, f"Init\n\n{GOOD}")
     blob2 = _git_out(r2, "hash-object", "-w", "--stdin", input_bytes=b"secret Zebrafish lw blob\n")
     run_git(r2, "update-ref", "refs/tags/lw-blob", blob2)
     code2, out2 = scan(r2, "--term", "Zebrafish")

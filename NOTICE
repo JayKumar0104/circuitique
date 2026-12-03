@@ -9,7 +9,7 @@ KiCad is a trademark of its respective holders. This project is not affiliated w
 
 External programs and packages
 
-Circuitique does not bundle or copy the code of any of these. Each is optional and is used only if it is installed:
+Circuitique does not bundle or copy the code of any of these. PyYAML is required. The other programs and packages are optional.
 
 - PyYAML, MIT: the one required Python dependency.
 - KiCad (kicad-cli), GPL-3.0-or-later: ERC, DRC, schematic parity and exports. Run as a separate process. Qualified with 10.0.8. The tables of default check severities and rules in src/circuitique/verify/kicad_rules.py were read from KiCad 10.0.8's project files.
