@@ -153,7 +153,7 @@ This changes R1 in copies of the actual files, carries it through KiCad's export
 ```sh
 circuitique recommend coverage.json --project project.yaml
 cd ..
-python recommend_demo.py --out recommend-demo
+python recommend_demo.py --out recommend-demo     # inside your copy of the examples
 ```
 
 The demonstration works on a copy whose specification leaves C4's value open. Changing C4 tenfold goes unnoticed; the recommendation asks for its intended value; the value is taken from the example's design notes; and the same mutant is then caught.

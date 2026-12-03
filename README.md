@@ -156,9 +156,9 @@ A larger example, a [sensor amplifier](examples/sensor_frontend/) with a routed 
 Three scripts demonstrate more, each on copies of the examples:
 
 ```sh
-python examples/demo.py                                  # eight deliberate mistakes on the sensor amplifier
-python examples/placement_demo.py                        # placement rotations, once an assembler's convention is stated
-python examples/recommend_demo.py --out recommend-demo   # a missed change, the recommendation, and the rerun (needs KiCad)
+python examples/demo.py                                    # eight deliberate mistakes on the sensor amplifier
+python examples/placement_demo.py                          # placement rotations, once an assembler's convention is stated
+python examples/recommend_demo.py --out ../recommend-demo  # a missed change, the recommendation, and the rerun (needs KiCad)
 ```
 
 ## Documentation

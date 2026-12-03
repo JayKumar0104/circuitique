@@ -44,6 +44,8 @@ With the changes from the real boards, on tree `f85873572a` (2026-12-02):
 
 The skipped tests are those of tools that configuration doesn't install; the workflow checks that none is skipped for a tool it has. The same run installed the wheel on Ubuntu and macOS away from the checkout, ran `check`, `mutate` (233/233) and `hash` there, and on Ubuntu with KiCad ran both examples and the demonstration. The first runs on Linux found two product defects: the stability check called three stable circuits unstable on x86, and a distribution's version suffix (`10.0.8-10.0.8~ubuntu24.04.1`) made the netlist look unreproducible to `coverage`. The rest were in tests or CI: a stand-in crash that Ubuntu's crash reporter slowed beyond its time limit, a byte comparison that the same suffix broke, a test that looked for KiCad's libraries only where macOS keeps them, and KiCad processes of over 1 GB each that four test workers ran the runner out of memory with (the KiCad job now uses one).
 
+v0.2.0 itself was checked on macOS (arm64) with Python 3.12.14, KiCad 10.0.8, ngspice 47 and spicefault 0.6.0: 4360 passed, none skipped; only documentation changed after that run, and continuous integration runs the suite on the release commit.
+
 The v0.1 GitHub Actions figures in the first table are from tree `d672aaef9e`, where each job also ran `check`, `mutate` and `hash` on the bundled example. The skipped test passes locally when enabled with KiCad 10.0.8.
 
 The `v0.1.0` tag predates a test fix. On GitHub Actions the tagged commit reports one failure, in a release-scanner test that didn't allow for the CI account's name.
