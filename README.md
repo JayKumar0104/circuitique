@@ -2,7 +2,7 @@
 
 Automated circuit verification and mutation testing for KiCad projects.
 
-**Python 3.10+ | MIT License | v0.1.0 (Experimental)**
+**Python 3.10+ | MIT License | v0.2.0 (Experimental)**
 
 ## Functionality
 
@@ -31,6 +31,18 @@ Beyond the structure, it can check a design against independently written requir
 
 Only the structural and manufacturing checks work on their own. The others need KiCad, ngspice or spicefault installed.
 
+## Workflow
+
+1. Write down what the circuit is meant to be, independently of the KiCad files: its connectivity, and the requirements it has to meet, from your notes, calculations, data sheets and the assembler's guide.
+2. Develop the PCB in KiCad as usual and export the netlist and fabrication files.
+3. Configure Circuitique: which files are the design, which simulation models stand for which parts, and the scenarios and conventions the requirements are judged under.
+4. Verify the requirements with `circuitique verify`.
+5. Ask what those checks would notice, with `circuitique coverage` aimed at the parts and nets that matter.
+6. Close the gaps with facts from your design intent. `circuitique recommend` lists what is missing.
+7. Repeat after every design change.
+
+Expect preparation. On a new board the first runs usually leave requirements not verified until models, pin roles, supply ranges, loads and assembly conventions are stated, and the report says which. Nothing here certifies a PCB on its own.
+
 ## Installation
 
 ```sh
@@ -39,7 +51,7 @@ cd circuitique
 python -m pip install .
 ```
 
-Requires Python 3.10 or newer. It has been tested with files from KiCad 10.0.8.
+Requires Python 3.10 or newer. It has been tested with files from KiCad 10.0.8. The [getting-started guide](docs/GETTING_STARTED.md) covers the optional tools, the bundled examples and what their output looks like.
 
 ## Usage
 
@@ -112,7 +124,7 @@ circuitique recommend coverage.json --project project.yaml                # what
 circuitique gui project.yaml                       # the same in a browser
 ```
 
-A requirement that couldn't be evaluated is reported as not verified or indeterminate, never as a pass. Recommendations ask for a fact (an intended value, a rating, the assembler's convention) and never supply it: it has to come from the design intent, not from the design. The simulated circuit is built from the KiCad netlist, so a wrong value in the design is a wrong value in the simulation. [VERIFICATION.md](docs/VERIFICATION.md) describes the files and every engine.
+A requirement that Circuitique can't evaluate is meant to come out as not verified or indeterminate rather than as a pass. Reviews have found ways to get an unearned pass anyway; some known ones remain ([Limitations](docs/LIMITATIONS.md), item 29), so a pass is only as good as the stated requirements, scenarios and models. Recommendations ask for a fact (an intended value, a rating, the assembler's convention) and never supply it: it has to come from the design intent, not from the design. The simulated circuit is built from the KiCad netlist, so a wrong value in the design is a wrong value in the simulation. [VERIFICATION.md](docs/VERIFICATION.md) describes the files and every engine.
 
 ## Example
 
@@ -141,8 +153,17 @@ The example's specification and design were written together by the same author,
 
 A larger example, a [sensor amplifier](examples/sensor_frontend/) with a routed board and fabrication files, uses all engines: `circuitique verify examples/sensor_frontend/project.yaml`. Some of its requirements come out indeterminate or not verified on purpose: the simulation models are generic ones that simply assume the answer, and its notes don't say where the assembler's zero rotation is, so placement rotations aren't verified.
 
+Three scripts demonstrate more, each on copies of the examples:
+
+```sh
+python examples/demo.py                                  # eight deliberate mistakes on the sensor amplifier
+python examples/placement_demo.py                        # placement rotations, once an assembler's convention is stated
+python examples/recommend_demo.py --out recommend-demo   # a missed change, the recommendation, and the rerun (needs KiCad)
+```
+
 ## Documentation
 
+- [Getting started](docs/GETTING_STARTED.md)
 - [Requirements, engines and coverage](docs/VERIFICATION.md)
 - [Specification format and methodology](docs/METHODOLOGY.md)
 - [Test results](docs/TEST_RESULTS.md)
@@ -151,7 +172,7 @@ A larger example, a [sensor amplifier](examples/sensor_frontend/) with a routed 
 
 ## Scope
 
-`check` and `mutate` are structural only: no ratings, behavior or routed copper. `verify` evaluates what the requirements state, in the scenarios they state, with the models they name, and nothing beyond that. Circuitique should be used alongside existing verification methods, not as a replacement for them. It doesn't establish that a board works, is safe or can be assembled.
+`check` and `mutate` are structural only: no ratings, behavior or routed copper. `verify` evaluates what the requirements state, in the scenarios they state, with the models they name, and nothing beyond that. Circuitique should be used alongside existing verification methods, not as a replacement for them. It doesn't establish that a board works, is safe or can be assembled. Coverage counts are about the defects that were tried; they aren't the chance that a real mistake would be caught.
 
 The comparison is also pin-specific, so a resistor drawn the other way round from the specification gets reported even though the circuit is electrically the same.
 
