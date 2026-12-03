@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "circuitique"
-version = "0.1.0"
-description = "Check a KiCad netlist (and board pads) against an independently written connectivity specification, and measure the checks by mutation testing."
+version = "0.2.0"
+description = "Verify KiCad PCB designs against independently written intent: connectivity, electrical and manufacturing requirements, mutation coverage and gap recommendations."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
