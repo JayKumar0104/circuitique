@@ -1,18 +1,19 @@
 {
   "tool": "circuitique",
-  "tool_version": "0.1.0",
+  "tool_version": "0.2.0",
+  "python_version": "3.12.14",
   "kicad_cli_version": "10.0.8",
-  "created_utc": "2026-11-29T05:06:46Z",
+  "created_utc": "2026-12-03T05:19:51Z",
   "files": [
     {
       "path": "DESCRIPTION.md",
-      "sha256": "fec4d5579d9ec914048f0d03ac513e03d5709bb394d72e98518d5bdda5839c92",
-      "bytes": 3479
+      "sha256": "7d3347e72a6af160d9b49025c2c64154e10afe89a2c77e7c03e5204c8b65c60d",
+      "bytes": 3665
     },
     {
       "path": "spec.yaml",
-      "sha256": "b9e2864256b43b0bcbcdeefd88040c285fa5c251bec4a273017e867ec88ef8ce",
-      "bytes": 1189
+      "sha256": "0ef3b2777e7052813d25c5788bef1fb7c2d5723f86eb1e0f7965dda960589cdf",
+      "bytes": 1201
     },
     {
       "path": "opamp_buffer.kicad_sch",

@@ -1,6 +1,6 @@
 # Getting started
 
-This walks through installing Circuitique, running the bundled examples and setting up a project of your own. Everything here works from a clone of this repository.
+This guide covers installation, the bundled examples and setting up a project of your own. The examples need a clone of this repository.
 
 ## Install
 
@@ -33,16 +33,18 @@ Whatever is missing leaves its requirements not verified.
 
 ## Run the examples
 
-Work on a copy, so that reports and edits stay out of the clone:
+Work on a copy, so that reports and edits stay out of the clone. From the repository root:
 
 ```sh
 cp -R examples ../circuitique-examples
 cd ../circuitique-examples
 ```
 
-The outputs below are excerpts. They assume KiCad 10.0.8, ngspice 47 and spicefault.
+Each step below says which directory of the copy it runs in. The outputs are excerpts and assume KiCad 10.0.8, ngspice 47 and spicefault.
 
 ### 1. Structural verification (no external tools)
+
+From `circuitique-examples`:
 
 ```sh
 cd opamp_buffer
@@ -85,6 +87,8 @@ The example's specification and design were written by the same author, so this 
 
 ### 2. Electrical requirements (ngspice, and KiCad for ERC, DRC and exports)
 
+Still in `opamp_buffer`:
+
 ```sh
 circuitique verify project.yaml --json report.json --html report.html
 circuitique status project.yaml report.json
@@ -96,7 +100,7 @@ Result: INCOMPLETE (12 pass, 0 fail, 0 not verified, 1 indeterminate, 0 not appl
 All evidence still describes the current files.
 ```
 
-The indeterminate requirement is deliberate: the op-amp model is simply given the quantity it asks about, so its simulated value is no evidence. `verify` exits with 3 for that. `report.html` shows every result, the numbers behind it and what is missing.
+The indeterminate requirement is deliberate: the op-amp model is simply given the quantity it asks about, so its simulated value is no evidence. `verify` exits with 3 for that. The other simulated passes describe behavioural models, not hardware. `report.html` shows every result, the numbers behind it and what is missing.
 
 The larger example uses more engines:
 
@@ -113,7 +117,7 @@ Again on purpose. Its generic models assume some answers, and its design notes d
 ### 3. Manufacturing (no external tools)
 
 ```sh
-cd ..
+cd ..                        # back to circuitique-examples
 python placement_demo.py
 ```
 
@@ -136,6 +140,8 @@ The convention is part of the demonstration only. In your project, state what yo
 
 ### 4. Targeted mutation (KiCad, and ngspice for the simulated checks)
 
+From `circuitique-examples`:
+
 ```sh
 cd opamp_buffer
 circuitique coverage project.yaml --select part=R1 --select operator=value_x10 --json coverage.json
@@ -150,15 +156,19 @@ This changes R1 in copies of the actual files, carries it through KiCad's export
 
 ### 5. Closing a gap
 
+Still in `opamp_buffer`, after step 4:
+
 ```sh
 circuitique recommend coverage.json --project project.yaml
-cd ..
-python recommend_demo.py --out recommend-demo     # inside your copy of the examples
+cd ..                                             # back to circuitique-examples
+python recommend_demo.py --out recommend-demo     # needs KiCad
 ```
 
 The demonstration works on a copy whose specification leaves C4's value open. Changing C4 tenfold goes unnoticed; the recommendation asks for its intended value; the value is taken from the example's design notes; and the same mutant is then caught.
 
 ### 6. The interface
+
+From `circuitique-examples`:
 
 ```sh
 circuitique gui sensor_frontend/project.yaml
@@ -168,12 +178,21 @@ This opens a local page, reachable only from this machine, for editing requireme
 
 ## Your own project
 
+Circuitique reads structured YAML and the files KiCad exports. It doesn't interpret descriptions, data sheets or notes; the `DESCRIPTION.md` files in the examples are for people.
+
+| File | What it contains | Needed for |
+|---|---|---|
+| `spec.yaml` | intended connectivity, and optionally component values and footprints | `check`, `mutate` |
+| exported netlist, optionally the `.kicad_pcb` | the design being checked | `check`, `mutate` |
+| `requirements.yaml` | requirements, simulation models, scenarios and manufacturing conventions | `verify`, `coverage` |
+| `project.yaml` | paths of the specification, the requirements file and the design artifacts, relative to its own directory | `verify`, `coverage`, `gui` |
+
 1. **Write the connectivity specification** from your design intent, not from the schematic ([METHODOLOGY.md](METHODOLOGY.md)).
-2. **Export the netlist**: `kicad-cli sch export netlist --format kicadsexpr -o design.net design.kicad_sch`. For manufacturing checks, export the BOM, placement and fabrication files you actually send.
-3. **Write `project.yaml`**, naming those files, and **`requirements.yaml`** ([VERIFICATION.md](VERIFICATION.md)). [`examples/sensor_frontend/requirements.yaml`](../examples/sensor_frontend/requirements.yaml) shows most requirement kinds.
-4. **State what a simulation needs**: which model stands for each part, its pin order and pin roles and supply range, the sources and the loads at open connectors, part ratings and tolerances. For placement, state your assembler's reference points and zero rotations.
-5. **Run `verify`** and read the reasons. Anything not verified or indeterminate names what is missing. Fill it in from data sheets and notes, then run again. A few rounds of this are normal.
-6. **Run `coverage`** on the parts and nets that matter, and follow `recommend`.
+2. **Export the netlist**: `kicad-cli sch export netlist --format kicadsexpr -o design.net design.kicad_sch`. On macOS, `kicad-cli` is usually at `/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli` and not on `PATH`. A structural check needs nothing further: `circuitique check spec.yaml design.net`, with `--pcb design.kicad_pcb` to compare the board's pads too.
+3. **Write `project.yaml` and `requirements.yaml`** ([VERIFICATION.md](VERIFICATION.md)). [`examples/sensor_frontend/requirements.yaml`](../examples/sensor_frontend/requirements.yaml) shows most requirement kinds. For manufacturing checks, export the BOM, placement and fabrication files you actually send.
+4. **State what a simulation needs**: which model stands for each part, its pin order, pin roles and supply range, the sources and the loads at open connectors, and part ratings and tolerances. For placement, state your assembler's reference points and zero rotations.
+5. **Run `verify`** and read the reasons. Anything not verified or indeterminate names what is missing. Fill it in from data sheets and notes, then run again. On a new board a few rounds of this are normal.
+6. **Run `coverage`** on the parts and nets that matter, and follow `recommend`. Repeat after design changes.
 
 ## Exit status
 
@@ -188,6 +207,6 @@ This opens a local page, reachable only from this machine, for editing requireme
 
 A 0 from `coverage` says the campaign was complete, not that every defect was detected.
 
-## What it doesn't do
+## Before relying on a result
 
-A pass covers the stated requirements, in the stated scenarios, with the stated models and conventions. It isn't a certification that a board works, is safe or can be assembled, and nothing here replaces a design review or testing hardware. Read the [limitations](LIMITATIONS.md) before relying on a result.
+A pass covers the stated requirements, scenarios, models and conventions only, and nothing here replaces a design review or testing hardware. Read the [limitations](LIMITATIONS.md).

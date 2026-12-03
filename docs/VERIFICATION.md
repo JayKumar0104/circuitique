@@ -1,10 +1,10 @@
 # Requirement verification
 
-`check` compares connectivity. `verify` answers a wider question: which of the requirements I wrote down does the actual design meet, and which of them has nothing really evaluated? It runs several engines, some of them external programs, and keeps their answers apart.
+`check` compares connectivity, values and footprints. `verify` answers a wider question: which of the requirements I wrote down does the actual design meet, and which of them has nothing really evaluated? It runs several engines, some of them external programs, and keeps their answers apart.
 
 ## Files
 
-A project is described by two YAML files. `project.yaml` names the actual design files:
+A project is described by two YAML files, in addition to the specification. `project.yaml` names the actual design files, with paths relative to its own directory:
 
 ```yaml
 circuitique_project: 1
@@ -22,7 +22,7 @@ artifacts:
   ipc356: fab/board.ipc
 ```
 
-`requirements.yaml` states what the design should do. Like the specification, it has to be written without reading the design, otherwise it repeats whatever mistakes the design contains.
+`requirements.yaml` states what the design should do, as structured entries with a `kind` and its parameters. Free text such as `text` and `source` is reported but not interpreted. Like the specification, the file has to be written without reading the design, otherwise it repeats whatever mistakes the design contains.
 
 ```yaml
 circuitique_intent: 1
@@ -48,7 +48,7 @@ circuitique status project.yaml r.json                # is that report still abo
 
 External programs are found on `PATH` or through `CIRCUITIQUE_KICAD_CLI` and `CIRCUITIQUE_NGSPICE`. kicad-cli runs with a private configuration directory (seeded with your library tables, or KiCad's own) and the C locale; everything else, `HOME`, `TMPDIR` and `PATH` included, comes from the environment Circuitique runs in. `python -m pip install ".[stats]"` adds the sampler used by `stat.violation_rate`. Everything is optional: what can't be run is reported as not verified.
 
-Exit status of `verify`: 0 all requirements pass, 1 at least one fails, 2 input error, 3 nothing fails but something was not verified.
+Exit status of `verify`: 0 all requirements pass, 1 at least one fails, 2 input error, 3 nothing fails but something was not verified or indeterminate.
 
 ## Verdicts
 
@@ -97,7 +97,9 @@ models:
 
 A connector or test point is bound with `{expect_symbol: "Connector_Generic:*", open: true}`; if its value says more than the symbol's name (a part number, a description), add `expect_value` or `expect_field`, so that the binding can't quietly cover another part. If parts from `Device` aren't recognised ("the netlist does not show that library 'Device' is KiCad's stock library"), the netlist was exported without KiCad's symbol library table; export it from a KiCad with its default tables, or bind the parts with `primitive` and `expect_value`.
 
-A part without a matching binding makes every requirement of the scenario not verified. A model outside its `valid_range` gives an indeterminate result, and so does a pass of a requirement the model `assumes`. Each analysis is run a second time with a finer step to estimate the numerical error, and a value closer to its limit than that error is indeterminate. A behavioural model often works on without power, so a part with supply pins needs the supply range its model was made for, stated as in the example and excluding zero, and every pin of a subcircuit model needs a known role (see *Supported domain* below). Pin order and roles in a binding can't be checked by the tool, so they have to come from the data sheet.
+A part without a matching binding makes every requirement of the scenario not verified.
+
+A model outside its `valid_range` gives an indeterminate result, and so does a pass of a requirement the model `assumes`. Each analysis is run a second time with a finer step to estimate the numerical error, and a value closer to its limit than that error is indeterminate. A behavioural model often works on without power, so a part with supply pins needs the supply range its model was made for, stated as in the example and excluding zero, and every pin of a subcircuit model needs a known role (see *Supported domain* below). Pin order and roles in a binding can't be checked by the tool, so they have to come from the data sheet.
 
 Some kinds need more than a limit:
 
@@ -217,7 +219,9 @@ manufacturing:
       J3: {point: pad_centre, rotation_offset: 270, source: the assembler's preview of J3}
 ```
 
-For every part and every field, the first of these that states it wins: the part, a group, the convention file's parts, its groups, its default, the placement block. Two entries at one level that disagree leave the part uncompared. For a part on the bottom, `bottom: {offset: part_frame}` says that its zero-rotation offset turns with the part when it's flipped, and `file_frame` that it's added in the file's frame. Under a negated or mirrored bottom rule the two differ by 180 degrees for offsets of 90 or 270, so without that statement such a part's rotation isn't compared. Nothing is assumed: a part whose reference point or zero rotation nobody states isn't compared in that respect, and the requirement can't pass. Up to this version a zero rotation of 0 was assumed, which let rows exported with KiCad's own rotations through, the commonest mistake in these files. Tolerances are the requirement author's and come from the requirement file only; a rotation tolerance nobody states is 0.1 deg. Where a part's tolerance is so wide that a row at the footprint anchor would pass too, the result says so.
+For every part and every field, the first of these that states it wins: the part, a group, the convention file's parts, its groups, its default, the placement block. Two entries at one level that disagree leave the part uncompared. For a part on the bottom, `bottom: {offset: part_frame}` says that its zero-rotation offset turns with the part when it's flipped, and `file_frame` that it's added in the file's frame. Under a negated or mirrored bottom rule the two differ by 180 degrees for offsets of 90 or 270, so without that statement such a part's rotation isn't compared. Nothing is assumed: a part whose reference point or zero rotation nobody states isn't compared in that respect, and the requirement can't pass. Assuming a zero rotation would let rows exported with KiCad's own rotations through, a common mistake in these files.
+
+Tolerances are the requirement author's and come from the requirement file only; a rotation tolerance nobody states is 0.1 deg. Where a part's tolerance is so wide that a row at the footprint anchor would pass too, the result says so.
 
 A convention file says once what an assembler does, and how each statement is known (`status: documented` with a `reference`, `derived`, or `user`):
 
@@ -244,7 +248,11 @@ Each engine's results carry an identity: hashes of the design files it read, of 
 circuitique coverage project.yaml --max-per-operator 1 --workers 2 --json coverage.json
 ```
 
-`mutate` tests the structural comparison on in-memory copies. `coverage` goes further: it makes defects in copies of the actual files, carries design defects through every export, confirms each one with a check that doesn't use the engines being judged, and runs all engines on it. The result is a matrix of what each check detects, misses, can't evaluate or is blind to, together with false alarms on harmless changes, defects nothing detected, requirements that never failed on any defect, and facts about the design whose change nothing noticed. A check that merely stops vouching for a result is listed as withheld, not as a detection. Whether a check is in scope is decided before the run, from what it declares to examine and which files it reads, so a check that happens to react to something else is counted apart. A requirement that doesn't pass on the unmutated project can't detect anything, and the report starts by listing those. A connectivity or footprint defect can't be carried into a routed board without laying it out again, so for those the board and everything made from it are left out rather than credited. Exit status: 0 done, 3 done but some requirement didn't pass to begin with or wasn't evaluated, nothing ran or the run was cancelled, 1 the project changed during the run, 2 not started.
+`mutate` tests the structural comparison on in-memory copies. `coverage` goes further: it makes defects in copies of the actual files, carries design defects through every export, confirms each one with a check that doesn't use the engines being judged, and runs all engines on it. The result is a matrix of what each check detects, misses, can't evaluate or is blind to, together with false alarms on harmless changes, defects nothing detected, requirements that never failed on any defect, and facts about the design whose change nothing noticed. A check that merely stops vouching for a result is listed as withheld, not as a detection. Whether a check is in scope is decided before the run, from what it declares to examine and which files it reads, so a check that happens to react to something else is counted apart.
+
+A requirement that doesn't pass on the unmutated project can't detect anything, and the report starts by listing those. A connectivity or footprint defect can't be carried into a routed board without laying it out again, so for those the board and everything made from it are left out rather than credited.
+
+Exit status: 0 done, 3 done but some requirement didn't pass to begin with or wasn't evaluated, nothing ran or the run was cancelled, 1 the project changed during the run, 2 not started.
 
 The counts depend on which operators apply to the project. They say what happened to those mutants and nothing about defects that weren't tried. A campaign takes minutes to tens of minutes; `--checkpoint` lets it be resumed. A checkpoint is trusted like the program's own memory, so don't use one that came with somebody else's project; the interface keeps its own and drops it when it stops.
 

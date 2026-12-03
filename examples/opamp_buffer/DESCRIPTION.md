@@ -1,12 +1,15 @@
 # Example circuit: single-supply op-amp buffer with an RC input filter
 
 **Example only. This is a teaching example for Circuitique. It has not been
-simulated, built, measured or reviewed as a real design, and its component
-values are not claimed to be suitable for any purpose.**
+built, measured or reviewed as a real design, and its component values are not
+claimed to be suitable for any purpose. `verify` simulates it with a generic
+behavioural op-amp model, which is not physical validation.**
 
-This text is the *source of truth* for `spec.yaml`. `spec.yaml` was written by
-hand from this description, not generated from the KiCad files. The KiCad
-schematic, board and netlist are the *design under test*.
+This text is the *source of truth* for `spec.yaml`, which was authored from it
+and not generated from the KiCad files. The same author produced the
+description, the specification and the design, so the specification's
+independence is nominal. The KiCad schematic, board and netlist are the
+*design under test*.
 
 ## Circuit
 

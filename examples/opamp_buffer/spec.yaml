@@ -1,6 +1,6 @@
 # Independently written specification for the opamp_buffer example.
-# Source of truth: DESCRIPTION.md, written first and by hand. This file was NOT
-# generated from the KiCad netlist.
+# Source of truth: DESCRIPTION.md. This file was authored from that description and
+# was NOT generated from the KiCad netlist.
 parts:
   J1: {footprint: "Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical"}
   J2: {footprint: "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"}

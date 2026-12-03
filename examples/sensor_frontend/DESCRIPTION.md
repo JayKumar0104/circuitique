@@ -1,10 +1,10 @@
 # Example design: 12 V input to 5 V sensor amplifier (`sensor_frontend`)
 
 **Example only.** A demonstration design for Circuitique. It has not been built or measured, and it is not offered as
-suitable for any purpose.
+suitable for any purpose. `verify` simulates it with generic behavioural models, which is not physical validation.
 
-This text was written first. `spec.yaml` was written by hand from it, and only then were the KiCad files made. Numbers
-below are hand calculations or stated requirements, not simulation results. Part limits marked *assumed* come from
+This text was written first. `spec.yaml` was authored from it, not from the KiCad files, which were made afterwards.
+Numbers below are calculations or stated requirements, not simulation results. Part limits marked *assumed* come from
 general knowledge of the part and were not checked against a manufacturer data sheet for this example.
 
 ## 1. What it does

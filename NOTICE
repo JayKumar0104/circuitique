@@ -3,7 +3,7 @@ Copyright (c) 2026 Jay Kumar. Licensed under the MIT License (see LICENSE).
 
 The S-expression parser (src/circuitique/sexp.py) was derived from the author's own earlier project code. It is MIT-licensed by its author, Jay Kumar, and contains no third-party code.
 
-Circuitique does not bundle KiCad or any KiCad library. The examples under examples/ were created with KiCad 10.0.8 and contain only what KiCad writes into its own schematic, board and netlist files. The symbol and footprint data that KiCad embeds are derived from the KiCad libraries, which are licensed under CC-BY-SA 4.0 with the KiCad libraries exception (https://www.kicad.org/libraries/license/ ). Under that exception, designs that merely use or embed the stock symbols and footprints are not required to carry the libraries' licence, and the example is licensed under the MIT licence of this repository.
+Circuitique does not bundle KiCad or any KiCad library. The examples under examples/ were created with KiCad 10.0.8 and contain only what KiCad writes into its own schematic, board and netlist files. The symbol and footprint data that KiCad embeds are derived from the KiCad libraries, which are licensed under CC-BY-SA 4.0 with the KiCad libraries exception (https://www.kicad.org/libraries/license/ ). Under that exception, designs that merely use or embed the stock symbols and footprints are not required to carry the libraries' licence, and the examples are licensed under the MIT licence of this repository.
 
 KiCad is a trademark of its respective holders. This project is not affiliated with or endorsed by the KiCad project.
 
@@ -15,7 +15,5 @@ Circuitique does not bundle or copy the code of any of these. Each is optional a
 - KiCad (kicad-cli), GPL-3.0-or-later: ERC, DRC, schematic parity and exports. Run as a separate process. Qualified with 10.0.8. The tables of default check severities and rules in src/circuitique/verify/kicad_rules.py were read from KiCad 10.0.8's project files.
 - ngspice, modified BSD with parts under other licences: circuit simulation. Run as a separate process. Qualified with release 47.
 - spicefault, MIT: random sampling of component tolerances for the statistics engine. Optional Python dependency. Qualified with 0.6.0.
-
-What Circuitique contributes itself: the structural comparison and its mutation testing; the requirement model and the rules that decide when an external result may be believed; construction of simulation decks from the actual netlist and the measurements made on the results; the manufacturing checks and their Gerber, Excellon, IPC-356, BOM and placement readers; artifact-level mutation, coverage and gap analysis; evidence identity; the report and the browser interface.
 
 ngspice is a project of the ngspice team; its name and those of the other tools belong to their holders. The simulation models under examples/ were written for these examples and are not vendor models.
