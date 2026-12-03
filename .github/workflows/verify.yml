@@ -106,7 +106,11 @@ jobs:
           test "$code" = 3
       - name: Demonstration
         if: ${{ !cancelled() }}        # independent of the test step: run even when it fails
-        run: python examples/demo.py --out "$RUNNER_TEMP/demo"
+        run: |
+          python examples/demo.py --out "$RUNNER_TEMP/demo"
+          python examples/placement_demo.py --out "$RUNNER_TEMP/demo/placement"
+          python examples/recommend_demo.py --out "$RUNNER_TEMP/demo/recommend"
+          grep -q '"closed": true' "$RUNNER_TEMP/demo/recommend/summary.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
